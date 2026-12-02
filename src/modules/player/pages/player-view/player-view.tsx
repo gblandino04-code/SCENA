@@ -81,6 +81,10 @@ export function PlayerPage() {
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const ytIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const ytTimeRef = useRef<number>(0);
+  const ytTimeAtRef = useRef<number>(0);
+  const ytPausedRef = useRef<boolean>(false);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const suppressSyncRef = useRef(false);
@@ -124,6 +128,10 @@ export function PlayerPage() {
   const [activeSubtitleTrack, setActiveSubtitleTrack] = useState(-1);
   const [youtubeOverrideUrl, setYoutubeOverrideUrl] = useState('');
   const [youtubeUseEmbedFallback, setYoutubeUseEmbedFallback] = useState(false);
+  const [youtubeRuntimeFallbackReason, setYoutubeRuntimeFallbackReason] = useState('');
+  const [diagOpen, setDiagOpen] = useState(false);
+  const [diagHlsErrors, setDiagHlsErrors] = useState<string[]>([]);
+  const [diagHttpStatuses, setDiagHttpStatuses] = useState<string[]>([]);
   const [twitchBackupUrl, setTwitchBackupUrl] = useState('');
   const [resolvingDomain, setResolvingDomain] = useState(false);
 
@@ -159,8 +167,11 @@ export function PlayerPage() {
   useEffect(() => {
     setYoutubeOverrideUrl('');
     setYoutubeUseEmbedFallback(false);
-    setTwitchBackupUrl('');
+    setYoutubeRuntimeFallbackReason('');
+    setDiagHlsErrors([]);
+    setDiagHttpStatuses([]);
     setPlaybackError(null);
+    setTwitchBackupUrl('');
     setShowTwitchVodsFallback(false);
     setClipStudioOpen(false);
     setClipResult(null);
@@ -196,11 +207,65 @@ export function PlayerPage() {
   const audioUrl = streamQuery.data?.audioUrl || '';
   const useYouTubeIframe =
     target?.source === 'youtube' && (streamType === 'embed' || youtubeUseEmbedFallback);
-  const youtubeEmbedSrc =
+  const rawYoutubeEmbed =
     streamQuery.data?.embedUrl ||
     (target?.source === 'youtube'
       ? `https://www.youtube-nocookie.com/embed/${encodeURIComponent(target.mediaId)}?autoplay=1&rel=0`
       : '');
+  const youtubeEmbedSrc = useMemo(() => {
+    if (!rawYoutubeEmbed) return '';
+    try {
+      const u = new URL(rawYoutubeEmbed);
+      u.searchParams.set('enablejsapi', '1');
+      u.searchParams.set('origin', 'https://scena.app');
+      if (target?.startPosSec && target.startPosSec > 0) {
+        u.searchParams.set('start', String(Math.floor(target.startPosSec)));
+      }
+      return u.toString();
+    } catch {
+      const sep = rawYoutubeEmbed.includes('?') ? '&' : '?';
+      return `${rawYoutubeEmbed}${sep}enablejsapi=1`;
+    }
+  }, [rawYoutubeEmbed, target?.startPosSec]);
+
+  const activeModeLabel = useYouTubeIframe ? 'iframe' : streamType;
+  const fallbackReasonLabel =
+    youtubeRuntimeFallbackReason ||
+    streamQuery.data?.fallbackReason ||
+    (useYouTubeIframe ? 'Embed YouTube attivo' : 'Nessuno (flusso diretto)');
+
+  const sanitizedDiagUrl = useMemo(() => {
+    const raw = useYouTubeIframe ? youtubeEmbedSrc : effectiveUrl;
+    if (!raw) return '—';
+    try {
+      const u = new URL(raw);
+      u.searchParams.delete('token');
+      const inner = u.searchParams.get('url');
+      if (inner) {
+        try {
+          const iu = new URL(inner);
+          iu.searchParams.delete('token');
+          iu.searchParams.delete('sig');
+          u.searchParams.set('url', iu.toString());
+        } catch {
+          // mantieni inner originale se non URL standard
+        }
+      }
+      return u.toString();
+    } catch {
+      return raw.replace(/([?&]token=)[^&]+/gi, '$1***');
+    }
+  }, [effectiveUrl, useYouTubeIframe, youtubeEmbedSrc]);
+
+  const sendYtIframeCommand = useCallback((func: string, args: unknown[] = []) => {
+    const win = ytIframeRef.current?.contentWindow;
+    if (!win) return;
+    try {
+      win.postMessage(JSON.stringify({ event: 'command', func, args }), '*');
+    } catch {
+      // ignora errori postMessage prima del mount
+    }
+  }, []);
 
   const castMediaPayload = useMemo<ICastMediaPayload | null>(() => {
     if (!target) return null;
@@ -376,7 +441,31 @@ export function PlayerPage() {
         setActiveSubtitleTrack(hls.subtitleTrack);
       });
 
+      hls.on(Hls.Events.MANIFEST_LOADED, (_ev, data) => {
+        const code = (data.networkDetails as { status?: number } | undefined)?.status;
+        if (code) {
+          setDiagHttpStatuses((prev) => [`MANIFEST HTTP ${code}`, ...prev].slice(0, 6));
+        }
+      });
+
+      hls.on(Hls.Events.FRAG_LOADED, (_ev, data) => {
+        const code = (data.networkDetails as { status?: number } | undefined)?.status;
+        if (code) {
+          setDiagHttpStatuses((prev) => {
+            const label = `FRAG HTTP ${code}`;
+            return prev[0] === label ? prev : [label, ...prev].slice(0, 6);
+          });
+        }
+      });
+
       hls.on(Hls.Events.ERROR, (_ev, data) => {
+        const httpCode = data.response?.code;
+        if (httpCode) {
+          setDiagHttpStatuses((prev) => [`ERR HTTP ${httpCode} (${data.details})`, ...prev].slice(0, 6));
+        }
+        setDiagHlsErrors((prev) =>
+          [`[${data.fatal ? 'FATAL' : 'WARN'}] ${data.type}/${data.details}${httpCode ? ` HTTP ${httpCode}` : ''}`, ...prev].slice(0, 6)
+        );
         if (data.fatal) {
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
             if (netRetryTimer) window.clearTimeout(netRetryTimer);
@@ -392,6 +481,7 @@ export function PlayerPage() {
           ) {
             setTwitchBackupUrl(streamQuery.data.backupPlaybackUrl);
           } else if (target?.source === 'youtube') {
+            setYoutubeRuntimeFallbackReason(`Errore HLS fatale: ${data.details}`);
             setYoutubeUseEmbedFallback(true);
           } else {
             setPlaybackError(`Errore riproduzione HLS (${data.details}).`);
@@ -530,9 +620,11 @@ export function PlayerPage() {
 
     const onError = () => {
       if (target?.source === 'youtube') {
+        setYoutubeRuntimeFallbackReason('Errore elemento <video> HTML5 (codec/proxy)');
         setYoutubeUseEmbedFallback(true);
         return;
       }
+      setDiagHlsErrors((prev) => ['[FATAL] HTML5 <video> error', ...prev].slice(0, 6));
       setPlaybackError('Impossibile decodificare o riprodurre il flusso video selezionato.');
     };
 
@@ -582,12 +674,92 @@ export function PlayerPage() {
     });
   }, [target, wpState?.connected, wpState?.is_leader, wpState?.room_code, streamQuery.data?.title]);
 
-  // Leader: heartbeat periodico WatchParty ogni 6s per mantenere i peer agganciati entro ~1s
+  // YouTube IFrame Player API (enablejsapi=1): sincronizzazione Leader -> Peer per play, pause e seek anche in iframe
   useEffect(() => {
-    if (!wpState?.connected || !wpState.is_leader || useYouTubeIframe || streamQuery.data?.isLive) return;
+    if (!useYouTubeIframe) return;
+    const isLeaderConnected = Boolean(wpState?.connected && wpState.is_leader);
+
+    const onMessage = (ev: MessageEvent) => {
+      if (typeof ev.origin === 'string' && !ev.origin.includes('youtube')) return;
+      let data: unknown = ev.data;
+      if (typeof data === 'string') {
+        try {
+          data = JSON.parse(data);
+        } catch {
+          return;
+        }
+      }
+      if (!data || typeof data !== 'object') return;
+      const msg = data as { event?: string; info?: Record<string, unknown> };
+      const info = msg.info;
+      if (!info || typeof info !== 'object') return;
+
+      const prevTime = ytTimeRef.current;
+      const prevAt = ytTimeAtRef.current;
+      const prevPaused = ytPausedRef.current;
+
+      if (typeof info.currentTime === 'number' && Number.isFinite(info.currentTime)) {
+        const now = Date.now();
+        const elapsed = prevAt > 0 && !prevPaused ? (now - prevAt) / 1000 : 0;
+        const expected = prevTime + elapsed;
+        const jumped = prevAt > 0 && Math.abs(info.currentTime - expected) > 2.2;
+        ytTimeRef.current = info.currentTime;
+        ytTimeAtRef.current = now;
+        setCurrentTime(info.currentTime);
+        if (jumped && isLeaderConnected && !suppressSyncRef.current) {
+          sendControlRef.current.mutate({
+            action: 'seek',
+            pos_ms: Math.round(info.currentTime * 1000),
+            paused: ytPausedRef.current,
+          });
+        }
+      }
+
+      if (typeof info.playerState === 'number') {
+        if (info.playerState === 1) {
+          ytPausedRef.current = false;
+          setIsPlaying(true);
+          if (isLeaderConnected && !suppressSyncRef.current && prevPaused) {
+            sendControlRef.current.mutate({
+              action: 'play',
+              pos_ms: Math.round(ytTimeRef.current * 1000),
+              paused: false,
+            });
+          }
+        } else if (info.playerState === 2) {
+          ytPausedRef.current = true;
+          setIsPlaying(false);
+          if (isLeaderConnected && !suppressSyncRef.current && !prevPaused) {
+            sendControlRef.current.mutate({
+              action: 'pause',
+              pos_ms: Math.round(ytTimeRef.current * 1000),
+              paused: true,
+            });
+          }
+        }
+      }
+    };
+
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [useYouTubeIframe, wpState?.connected, wpState?.is_leader]);
+
+  // Leader: heartbeat periodico WatchParty ogni 6s per mantenere i peer agganciati entro ~1s (anche in YouTube iframe)
+  useEffect(() => {
+    if (!wpState?.connected || !wpState.is_leader || streamQuery.data?.isLive) return;
     const timer = window.setInterval(() => {
+      if (suppressSyncRef.current) return;
+      if (useYouTubeIframe) {
+        if (ytPausedRef.current) return;
+        sendControlRef.current.mutate({
+          action: 'sync',
+          pos_ms: Math.round(ytTimeRef.current * 1000),
+          paused: false,
+        });
+        return;
+      }
       const videoEl = videoRef.current;
-      if (!videoEl || videoEl.paused || suppressSyncRef.current) return;
+      if (!videoEl || videoEl.paused) return;
       sendControlRef.current.mutate({
         action: 'sync',
         pos_ms: Math.round((videoEl.currentTime || 0) * 1000),
@@ -603,6 +775,14 @@ export function PlayerPage() {
     return subscribeWatchPartyRemoteEvent((msg) => {
       const ev = msg.event?.event;
       if (ev !== 'join' && ev !== 'req_sync') return;
+      if (useYouTubeIframe) {
+        sendControlRef.current.mutate({
+          action: 'sync',
+          pos_ms: Math.round(ytTimeRef.current * 1000),
+          paused: ytPausedRef.current,
+        });
+        return;
+      }
       const videoEl = videoRef.current;
       if (!videoEl) return;
       sendControlRef.current.mutate({
@@ -611,7 +791,7 @@ export function PlayerPage() {
         paused: videoEl.paused,
       });
     });
-  }, [wpState?.connected, wpState?.is_leader]);
+  }, [wpState?.connected, wpState?.is_leader, useYouTubeIframe]);
 
   // Peer: ricevi comandi playback (media/play/pause/seek/sync) con drift correction e compensazione latenza
   useEffect(() => {
@@ -619,8 +799,6 @@ export function PlayerPage() {
       if (msg.state?.is_leader) return;
       const ev = msg.event?.event;
       const pkt = msg.event?.packet || {};
-      const videoEl = videoRef.current;
-      if (!videoEl) return;
 
       if (ev === 'play' || ev === 'pause' || ev === 'seek' || ev === 'sync' || ev === 'media') {
         let targetSec = Math.max(0, Number(pkt.pos_ms || 0) / 1000);
@@ -635,6 +813,29 @@ export function PlayerPage() {
         }
         const driftThreshold = ev === 'seek' || ev === 'pause' || ev === 'media' ? 0.5 : 1.25;
         suppressSyncRef.current = true;
+        if (useYouTubeIframe) {
+          if (!streamQuery.data?.isLive && Math.abs(ytTimeRef.current - targetSec) > driftThreshold) {
+            sendYtIframeCommand('seekTo', [targetSec, true]);
+            ytTimeRef.current = targetSec;
+            ytTimeAtRef.current = Date.now();
+          }
+          if (shouldPause) {
+            sendYtIframeCommand('pauseVideo', []);
+            ytPausedRef.current = true;
+          } else {
+            sendYtIframeCommand('playVideo', []);
+            ytPausedRef.current = false;
+          }
+          window.setTimeout(() => {
+            suppressSyncRef.current = false;
+          }, 600);
+          return;
+        }
+        const videoEl = videoRef.current;
+        if (!videoEl) {
+          suppressSyncRef.current = false;
+          return;
+        }
         if (!streamQuery.data?.isLive && Math.abs(videoEl.currentTime - targetSec) > driftThreshold) {
           videoEl.currentTime = targetSec;
           if (audioRef.current && streamType === 'split') {
@@ -651,7 +852,7 @@ export function PlayerPage() {
         }, 450);
       }
     });
-  }, [streamQuery.data?.isLive, streamType]);
+  }, [streamQuery.data?.isLive, streamType, useYouTubeIframe, sendYtIframeCommand]);
 
   // Sport VAZN extra: carica statistiche & eventi live della partita in riproduzione
   useEffect(() => {
@@ -795,6 +996,11 @@ export function PlayerPage() {
       bumpHud();
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        setDiagOpen((v) => !v);
+        return;
+      }
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const videoEl = videoRef.current;
@@ -1088,6 +1294,7 @@ export function PlayerPage() {
             <div className={styles.playerFrame}>
               {useYouTubeIframe ? (
                 <iframe
+                  ref={ytIframeRef}
                   className={styles.video}
                   src={youtubeEmbedSrc}
                   title={streamQuery.data?.title || target.title}
@@ -1095,6 +1302,19 @@ export function PlayerPage() {
                   allowFullScreen
                   referrerPolicy="strict-origin-when-cross-origin"
                   style={{ border: 'none' }}
+                  onLoad={() => {
+                    const win = ytIframeRef.current?.contentWindow;
+                    if (!win) return;
+                    try {
+                      win.postMessage(JSON.stringify({ event: 'listening' }), '*');
+                      win.postMessage(
+                        JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onStateChange'] }),
+                        '*'
+                      );
+                    } catch {
+                      // ignora
+                    }
+                  }}
                 />
               ) : (
                 <>
@@ -1108,6 +1328,55 @@ export function PlayerPage() {
                   <audio ref={audioRef} className={styles.hiddenAudio} />
                 </>
               )}
+
+              {/* Pannello diagnostico player (scorciatoia Ctrl+Shift+D) */}
+              {diagOpen ? (
+                <div
+                  role="region"
+                  aria-label="Diagnostica Player"
+                  onClick={(e) => e.stopPropagation()}
+                  style={{
+                    position: 'absolute',
+                    top: 12,
+                    left: 12,
+                    zIndex: 40,
+                    maxWidth: 520,
+                    background: 'rgba(12, 10, 22, 0.92)',
+                    border: '1px solid rgba(168, 85, 247, 0.55)',
+                    borderRadius: 10,
+                    padding: '12px 14px',
+                    color: '#f3f0ff',
+                    fontSize: 12,
+                    fontFamily: 'monospace',
+                    lineHeight: 1.5,
+                    boxShadow: '0 8px 28px rgba(124, 58, 237, 0.28)',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+                    <strong>DIAGNOSTICA PLAYER (Ctrl+Shift+D)</strong>
+                    <button
+                      type="button"
+                      className="sc-btn-secondary"
+                      style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+                      onClick={() => setDiagOpen(false)}
+                    >
+                      Chiudi
+                    </button>
+                  </div>
+                  <div>Sorgente: {target.source} · Modalità attiva: <strong>{activeModeLabel}</strong></div>
+                  {target.source === 'youtube' ? <div>Fallback YouTube: {fallbackReasonLabel}</div> : null}
+                  {target.source === 'movies_tv' ? (
+                    <div>Dominio risolto: {streamQuery.data?.resolvedDomain || scDetailQuery.data?.domain || 'auto'}</div>
+                  ) : null}
+                  <div style={{ wordBreak: 'break-all' }}>URL (senza token): {sanitizedDiagUrl}</div>
+                  <div>
+                    Stato proxy / HTTP: {diagHttpStatuses.length > 0 ? diagHttpStatuses.join(' | ') : (effectiveUrl.includes('/api/v1/proxy/') ? 'Proxy attivo (in attesa richieste)' : 'Diretto')}
+                  </div>
+                  <div>
+                    Errori hls.js / video: {diagHlsErrors.length > 0 ? diagHlsErrors.join(' ; ') : (playbackError || 'Nessuno')}
+                  </div>
+                </div>
+              ) : null}
 
               {/* Controlli on-screen VOD stile Twixy: Indietro (-10s), Pausa/Play, Avanti (+30s) */}
               {!useYouTubeIframe && !streamQuery.data?.isLive && !streamQuery.isLoading && !playbackError ? (

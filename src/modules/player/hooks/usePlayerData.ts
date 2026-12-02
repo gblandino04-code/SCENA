@@ -5,6 +5,8 @@ import { playerKeys } from './playerKeys';
 
 export interface INormalizedPlayback {
   streamType: 'hls' | 'mp4' | 'split' | 'embed';
+  fallbackReason?: string;
+  resolvedDomain?: string;
   playbackUrl: string;
   backupPlaybackUrl?: string;
   embedUrl?: string;
@@ -35,6 +37,7 @@ export function usePlayerStream(
         const res = await scenaClient.getYouTubeStream(target.mediaId);
         return {
           streamType: res.stream_type,
+          fallbackReason: res.fallback_reason || '',
           playbackUrl: res.playback_url,
           embedUrl: res.embed_url,
           audioUrl: res.audio_url,
@@ -111,6 +114,7 @@ export function usePlayerStream(
       const res = await scenaClient.getScStream(titleId, target.episodeId);
       return {
         streamType: 'hls',
+        resolvedDomain: (res as unknown as { domain?: string }).domain || '',
         playbackUrl: res.playback_url,
         isLive: false,
         title: target.title,

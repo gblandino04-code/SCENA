@@ -5,22 +5,28 @@
  * - Instrada i flussi YouTube (HLS, MP4 e split adaptive) tramite proxy locale con supporto Range
  */
 
-const { app, BrowserWindow, clipboard, ipcMain, nativeTheme, session, shell } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, session, shell } = require('electron');
 const { spawn } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-const youtubeService = require('./youtube_service');
-
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const BACKEND_TOKEN = crypto.randomBytes(32).toString('hex');
+
+let cachedYouTubeService = null;
+let cachedYouTubePath = '';
 
 function getRuntimePaths() {
   const isPackaged = Boolean(app.isPackaged);
   const resourcesDir = isPackaged ? process.resourcesPath : PROJECT_ROOT;
   const userBase = isPackaged ? app.getPath('userData') : PROJECT_ROOT;
   const dataDir = path.join(userBase, 'data');
+  const modulesDir = process.env.SCENA_MODULES_DIR
+    ? path.resolve(process.env.SCENA_MODULES_DIR)
+    : isPackaged
+      ? path.join(userBase, 'modules')
+      : path.join(dataDir, 'modules');
   const configPath = path.join(userBase, 'config.local.json');
   const bundledExeCandidates = [
     path.join(resourcesDir, 'backend', 'scena_backend', 'scena_backend.exe'),
@@ -28,7 +34,61 @@ function getRuntimePaths() {
   ];
   const backendExe = bundledExeCandidates.find((p) => fs.existsSync(p)) || '';
   const binDir = path.join(resourcesDir, 'bin');
-  return { isPackaged, resourcesDir, dataDir, configPath, backendExe, binDir };
+  return { isPackaged, resourcesDir, dataDir, modulesDir, configPath, backendExe, binDir };
+}
+
+function loadYouTubeModule(forceReload = false) {
+  const rp = getRuntimePaths();
+  const activeFile = path.join(rp.modulesDir, 'youtube', 'active.json');
+  if (!fs.existsSync(activeFile)) {
+    cachedYouTubeService = null;
+    cachedYouTubePath = '';
+    return null;
+  }
+  try {
+    const activeMeta = JSON.parse(fs.readFileSync(activeFile, 'utf-8'));
+    const ver = String(activeMeta?.active || '').trim();
+    if (!ver) return null;
+    const modDir = path.join(rp.modulesDir, 'youtube', ver);
+    const mfPath = path.join(modDir, 'manifest.json');
+    if (!fs.existsSync(mfPath)) return null;
+    const mf = JSON.parse(fs.readFileSync(mfPath, 'utf-8'));
+    const entryRel = String(mf?.entry?.electron || 'youtube_service.js').trim();
+    const resolvedEntry = path.resolve(modDir, entryRel);
+    if (!resolvedEntry.startsWith(path.resolve(modDir) + path.sep) || !fs.existsSync(resolvedEntry)) {
+      return null;
+    }
+    if (!forceReload && cachedYouTubeService && cachedYouTubePath === resolvedEntry) {
+      return cachedYouTubeService;
+    }
+    try {
+      delete require.cache[require.resolve(resolvedEntry)];
+    } catch (_) {}
+    const svc = require(resolvedEntry);
+    if (svc && typeof svc.setYoutubeiLoader === 'function') {
+      svc.setYoutubeiLoader(() => import('youtubei.js'));
+    }
+    cachedYouTubeService = svc;
+    cachedYouTubePath = resolvedEntry;
+    return svc;
+  } catch (_) {
+    cachedYouTubeService = null;
+    cachedYouTubePath = '';
+    return null;
+  }
+}
+
+function callYouTubeModule(method, ...args) {
+  const svc = loadYouTubeModule();
+  if (!svc || typeof svc[method] !== 'function') {
+    return {
+      ok: false,
+      error_code: 'MODULE_NOT_INSTALLED',
+      message: 'Installa il modulo YouTube dallo Store per guardare contenuti YouTube.',
+      retryable: false,
+    };
+  }
+  return svc[method](...args);
 }
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -116,8 +176,10 @@ function startBackend() {
       PATH: nextPath,
       SCENA_BACKEND_TOKEN: BACKEND_TOKEN,
       SCENA_DATA_DIR: rp.dataDir,
+      SCENA_MODULES_DIR: rp.modulesDir,
       SCENA_CONFIG_PATH: rp.configPath,
       SCENA_RESOURCES_DIR: rp.resourcesDir,
+      SCENA_CORE_VERSION: app.getVersion() || '0.1.0',
       PYTHONUNBUFFERED: '1',
     };
 
@@ -268,22 +330,24 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle('scena:yt-home', async (_ev, tab) => youtubeService.getHome(tab));
-  ipcMain.handle('scena:yt-search', async (_ev, query, tab) => youtubeService.search(query, tab));
-  ipcMain.handle('scena:yt-channel', async (_ev, channelId, tab) => youtubeService.getChannel(channelId, tab));
-  ipcMain.handle('scena:yt-subs-feed', async (_ev, tab, force) => youtubeService.getSubscriptionsFeed(tab, force));
-  ipcMain.handle('scena:yt-state', async () => youtubeService.getState());
-  ipcMain.handle('scena:yt-toggle-sub', async (_ev, channel) => youtubeService.toggleSubscription(channel));
-  ipcMain.handle('scena:yt-create-playlist', async (_ev, name) => youtubeService.createPlaylist(name));
-  ipcMain.handle('scena:yt-delete-playlist', async (_ev, id) => youtubeService.deletePlaylist(id));
-  ipcMain.handle('scena:yt-toggle-playlist-video', async (_ev, playlistId, video) =>
-    youtubeService.togglePlaylistVideo(playlistId, video)
+  ipcMain.handle('scena:yt-home', async (_ev, tab) => callYouTubeModule('getHome', tab));
+  ipcMain.handle('scena:yt-search', async (_ev, query, tab) => callYouTubeModule('search', query, tab));
+  ipcMain.handle('scena:yt-channel', async (_ev, channelId, tab) => callYouTubeModule('getChannel', channelId, tab));
+  ipcMain.handle('scena:yt-subs-feed', async (_ev, tab, force) =>
+    callYouTubeModule('getSubscriptionsFeed', tab, force)
   );
-  ipcMain.handle('scena:yt-clear-history', async (_ev, videoId) => youtubeService.clearHistory(videoId));
-  ipcMain.handle('scena:yt-update-settings', async (_ev, patch) => youtubeService.updateSettings(patch));
-  ipcMain.handle('scena:yt-import-freetube', async () => youtubeService.importFromFreeTube());
+  ipcMain.handle('scena:yt-state', async () => callYouTubeModule('getState'));
+  ipcMain.handle('scena:yt-toggle-sub', async (_ev, channel) => callYouTubeModule('toggleSubscription', channel));
+  ipcMain.handle('scena:yt-create-playlist', async (_ev, name) => callYouTubeModule('createPlaylist', name));
+  ipcMain.handle('scena:yt-delete-playlist', async (_ev, id) => callYouTubeModule('deletePlaylist', id));
+  ipcMain.handle('scena:yt-toggle-playlist-video', async (_ev, playlistId, video) =>
+    callYouTubeModule('togglePlaylistVideo', playlistId, video)
+  );
+  ipcMain.handle('scena:yt-clear-history', async (_ev, videoId) => callYouTubeModule('clearHistory', videoId));
+  ipcMain.handle('scena:yt-update-settings', async (_ev, patch) => callYouTubeModule('updateSettings', patch));
+  ipcMain.handle('scena:yt-import-freetube', async () => callYouTubeModule('importFromFreeTube'));
   ipcMain.handle('scena:yt-stream', async (_ev, videoId) => {
-    const res = await youtubeService.getVideoStream(videoId);
+    const res = await callYouTubeModule('getVideoStream', videoId);
     if (res.ok && backendInfo && res.stream_type !== 'embed') {
       const kind = res.stream_type === 'hls' ? 'hls' : 'media';
       res.playback_url = wrapBackendMediaProxy(res.playback_url, kind);
@@ -298,6 +362,23 @@ function registerIpc() {
       }
     }
     return res;
+  });
+
+  ipcMain.handle('scena:reload-electron-modules', () => {
+    const yt = loadYouTubeModule(true);
+    return { ok: true, youtubeLoaded: Boolean(yt) };
+  });
+
+  ipcMain.handle('scena:pick-module-zip', async () => {
+    const res = await dialog.showOpenDialog(mainWindow || undefined, {
+      title: 'Seleziona pacchetto modulo SCENA (.zip)',
+      properties: ['openFile'],
+      filters: [{ name: 'Pacchetto modulo SCENA', extensions: ['zip'] }],
+    });
+    if (res.canceled || !res.filePaths || res.filePaths.length === 0) {
+      return { ok: false, canceled: true };
+    }
+    return { ok: true, filePath: res.filePaths[0] };
   });
 
   ipcMain.handle('scena:copy-text', (_ev, text) => {

@@ -109,6 +109,7 @@ export interface IYouTubeStream {
   is_live: boolean;
   thumbnail_url: string;
   stream_type: 'hls' | 'mp4' | 'split' | 'embed';
+  fallback_reason?: string;
   playback_url: string;
   embed_url?: string;
   audio_url?: string;
@@ -694,6 +695,7 @@ export interface ICastMediaPayload {
   source: ScenaSource;
   title: string;
   stream_type: 'hls' | 'mp4' | 'split' | 'embed';
+  fallback_reason?: string;
   playback_url: string;
   audio_url?: string;
   embed_url?: string;
@@ -799,6 +801,8 @@ export interface IScenaElectronBridge {
   setNativeTheme: (theme: ScenaTheme) => Promise<boolean>;
   consumeDeepLink?: () => Promise<string | null>;
   onDeepLink?: (cb: (url: string) => void) => () => void;
+  reloadElectronModules?: () => Promise<{ ok: boolean; youtubeLoaded?: boolean }>;
+  pickModuleZip?: () => Promise<{ ok: boolean; filePath?: string; canceled?: boolean }>;
 }
 
 declare global {

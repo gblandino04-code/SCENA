@@ -34,6 +34,8 @@ contextBridge.exposeInMainWorld('scena', {
     ipcRenderer.on('scena:deep-link', listener);
     return () => ipcRenderer.removeListener('scena:deep-link', listener);
   },
+  reloadElectronModules: () => ipcRenderer.invoke('scena:reload-electron-modules'),
+  pickModuleZip: () => ipcRenderer.invoke('scena:pick-module-zip'),
 });
 
 contextBridge.exposeInMainWorld('scenaSpike', {
