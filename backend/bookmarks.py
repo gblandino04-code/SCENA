@@ -105,10 +105,67 @@ class BookmarkManager:
                 break
 
     @staticmethod
-    def _ensure_episode_fields(item: Dict[str, Any]) -> Dict[str, Any]:
-        """Garantisce watched_episodes e unseen_episodes coerenti anche su bookmark legacy."""
-        known = max(0, int(item.get("known_episodes") or 0))
-        if "watched_episodes" in item and item["watched_episodes"] is not None:
+    def _normalize_seasons_info(raw_seasons: Any) -> List[Dict[str, int]]:
+        if not isinstance(raw_seasons, list):
+            return []
+        out: List[Dict[str, int]] = []
+        seen = set()
+        for idx, s in enumerate(raw_seasons):
+            if not isinstance(s, dict):
+                continue
+            num = int(s.get("number") or (idx + 1))
+            if num < 1 or num in seen:
+                continue
+            seen.add(num)
+            ep_cnt = max(0, int(s.get("episodes_count") or s.get("episodes") or 0))
+            out.append({"number": num, "episodes_count": ep_cnt})
+        out.sort(key=lambda x: x["number"])
+        return out
+
+    @staticmethod
+    def _format_release_badge(unseen: int, tracked_season: int, known_seasons: int) -> str:
+        if unseen <= 0:
+            return ""
+        ep_part = "+1 nuovo ep." if unseen == 1 else f"+{unseen} nuovi ep."
+        if known_seasons > 1 or tracked_season > 1:
+            return f"S{tracked_season} · {ep_part}"
+        return ep_part
+
+    @classmethod
+    def _ensure_episode_fields(cls, item: Dict[str, Any]) -> Dict[str, Any]:
+        """Garantisce tracked_season, seasons_info, watched_by_season, watched_episodes e unseen_episodes coerenti."""
+        extra = item.get("extra") if isinstance(item.get("extra"), dict) else {}
+        seasons_info = cls._normalize_seasons_info(item.get("seasons_info"))
+        item["seasons_info"] = seasons_info
+
+        raw_ts = item.get("tracked_season")
+        if raw_ts is None:
+            raw_ts = extra.get("seasonNumber") or 1
+        tracked_season = max(1, int(raw_ts or 1))
+        item["tracked_season"] = tracked_season
+
+        known_seasons = max(int(item.get("known_seasons") or 0), len(seasons_info))
+        item["known_seasons"] = known_seasons
+
+        season_map = {s["number"]: s["episodes_count"] for s in seasons_info}
+        if tracked_season in season_map:
+            known = max(0, int(season_map[tracked_season]))
+        else:
+            known = max(0, int(item.get("known_episodes") or 0))
+
+        raw_wbs = item.get("watched_by_season")
+        watched_by_season: Dict[str, int] = {}
+        if isinstance(raw_wbs, dict):
+            for k, v in raw_wbs.items():
+                try:
+                    watched_by_season[str(int(k))] = max(0, int(v or 0))
+                except Exception:
+                    continue
+
+        skey = str(tracked_season)
+        if skey in watched_by_season:
+            watched = watched_by_season[skey]
+        elif "watched_episodes" in item and item["watched_episodes"] is not None:
             watched = max(0, int(item.get("watched_episodes") or 0))
         else:
             if item.get("has_new_release") and known > 0:
@@ -117,9 +174,13 @@ class BookmarkManager:
                 watched = max(0, known - diff)
             else:
                 watched = known
+
         if known > 0 and watched > known:
             watched = known
+        watched_by_season[skey] = watched
         unseen = max(0, known - watched)
+
+        item["watched_by_season"] = watched_by_season
         item["known_episodes"] = known
         item["watched_episodes"] = watched
         item["unseen_episodes"] = unseen
@@ -184,6 +245,23 @@ class BookmarkManager:
                 "known_episodes": known_ep_val,
                 "watched_episodes": watched_ep_val,
                 "known_seasons": int(data.get("known_seasons") if data.get("known_seasons") is not None else prev.get("known_seasons", 0)),
+                "tracked_season": int(
+                    data.get("tracked_season")
+                    if data.get("tracked_season") is not None
+                    else (
+                        (data.get("extra") or {}).get("seasonNumber")
+                        if isinstance(data.get("extra"), dict) and (data.get("extra") or {}).get("seasonNumber")
+                        else prev.get("tracked_season", 1)
+                    )
+                ),
+                "seasons_info": self._normalize_seasons_info(
+                    data.get("seasons_info") if "seasons_info" in data else prev.get("seasons_info")
+                ),
+                "watched_by_season": dict(
+                    data.get("watched_by_season")
+                    if isinstance(data.get("watched_by_season"), dict)
+                    else (prev.get("watched_by_season") or {})
+                ),
                 "track_releases": bool(
                     data.get("track_releases")
                     if "track_releases" in data
@@ -245,7 +323,12 @@ class BookmarkManager:
             item = self._items.get(str(bm_id))
             if item:
                 self._ensure_episode_fields(item)
-                item["watched_episodes"] = int(item.get("known_episodes") or 0)
+                known = int(item.get("known_episodes") or 0)
+                skey = str(int(item.get("tracked_season") or 1))
+                wbs = dict(item.get("watched_by_season") or {})
+                wbs[skey] = known
+                item["watched_by_season"] = wbs
+                item["watched_episodes"] = known
                 item["unseen_episodes"] = 0
                 item["has_new_release"] = False
                 item["release_badge"] = ""
@@ -259,34 +342,93 @@ class BookmarkManager:
         delta: int = 1,
         mark_all: bool = False,
         reset: bool = False,
+        season: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """Aggiorna gli episodi visti (+1 / -1 / tutti visti / inizio=0) ricalcolando lo stato nuovi episodi."""
+        """Aggiorna stagione tracciata e/o episodi visti (+1 / -1 / tutti visti / inizio=0) ricalcolando i nuovi episodi."""
         target = str(bm_id or "").strip()
+        need_sc_detail: Optional[Dict[str, Any]] = None
+        with self._lock:
+            item = self._items.get(target)
+            if item is not None and season is not None:
+                if item.get("source") == "movies_tv" and item.get("slug") and not item.get("seasons_info") and self._sc is not None:
+                    need_sc_detail = {"media_id": item.get("media_id"), "slug": item.get("slug")}
+
+        fetched_seasons: List[Dict[str, int]] = []
+        if need_sc_detail is not None and self._sc is not None:
+            try:
+                tid = int(str(need_sc_detail["media_id"]).split(":")[0])
+                detail = self._sc.get_title_detail(tid, need_sc_detail["slug"])
+                title_obj = detail.get("title") or {}
+                if title_obj.get("type") == "tv":
+                    fetched_seasons = self._normalize_seasons_info(title_obj.get("seasons") or [])
+            except Exception:
+                fetched_seasons = []
+
         with self._lock:
             item = self._items.get(target)
             if item is not None:
+                if fetched_seasons:
+                    item["seasons_info"] = fetched_seasons
+                    item["known_seasons"] = max(int(item.get("known_seasons") or 0), len(fetched_seasons))
                 self._ensure_episode_fields(item)
-                known = int(item.get("known_episodes") or 0)
-                cur_watched = int(item.get("watched_episodes") or 0)
-                if reset:
-                    new_watched = 0
-                elif mark_all:
-                    new_watched = known
-                else:
-                    new_watched = max(0, cur_watched + int(delta or 0))
+
+                if season is not None:
+                    new_season = max(1, int(season))
+                    item["tracked_season"] = new_season
+                    item["known_seasons"] = max(int(item.get("known_seasons") or 0), new_season)
+                    ex = dict(item.get("extra") or {})
+                    ex["seasonNumber"] = new_season
+                    item["extra"] = ex
+                    season_map = {s["number"]: s["episodes_count"] for s in (item.get("seasons_info") or [])}
+                    known = int(season_map.get(new_season, 0)) if season_map else int(item.get("known_episodes") or 0)
+                    wbs = dict(item.get("watched_by_season") or {})
+                    new_watched = max(0, int(wbs.get(str(new_season), 0)))
                     if known > 0:
                         new_watched = min(known, new_watched)
-                unseen = max(0, known - new_watched)
-                item["watched_episodes"] = new_watched
-                item["unseen_episodes"] = unseen
-                if unseen == 0:
-                    item["has_new_release"] = False
-                    item["release_badge"] = ""
+                    wbs[str(new_season)] = new_watched
+                    item["watched_by_season"] = wbs
+                    item["known_episodes"] = known
+                    item["watched_episodes"] = new_watched
+                    unseen = max(0, known - new_watched)
+                    item["unseen_episodes"] = unseen
+                    if unseen == 0:
+                        item["has_new_release"] = False
+                        item["release_badge"] = ""
+                    else:
+                        item["has_new_release"] = True
+                        item["release_badge"] = self._format_release_badge(
+                            unseen, new_season, int(item.get("known_seasons") or 0)
+                        )
+                    item["updated_at"] = int(time.time())
+                    self._save()
                 else:
-                    item["has_new_release"] = True
-                    item["release_badge"] = "+1 nuovo ep." if unseen == 1 else f"+{unseen} nuovi ep."
-                item["updated_at"] = int(time.time())
-                self._save()
+                    tracked_season = max(1, int(item.get("tracked_season") or 1))
+                    known = int(item.get("known_episodes") or 0)
+                    cur_watched = int(item.get("watched_episodes") or 0)
+                    if reset:
+                        new_watched = 0
+                    elif mark_all:
+                        new_watched = known
+                    else:
+                        new_watched = max(0, cur_watched + int(delta or 0))
+                        if known > 0:
+                            new_watched = min(known, new_watched)
+                    wbs = dict(item.get("watched_by_season") or {})
+                    wbs[str(tracked_season)] = new_watched
+                    unseen = max(0, known - new_watched)
+                    item["watched_by_season"] = wbs
+                    item["watched_episodes"] = new_watched
+                    item["unseen_episodes"] = unseen
+                    if unseen == 0:
+                        item["has_new_release"] = False
+                        item["release_badge"] = ""
+                    else:
+                        item["has_new_release"] = True
+                        item["release_badge"] = self._format_release_badge(
+                            unseen, tracked_season, int(item.get("known_seasons") or 0)
+                        )
+                    item["updated_at"] = int(time.time())
+                    self._save()
         return self.list_all()
 
     def check_releases(self) -> Dict[str, Any]:
@@ -354,48 +496,77 @@ class BookmarkManager:
                         detail = self._sc.get_title_detail(tid, item["slug"])
                         title_obj = detail.get("title") or {}
                         if title_obj.get("type") == "tv":
-                            seasons = title_obj.get("seasons") or []
-                            total_eps = sum(int(s.get("episodes_count") or 0) for s in seasons)
-                            known_eps = int(item.get("known_episodes") or 0)
+                            seasons_norm = self._normalize_seasons_info(title_obj.get("seasons") or [])
+                            season_map = {s["number"]: s["episodes_count"] for s in seasons_norm}
+                            total_eps = sum(s["episodes_count"] for s in seasons_norm)
+                            tracked_season = max(1, int(item.get("tracked_season") or 1))
+                            season_eps = season_map.get(tracked_season, total_eps)
+                            prev_seasons_info = self._normalize_seasons_info(item.get("seasons_info"))
+                            prev_season_map = {s["number"]: s["episodes_count"] for s in prev_seasons_info}
+                            known_eps = prev_season_map.get(tracked_season, int(item.get("known_episodes") or 0))
                             known_seasons = int(item.get("known_seasons") or 0)
-                            if (item.get("is_upcoming") or item.get("category") == "upcoming_movie") and total_eps > 0:
+                            if (item.get("is_upcoming") or item.get("category") == "upcoming_movie") and season_eps > 0:
                                 new_found += 1
                                 with self._lock:
                                     if bm_id in self._items:
                                         cur = self._items[bm_id]
                                         cur["is_upcoming"] = False
                                         cur["category"] = "tv"
-                                        cur["known_episodes"] = total_eps
+                                        cur["seasons_info"] = seasons_norm
+                                        cur["tracked_season"] = tracked_season
+                                        cur["known_episodes"] = season_eps
+                                        wbs = dict(cur.get("watched_by_season") or {})
+                                        wbs[str(tracked_season)] = 0
+                                        cur["watched_by_season"] = wbs
                                         cur["watched_episodes"] = 0
-                                        cur["unseen_episodes"] = total_eps
-                                        cur["known_seasons"] = len(seasons)
+                                        cur["unseen_episodes"] = season_eps
+                                        cur["known_seasons"] = len(seasons_norm)
                                         cur["has_new_release"] = True
-                                        cur["release_badge"] = "+1 nuovo ep." if total_eps == 1 else f"+{total_eps} nuovi ep."
+                                        cur["release_badge"] = self._format_release_badge(season_eps, tracked_season, len(seasons_norm))
                                         cur["updated_at"] = int(time.time())
-                            elif known_eps == 0 and total_eps > 0:
+                            elif known_eps == 0 and season_eps > 0:
                                 with self._lock:
                                     if bm_id in self._items:
                                         cur = self._items[bm_id]
-                                        cur["known_episodes"] = total_eps
-                                        cur["known_seasons"] = len(seasons)
-                                        if "watched_episodes" not in cur or cur["watched_episodes"] is None:
-                                            cur["watched_episodes"] = 0
-                                            cur["unseen_episodes"] = total_eps
-                            elif total_eps > known_eps or len(seasons) > known_seasons:
+                                        cur["seasons_info"] = seasons_norm
+                                        cur["tracked_season"] = tracked_season
+                                        cur["known_episodes"] = season_eps
+                                        cur["known_seasons"] = len(seasons_norm)
+                                        wbs = dict(cur.get("watched_by_season") or {})
+                                        if str(tracked_season) not in wbs:
+                                            wbs[str(tracked_season)] = 0
+                                        cur["watched_by_season"] = wbs
+                                        cur["watched_episodes"] = wbs[str(tracked_season)]
+                                        cur["unseen_episodes"] = max(0, season_eps - wbs[str(tracked_season)])
+                            elif season_eps > known_eps or len(seasons_norm) > known_seasons:
                                 new_found += 1
                                 with self._lock:
                                     if bm_id in self._items:
                                         cur = self._items[bm_id]
                                         self._ensure_episode_fields(cur)
-                                        prev_watched = int(cur.get("watched_episodes") or known_eps)
-                                        cur["known_episodes"] = total_eps
-                                        cur["watched_episodes"] = prev_watched
-                                        unseen = max(1, total_eps - prev_watched)
+                                        cur["seasons_info"] = seasons_norm
+                                        cur["known_seasons"] = len(seasons_norm)
+                                        wbs = dict(cur.get("watched_by_season") or {})
+                                        prev_watched = int(wbs.get(str(tracked_season), cur.get("watched_episodes") or known_eps))
+                                        cur["known_episodes"] = season_eps
+                                        cur["watched_episodes"] = min(prev_watched, season_eps) if season_eps > 0 else prev_watched
+                                        wbs[str(tracked_season)] = cur["watched_episodes"]
+                                        cur["watched_by_season"] = wbs
+                                        unseen = max(0, season_eps - cur["watched_episodes"])
                                         cur["unseen_episodes"] = unseen
-                                        cur["known_seasons"] = len(seasons)
                                         cur["has_new_release"] = True
-                                        cur["release_badge"] = "+1 nuovo ep." if unseen == 1 else f"+{unseen} nuovi ep."
+                                        if unseen > 0:
+                                            cur["release_badge"] = self._format_release_badge(unseen, tracked_season, len(seasons_norm))
+                                        else:
+                                            cur["release_badge"] = f"Stagione {len(seasons_norm)} disponibile!"
                                         cur["updated_at"] = int(time.time())
+                            elif seasons_norm and seasons_norm != prev_seasons_info:
+                                with self._lock:
+                                    if bm_id in self._items:
+                                        cur = self._items[bm_id]
+                                        cur["seasons_info"] = seasons_norm
+                                        cur["known_seasons"] = max(int(cur.get("known_seasons") or 0), len(seasons_norm))
+                                        self._ensure_episode_fields(cur)
                         elif item.get("is_upcoming") or item.get("category") == "upcoming_movie":
                             # Film in uscita: verifica se lo stream è ora disponibile
                             try:

@@ -12,7 +12,7 @@ export function WatchPartyBar({ state }: IWatchPartyBarProps) {
   const syncStatusText = useWatchPartyUiStore((s) => s.syncStatusText);
   const { requestSync, reconnectRoom, leaveRoom } = useWatchPartyActions();
 
-  if (!state || (!state.room_code && state.status === 'disconnected')) {
+  if (!state || !state.room_code) {
     return null;
   }
 

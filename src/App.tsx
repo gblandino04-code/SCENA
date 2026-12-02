@@ -18,6 +18,7 @@ import { scenaClient } from '@/shared/api-client/scenaClient';
 import { AppShell } from '@/shared/components/AppShell';
 import { StartupScreen } from '@/shared/components/StartupScreen';
 import { applyThemeToDocument, useAppShellStore } from '@/shared/store/appShell.store';
+import { usePlayerUiStore } from '@/modules/player/stores/player.store';
 import type { ICoreUpdateStatus, IWatchPartyMedia, ScenaSource, ScenaTheme } from '@/shared/types/scena.types';
 import { AppRoutes } from '@/routes/AppRoutes';
 
@@ -70,6 +71,7 @@ function ScenaWorkspace() {
       applyThemeToDocument('dark');
     }
     setBackendReady();
+    window.scena?.notifyRendererReady?.().catch(() => {});
   }, [setBackendError, setBackendReady, setStartupProgress, setTheme]);
 
   useEffect(() => {
@@ -119,6 +121,89 @@ function ScenaWorkspace() {
     });
   }, []);
   useWatchPartySseBridge(backendReady);
+
+  useEffect(() => {
+    if (!backendReady) return;
+    window.scena?.notifyRendererReady?.().catch(() => {});
+    window.__scenaRemoteExec = async (cmd: Record<string, unknown>) => {
+      const action = String(cmd?.action || '').trim().toLowerCase();
+      if (action === 'navigate') {
+        const route = String(cmd.route || '/').trim() || '/';
+        if (document.fullscreenElement) {
+          await document.exitFullscreen().catch(() => {});
+        }
+        navigate(route);
+        if (cmd.fullscreen) {
+          await window.scena?.setWindowFullscreen?.(true);
+        }
+        return { ok: true, route };
+      }
+      if (action === 'play') {
+        const url = String(cmd.url || '').trim();
+        if (!url) return { ok: false, error: 'missing_url' };
+        window.__scenaAutoFullscreen = Boolean(cmd.fullscreen);
+        navigate(url);
+        return { ok: true, url, fullscreen: Boolean(cmd.fullscreen) };
+      }
+      if (action === 'volume') {
+        const mode = String(cmd.mode || 'set').toLowerCase();
+        const st = usePlayerUiStore.getState();
+        let nextVol = st.volume;
+        let nextMuted = st.muted;
+        if (mode === 'mute') {
+          nextMuted = true;
+        } else if (mode === 'unmute') {
+          nextMuted = false;
+        } else if (mode === 'set') {
+          const lvl = Math.max(0, Math.min(100, Number(cmd.level ?? 50)));
+          nextVol = lvl / 100;
+          nextMuted = lvl === 0;
+        } else if (mode === 'up') {
+          const delta = Math.max(1, Math.min(100, Number(cmd.level ?? 15)));
+          nextVol = Math.min(1, st.volume + delta / 100);
+          nextMuted = false;
+        } else if (mode === 'down') {
+          const delta = Math.max(1, Math.min(100, Number(cmd.level ?? 15)));
+          nextVol = Math.max(0, st.volume - delta / 100);
+          if (nextVol === 0) nextMuted = true;
+        }
+        st.setVolume(nextVol);
+        st.setMuted(nextMuted);
+        return { ok: true, volume: Math.round(nextVol * 100), muted: nextMuted };
+      }
+      if (action === 'fullscreen') {
+        const mode = String(cmd.mode || 'toggle').toLowerCase();
+        const isPlayer = location.pathname === '/player';
+        if (isPlayer) {
+          window.dispatchEvent(new CustomEvent('scena:remote-fullscreen', { detail: { mode } }));
+          return { ok: true, scope: 'player', mode };
+        }
+        const want = mode === 'enter' ? true : mode === 'exit' ? false : !Boolean(document.fullscreenElement);
+        await window.scena?.setWindowFullscreen?.(want);
+        return { ok: true, scope: 'window', fullscreen: want };
+      }
+      if (action === 'playback') {
+        const mode = String(cmd.mode || 'toggle').toLowerCase();
+        window.dispatchEvent(new CustomEvent('scena:remote-playback', { detail: { mode } }));
+        return { ok: true, mode };
+      }
+      if (action === 'status') {
+        const st = usePlayerUiStore.getState();
+        return {
+          ok: true,
+          ready: true,
+          route: location.pathname,
+          volume: Math.round(st.volume * 100),
+          muted: st.muted,
+          fullscreen: Boolean(document.fullscreenElement),
+        };
+      }
+      return { ok: false, error: `unknown_action:${action}` };
+    };
+    return () => {
+      delete window.__scenaRemoteExec;
+    };
+  }, [backendReady, navigate, location.pathname]);
 
   useEffect(() => {
     if (!backendReady) return;

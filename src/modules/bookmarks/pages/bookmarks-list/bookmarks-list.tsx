@@ -106,7 +106,8 @@ export function BookmarksPage() {
     if (item.progress_sec > 0) params.set('startPosSec', String(item.progress_sec));
     const extra = item.extra || {};
     if (extra.type) params.set('mediaType', String(extra.type));
-    if (extra.seasonNumber) params.set('seasonNumber', String(extra.seasonNumber));
+    const effectiveSeason = item.tracked_season || extra.seasonNumber;
+    if (effectiveSeason) params.set('seasonNumber', String(effectiveSeason));
     if (extra.episodeId) params.set('episodeId', String(extra.episodeId));
     if (extra.episodeNumber) params.set('episodeNumber', String(extra.episodeNumber));
     if (extra.lang) params.set('lang', String(extra.lang));
@@ -295,6 +296,28 @@ export function BookmarksPage() {
               item.progress_label || (item.progress_sec > 0 ? formatDuration(item.progress_sec) : '');
             const coverClass = item.aspect === '2:3' ? styles.cover2x3 : styles.cover16x9;
             const showEpTracker = item.source === 'anime' || item.source === 'movies_tv';
+            const trackedSeason = Math.max(1, item.tracked_season || Number(item.extra?.seasonNumber || 1) || 1);
+            const seasonsInfo = Array.isArray(item.seasons_info) ? item.seasons_info : [];
+            const maxSeasonOpt = Math.max(
+              seasonsInfo.reduce((acc, s) => Math.max(acc, s.number), 0),
+              item.known_seasons || 0,
+              seasonsInfo.length > 0 ? trackedSeason : trackedSeason + 1,
+              2
+            );
+            const seasonOptions: Array<{ number: number; label: string }> =
+              seasonsInfo.length > 0
+                ? seasonsInfo.map((s) => ({
+                    number: s.number,
+                    label: s.episodes_count > 0 ? `Stagione ${s.number} (${s.episodes_count} ep.)` : `Stagione ${s.number}`,
+                  }))
+                : Array.from({ length: maxSeasonOpt }, (_, idx) => ({
+                    number: idx + 1,
+                    label: `Stagione ${idx + 1}`,
+                  }));
+            if (!seasonOptions.some((o) => o.number === trackedSeason)) {
+              seasonOptions.push({ number: trackedSeason, label: `Stagione ${trackedSeason}` });
+              seasonOptions.sort((a, b) => a.number - b.number);
+            }
             const knownEps = Math.max(0, item.known_episodes || 0);
             const watchedEps = Math.max(0, item.watched_episodes ?? 0);
             const unseenEps =
@@ -329,14 +352,38 @@ export function BookmarksPage() {
                     <p className={styles.meta}>
                       {getSourceLabel(item.source)}
                       {progressText ? ` · ${progressText}` : ''}
-                      {knownEps > 0 ? ` · ${knownEps} ep. usciti` : ''}
+                      {showEpTracker && (item.known_seasons > 1 || trackedSeason > 1)
+                        ? ` · Stagione ${trackedSeason}${item.known_seasons > 1 ? ` di ${item.known_seasons}` : ''}`
+                        : ''}
+                      {knownEps > 0 ? ` · ${watchedEps}/${knownEps} ep.` : ''}
                     </p>
 
                     {showEpTracker ? (
                       <div className={styles.epTrackerRow}>
+                        <select
+                          className={styles.seasonSelect}
+                          value={trackedSeason}
+                          aria-label={`Seleziona stagione per ${item.title}`}
+                          onChange={(e) => {
+                            const nextSeason = Number(e.target.value);
+                            if (Number.isFinite(nextSeason) && nextSeason >= 1) {
+                              updateWatched.mutate({ id: item.id, season: nextSeason });
+                            }
+                          }}
+                        >
+                          {seasonOptions.map((opt) => (
+                            <option key={opt.number} value={opt.number}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
                         <span className={styles.epCounterLabel}>
-                          Visti: <strong>{watchedEps}</strong>
-                          {knownEps > 0 ? ` / ${knownEps} usciti` : ''}
+                          Stagione {trackedSeason} ·{' '}
+                          <strong>
+                            {watchedEps}
+                            {knownEps > 0 ? `/${knownEps}` : ''}
+                          </strong>
+                          {knownEps > 0 ? ' ep.' : ' visti'}
                         </span>
                         <span
                           className={

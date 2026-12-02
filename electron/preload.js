@@ -13,6 +13,17 @@ contextBridge.exposeInMainWorld('scena', {
     getChannel: (channelId, tab) => ipcRenderer.invoke('scena:yt-channel', channelId, tab),
     getSubscriptionsFeed: (tab, force) => ipcRenderer.invoke('scena:yt-subs-feed', tab, force),
     getState: () => ipcRenderer.invoke('scena:yt-state'),
+    getAuthStatus: () => ipcRenderer.invoke('scena:yt-auth-status'),
+    startDeviceAuth: () => ipcRenderer.invoke('scena:yt-auth-start'),
+    pollDeviceAuth: () => ipcRenderer.invoke('scena:yt-auth-poll'),
+    logoutAuth: () => ipcRenderer.invoke('scena:yt-auth-logout'),
+    openPipWindow: (opts) => ipcRenderer.invoke('scena:open-yt-pip', opts),
+    closePipWindow: () => ipcRenderer.invoke('scena:close-yt-pip'),
+    onPipClosed: (callback) => {
+      const listener = (_ev, payload) => callback(payload);
+      ipcRenderer.on('scena:yt-pip-closed', listener);
+      return () => ipcRenderer.removeListener('scena:yt-pip-closed', listener);
+    },
     toggleSubscription: (channel) => ipcRenderer.invoke('scena:yt-toggle-sub', channel),
     createPlaylist: (name) => ipcRenderer.invoke('scena:yt-create-playlist', name),
     deletePlaylist: (id) => ipcRenderer.invoke('scena:yt-delete-playlist', id),
@@ -28,6 +39,8 @@ contextBridge.exposeInMainWorld('scena', {
   showItemInFolder: (filePath) => ipcRenderer.invoke('scena:show-item-in-folder', filePath),
   openPath: (filePath) => ipcRenderer.invoke('scena:open-path', filePath),
   setNativeTheme: (theme) => ipcRenderer.invoke('scena:set-theme', theme),
+  notifyRendererReady: () => ipcRenderer.invoke('scena:renderer-ready'),
+  setWindowFullscreen: (fsFlag) => ipcRenderer.invoke('scena:set-window-fullscreen', Boolean(fsFlag)),
   consumeDeepLink: () => ipcRenderer.invoke('scena:consume-deep-link'),
   onDeepLink: (callback) => {
     const listener = (_ev, url) => callback(url);
@@ -38,6 +51,10 @@ contextBridge.exposeInMainWorld('scena', {
   pickModuleZip: () => ipcRenderer.invoke('scena:pick-module-zip'),
   setWatchPartyActive: (active) => ipcRenderer.invoke('scena:set-watchparty-active', Boolean(active)),
   getCoreUpdateStatus: () => ipcRenderer.invoke('scena:get-core-update-status'),
+  isPortable: () => ipcRenderer.invoke('scena:is-portable'),
+  getStartupNotify: () => ipcRenderer.invoke('scena:get-startup-notify'),
+  setStartupNotify: (enabled) => ipcRenderer.invoke('scena:set-startup-notify', Boolean(enabled)),
+  testEpisodeNotification: () => ipcRenderer.invoke('scena:test-episode-notification'),
   checkCoreUpdate: () => ipcRenderer.invoke('scena:check-core-update'),
   installCoreUpdate: () => ipcRenderer.invoke('scena:install-core-update'),
   onCoreUpdateStatus: (callback) => {

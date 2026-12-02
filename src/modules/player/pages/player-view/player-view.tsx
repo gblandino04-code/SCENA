@@ -31,6 +31,7 @@ import {
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useBookmarkMutations, useBookmarks } from '@/modules/bookmarks';
 import { TwitchChatPanel, TwixySettingsModal } from '@/modules/twitch';
+import { YouTubeAuthModal } from '@/modules/youtube';
 import {
   WatchPartyBar,
   subscribeWatchPartyRemoteEvent,
@@ -120,6 +121,7 @@ export function PlayerPage() {
   const [isPip, setIsPip] = useState(false);
   const [showTwitchChat, setShowTwitchChat] = useState(true);
   const [showTwixySettings, setShowTwixySettings] = useState(false);
+  const [showYtAuthModal, setShowYtAuthModal] = useState(false);
   const [showCastModal, setShowCastModal] = useState(false);
   const [castSession, setCastSession] = useState<ICastSession | null>(null);
   const [showTwitchVodsDrawer, setShowTwitchVodsDrawer] = useState(false);
@@ -156,6 +158,7 @@ export function PlayerPage() {
   const [resolvingDomain, setResolvingDomain] = useState(false);
 
   const { data: wpState } = useWatchPartyState();
+  const isWpGuest = Boolean(wpState?.connected && !wpState.is_leader);
   const { sendMedia, sendControl, sendChat } = useWatchPartyActions();
   const sendMediaRef = useRef(sendMedia);
   const sendControlRef = useRef(sendControl);
@@ -873,7 +876,7 @@ export function PlayerPage() {
     useYouTubeIframe,
   ]);
 
-  // Volume & Mute sync su video (e audio separato se split)
+  // Volume & Mute sync su video (e audio separato se split, più iframe YouTube)
   useEffect(() => {
     const videoEl = videoRef.current;
     const audioEl = audioRef.current;
@@ -885,7 +888,21 @@ export function PlayerPage() {
       videoEl.volume = volume;
       videoEl.muted = muted;
     }
-  }, [volume, muted, streamType, audioUrl]);
+    if (useYouTubeIframe && ytIframeRef.current?.contentWindow) {
+      try {
+        ytIframeRef.current.contentWindow.postMessage(
+          JSON.stringify({ event: 'command', func: 'setVolume', args: [Math.round(volume * 100)] }),
+          '*'
+        );
+        ytIframeRef.current.contentWindow.postMessage(
+          JSON.stringify({ event: 'command', func: muted ? 'mute' : 'unMute', args: [] }),
+          '*'
+        );
+      } catch {
+        // ignora
+      }
+    }
+  }, [volume, muted, streamType, audioUrl, useYouTubeIframe]);
 
   // Eventi video + sincronizzazione audio split + controllo WatchParty Leader
   useEffect(() => {
@@ -1451,6 +1468,7 @@ export function PlayerPage() {
   }, []);
 
   const handleTogglePlay = useCallback(() => {
+    if (isWpGuest) return;
     bumpHud();
     if (useYouTubeIframe) {
       const nextPaused = !ytPausedRef.current;
@@ -1475,10 +1493,11 @@ export function PlayerPage() {
       }
       videoEl.pause();
     }
-  }, [bumpHud, snapToLiveEdge, streamQuery.data?.isLive, useYouTubeIframe, sendYtBridgeCommand]);
+  }, [bumpHud, isWpGuest, snapToLiveEdge, streamQuery.data?.isLive, useYouTubeIframe, sendYtBridgeCommand]);
 
   const handleSeekRelative = useCallback(
     (deltaSec: number) => {
+      if (isWpGuest) return;
       bumpHud();
       if (useYouTubeIframe) {
         if (streamQuery.data?.isLive) return;
@@ -1530,7 +1549,7 @@ export function PlayerPage() {
         setSeekFeedback('');
       }, 950);
     },
-    [bumpHud, duration, streamQuery.data?.durationSec, streamQuery.data?.isLive, streamType, useYouTubeIframe, sendYtBridgeCommand]
+    [bumpHud, duration, isWpGuest, streamQuery.data?.durationSec, streamQuery.data?.isLive, streamType, useYouTubeIframe, sendYtBridgeCommand]
   );
 
   // Fullscreen & scorciatoie tastiera stile Twixy
@@ -1549,39 +1568,92 @@ export function PlayerPage() {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (!useYouTubeIframe && !videoRef.current) return;
-      if (e.code === 'Space') {
+      if (e.code === 'Space' || e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        handleTogglePlay();
+        if (!isWpGuest) handleTogglePlay();
       } else if (e.key.toLowerCase() === 'm' && !useYouTubeIframe) {
         setMuted(!muted);
         bumpHud();
       } else if (e.key.toLowerCase() === 'f') {
         if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
         else frameRef.current?.requestFullscreen().catch(() => {});
-      } else if (e.key.toLowerCase() === 'p' && !useYouTubeIframe) {
-        const videoEl = videoRef.current;
-        if (videoEl) {
-          if (document.pictureInPictureElement) {
-            document.exitPictureInPicture().catch(() => {});
-          } else if (typeof videoEl.requestPictureInPicture === 'function') {
-            videoEl.requestPictureInPicture().catch(() => {});
-          }
-        }
-      } else if (e.key === 'ArrowRight') {
+      } else if (e.key.toLowerCase() === 'p') {
         e.preventDefault();
-        handleSeekRelative(streamQuery.data?.isLive ? 10 : 30);
-      } else if (e.key === 'ArrowLeft') {
+        void handleTogglePip();
+      } else if (e.key === 'ArrowRight' || e.key.toLowerCase() === 'l') {
         e.preventDefault();
-        handleSeekRelative(-10);
+        if (!isWpGuest) handleSeekRelative(streamQuery.data?.isLive ? 10 : 30);
+      } else if (e.key === 'ArrowLeft' || e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        if (!isWpGuest) handleSeekRelative(-10);
+      } else if (isWpGuest && (/^[0-9]$/.test(e.key) || e.key === 'Home' || e.key === 'End')) {
+        e.preventDefault();
       }
     };
     document.addEventListener('fullscreenchange', onFsChange);
     window.addEventListener('keydown', onKeyDown);
+
+    const onRemoteFs = (ev: Event) => {
+      const mode = String((ev as CustomEvent)?.detail?.mode || 'toggle').toLowerCase();
+      if (mode === 'exit') {
+        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+        else window.scena?.setWindowFullscreen?.(false).catch(() => {});
+      } else if (mode === 'enter') {
+        if (!document.fullscreenElement) {
+          const el = frameRef.current;
+          if (el) {
+            el.requestFullscreen().catch(() => {
+              window.scena?.setWindowFullscreen?.(true).catch(() => {});
+            });
+          } else {
+            window.scena?.setWindowFullscreen?.(true).catch(() => {});
+          }
+        }
+      } else {
+        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+        else frameRef.current?.requestFullscreen().catch(() => {
+          window.scena?.setWindowFullscreen?.(true).catch(() => {});
+        });
+      }
+    };
+
+    const onRemotePlayback = (ev: Event) => {
+      if (isWpGuest) return;
+      const mode = String((ev as CustomEvent)?.detail?.mode || 'toggle').toLowerCase();
+      if (mode === 'toggle') {
+        handleTogglePlay();
+      } else if (mode === 'pause') {
+        if (useYouTubeIframe) sendYtBridgeCommand({ cmd: 'pause', paused: true });
+        else videoRef.current?.pause();
+      } else if (mode === 'play') {
+        if (useYouTubeIframe) sendYtBridgeCommand({ cmd: 'play', paused: false });
+        else videoRef.current?.play().catch(() => {});
+      }
+    };
+
+    window.addEventListener('scena:remote-fullscreen', onRemoteFs);
+    window.addEventListener('scena:remote-playback', onRemotePlayback);
+
+    let autoFsTimer: number | null = null;
+    if (window.__scenaAutoFullscreen) {
+      window.__scenaAutoFullscreen = false;
+      autoFsTimer = window.setTimeout(() => {
+        if (!document.fullscreenElement) {
+          frameRef.current?.requestFullscreen().catch(() => {
+            window.scena?.setWindowFullscreen?.(true).catch(() => {});
+          });
+        }
+      }, 450);
+    }
+
     return () => {
+      if (autoFsTimer !== null) window.clearTimeout(autoFsTimer);
       document.removeEventListener('fullscreenchange', onFsChange);
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scena:remote-fullscreen', onRemoteFs);
+      window.removeEventListener('scena:remote-playback', onRemotePlayback);
     };
-  }, [bumpHud, handleSeekRelative, handleTogglePlay, muted, setMuted, streamQuery.data?.isLive, useYouTubeIframe]);
+  }, [bumpHud, handleSeekRelative, handleTogglePlay, muted, setMuted, streamQuery.data?.isLive, useYouTubeIframe, sendYtBridgeCommand, target?.mediaId]);
 
   if (!target) {
     return (
@@ -1689,6 +1761,7 @@ export function PlayerPage() {
   };
 
   const handleSeekChange = (val: number) => {
+    if (isWpGuest) return;
     const videoEl = videoRef.current;
     if (!videoEl) return;
     videoEl.currentTime = val;
@@ -1765,9 +1838,62 @@ export function PlayerPage() {
     }
   };
 
+  // Ascolta la chiusura della finestra PiP flottante YouTube e riprende dal minutaggio aggiornato
+  useEffect(() => {
+    const off = window.scena?.youtube?.onPipClosed?.((payload) => {
+      setIsPip(false);
+      const sec = Number(payload?.time || 0);
+      if (sec > 0) {
+        ytTimeRef.current = sec;
+        ytTimeAtRef.current = Date.now();
+        if (useYouTubeIframe) {
+          sendYtBridgeCommand({ cmd: 'seek', sec, paused: false, forceSeek: true });
+        } else if (videoRef.current) {
+          videoRef.current.currentTime = sec;
+          videoRef.current.play().catch(() => {});
+        }
+      }
+    });
+    return () => {
+      off?.();
+    };
+  }, [useYouTubeIframe, sendYtBridgeCommand]);
+
+  // Chiude eventuale finestra PiP YouTube quando si esce dal player o si cambia video
+  useEffect(() => {
+    return () => {
+      window.scena?.youtube?.closePipWindow?.().catch(() => {});
+    };
+  }, [target?.source, target?.mediaId]);
+
   const handleTogglePip = async () => {
     const videoEl = videoRef.current;
-    if (!videoEl || useYouTubeIframe) return;
+    // Per YouTube in modalità iframe (o se PiP nativo fallisce) usa la finestra flottante Electron always-on-top
+    if (useYouTubeIframe && target?.source === 'youtube') {
+      try {
+        if (isPip) {
+          await window.scena?.youtube?.closePipWindow?.();
+          setIsPip(false);
+          return;
+        }
+        const startSec = Math.max(0, Math.floor(ytTimeRef.current || 0));
+        const pipUrl =
+          scenaClient.buildYouTubeEmbedBridgeUrl(target.mediaId, startSec, false) || youtubeEmbedSrc;
+        if (pipUrl && window.scena?.youtube?.openPipWindow) {
+          sendYtBridgeCommand({ cmd: 'pause' });
+          const res = await window.scena.youtube.openPipWindow({
+            embedUrl: pipUrl,
+            title: streamQuery.data?.title || target.title,
+          });
+          if (res?.ok) setIsPip(true);
+        }
+      } catch {
+        // ignora
+      }
+      return;
+    }
+
+    if (!videoEl) return;
     try {
       if (document.pictureInPictureElement) {
         await document.exitPictureInPicture();
@@ -1775,7 +1901,20 @@ export function PlayerPage() {
         await videoEl.requestPictureInPicture();
       }
     } catch {
-      // PiP non supportato o bloccato dallo stato corrente
+      // Fallback Electron PiP window per YouTube se il PiP HTML5 viene rifiutato
+      if (target?.source === 'youtube' && window.scena?.youtube?.openPipWindow) {
+        const curSec = Math.max(0, Math.floor(videoEl.currentTime || 0));
+        const pipUrl =
+          scenaClient.buildYouTubeEmbedBridgeUrl(target.mediaId, curSec, false) || youtubeEmbedSrc;
+        if (pipUrl) {
+          videoEl.pause();
+          const res = await window.scena.youtube.openPipWindow({
+            embedUrl: pipUrl,
+            title: streamQuery.data?.title || target.title,
+          });
+          if (res?.ok) setIsPip(true);
+        }
+      }
     }
   };
 
@@ -1874,41 +2013,83 @@ export function PlayerPage() {
               }}
             >
               {useYouTubeIframe ? (
-                <iframe
-                  ref={ytIframeRef}
-                  className={styles.video}
-                  src={youtubeEmbedSrc}
-                  title={streamQuery.data?.title || target.title}
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
-                  allowFullScreen
-                  referrerPolicy="strict-origin-when-cross-origin"
-                  style={{ border: 'none' }}
-                  onLoad={() => {
-                    const win = ytIframeRef.current?.contentWindow;
-                    if (!win) return;
-                    try {
-                      win.postMessage(JSON.stringify({ event: 'listening' }), '*');
-                      win.postMessage(
-                        JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onStateChange'] }),
-                        '*'
-                      );
-                    } catch {
-                      // ignora
-                    }
-                  }}
-                />
+                <>
+                  <iframe
+                    ref={ytIframeRef}
+                    className={styles.video}
+                    src={youtubeEmbedSrc}
+                    title={streamQuery.data?.title || target.title}
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+                    allowFullScreen
+                    referrerPolicy="strict-origin-when-cross-origin"
+                    style={{ border: 'none' }}
+                    onLoad={() => {
+                      const win = ytIframeRef.current?.contentWindow;
+                      if (!win) return;
+                      try {
+                        win.postMessage(JSON.stringify({ event: 'listening' }), '*');
+                        win.postMessage(
+                          JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onStateChange'] }),
+                          '*'
+                        );
+                      } catch {
+                        // ignora
+                      }
+                    }}
+                  />
+                  {isWpGuest ? (
+                    <div
+                      style={{ position: 'absolute', inset: 0, zIndex: 10, cursor: 'default' }}
+                      onDoubleClick={handleToggleFullscreen}
+                      title="Riproduzione controllata dall'host del Watch Party"
+                    />
+                  ) : null}
+                </>
               ) : (
                 <>
                   <video
                     ref={videoRef}
                     className={styles.video}
                     playsInline
-                    onClick={handleTogglePlay}
+                    onClick={isWpGuest ? undefined : handleTogglePlay}
                     onDoubleClick={handleToggleFullscreen}
                   />
                   <audio ref={audioRef} className={styles.hiddenAudio} />
                 </>
               )}
+
+              {/* Banner video +18 YouTube che richiede accesso con codice dispositivo */}
+              {target?.source === 'youtube' && streamQuery.data?.requiresAuth ? (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 12,
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    zIndex: 25,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '8px 14px',
+                    borderRadius: 8,
+                    backgroundColor: 'rgba(18, 18, 18, 0.92)',
+                    border: '1px solid rgba(255, 255, 255, 0.16)',
+                    boxShadow: '0 6px 20px rgba(0,0,0,0.45)',
+                    color: '#fff',
+                    fontSize: 13,
+                  }}
+                >
+                  <span>Video con limiti di età (+18): accedi con codice YouTube per sbloccarlo.</span>
+                  <button
+                    type="button"
+                    className="sc-btn-primary"
+                    style={{ height: 30, fontSize: 12, whiteSpace: 'nowrap' }}
+                    onClick={() => setShowYtAuthModal(true)}
+                  >
+                    Accedi con codice
+                  </button>
+                </div>
+              ) : null}
 
               {/* Pannello diagnostico player (scorciatoia Ctrl+Shift+D) */}
               {diagOpen ? (
@@ -2231,8 +2412,15 @@ export function PlayerPage() {
                   <button
                     type="button"
                     className={`${styles.livePillBtn} ${liveLatencySec !== null && liveLatencySec > 4.5 ? styles.livePillBtnBehind : ''}`}
-                    onClick={() => snapToLiveEdge(true)}
-                    title="Clicca per riagganciare istantaneamente la diretta (latenza Twixy)"
+                    onClick={() => {
+                      if (!isWpGuest) snapToLiveEdge(true);
+                    }}
+                    disabled={isWpGuest}
+                    title={
+                      isWpGuest
+                        ? 'Diretta sincronizzata con l’host del Watch Party'
+                        : 'Clicca per riagganciare istantaneamente la diretta (latenza Twixy)'
+                    }
                   >
                     <span>● LIVE</span>
                     {liveLatencySec !== null ? <span>· {liveLatencySec.toFixed(1)}s</span> : null}
@@ -2247,8 +2435,13 @@ export function PlayerPage() {
                       max={duration > 0 ? duration : 100}
                       step={1}
                       value={Math.min(currentTime, duration || 100)}
-                      onChange={(e) => handleSeekChange(Number(e.target.value))}
-                      aria-label="Avanzamento riproduzione"
+                      disabled={isWpGuest}
+                      tabIndex={isWpGuest ? -1 : 0}
+                      style={isWpGuest ? { pointerEvents: 'none', opacity: 0.7 } : undefined}
+                      onChange={(e) => {
+                        if (!isWpGuest) handleSeekChange(Number(e.target.value));
+                      }}
+                      aria-label={isWpGuest ? 'Avanzamento riproduzione (controllato dall’host)' : 'Avanzamento riproduzione'}
                     />
                     <span className={styles.timeText}>{formatDuration(duration)}</span>
                   </>
@@ -2258,44 +2451,63 @@ export function PlayerPage() {
 
             <div className={styles.controlsRow}>
               <div className={styles.controlsLeft}>
-                <button
-                  type="button"
-                  className={styles.ctrlBtn}
-                  onClick={() => handleSeekRelative(-10)}
-                  title="Indietro 10s (←)"
-                  aria-label="Indietro 10 secondi"
-                >
-                  <RotateCcw size={14} />
-                  -10s
-                </button>
+                {isWpGuest ? (
+                  <span
+                    style={{
+                      fontSize: 12,
+                      fontWeight: 600,
+                      color: 'var(--accent-fg)',
+                      padding: '4px 10px',
+                      borderRadius: 6,
+                      backgroundColor: 'var(--search-bar-color)',
+                      border: '1px solid var(--border-subtle-color)',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    Sincronizzato con l’host
+                  </span>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className={styles.ctrlBtn}
+                      onClick={() => handleSeekRelative(-10)}
+                      title="Indietro 10s (←)"
+                      aria-label="Indietro 10 secondi"
+                    >
+                      <RotateCcw size={14} />
+                      -10s
+                    </button>
 
-                <button
-                  type="button"
-                  className={styles.ctrlBtn}
-                  onClick={handleTogglePlay}
-                  aria-label={isPlaying ? 'Pausa' : 'Riproduci'}
-                  title={
-                    streamQuery.data?.isLive && !isPlaying
-                      ? 'Riprendi dalla diretta'
-                      : isPlaying
-                        ? 'Pausa (Spazio)'
-                        : 'Riproduci (Spazio)'
-                  }
-                >
-                  {isPlaying ? <Pause size={15} /> : <Play size={15} />}
-                  {isPlaying ? 'Pausa' : streamQuery.data?.isLive ? 'Diretta' : 'Play'}
-                </button>
+                    <button
+                      type="button"
+                      className={styles.ctrlBtn}
+                      onClick={handleTogglePlay}
+                      aria-label={isPlaying ? 'Pausa' : 'Riproduci'}
+                      title={
+                        streamQuery.data?.isLive && !isPlaying
+                          ? 'Riprendi dalla diretta'
+                          : isPlaying
+                            ? 'Pausa (Spazio)'
+                            : 'Riproduci (Spazio)'
+                      }
+                    >
+                      {isPlaying ? <Pause size={15} /> : <Play size={15} />}
+                      {isPlaying ? 'Pausa' : streamQuery.data?.isLive ? 'Diretta' : 'Play'}
+                    </button>
 
-                <button
-                  type="button"
-                  className={styles.ctrlBtn}
-                  onClick={() => handleSeekRelative(streamQuery.data?.isLive ? 10 : 30)}
-                  title={streamQuery.data?.isLive ? 'Avanti 10s (→)' : 'Avanti 30s (→)'}
-                  aria-label={streamQuery.data?.isLive ? 'Avanti 10 secondi' : 'Avanti 30 secondi'}
-                >
-                  {streamQuery.data?.isLive ? '+10s' : '+30s'}
-                  <RotateCw size={14} />
-                </button>
+                    <button
+                      type="button"
+                      className={styles.ctrlBtn}
+                      onClick={() => handleSeekRelative(streamQuery.data?.isLive ? 10 : 30)}
+                      title={streamQuery.data?.isLive ? 'Avanti 10s (→)' : 'Avanti 30s (→)'}
+                      aria-label={streamQuery.data?.isLive ? 'Avanti 10 secondi' : 'Avanti 30 secondi'}
+                    >
+                      {streamQuery.data?.isLive ? '+10s' : '+30s'}
+                      <RotateCw size={14} />
+                    </button>
+                  </>
+                )}
 
                 {!useYouTubeIframe ? (
                   <>
@@ -2536,12 +2748,7 @@ export function PlayerPage() {
                   type="button"
                   className={`${styles.ctrlBtn} ${isPip ? styles.ctrlBtnActive : ''}`}
                   onClick={handleTogglePip}
-                  disabled={useYouTubeIframe}
-                  title={
-                    useYouTubeIframe
-                      ? 'Picture-in-Picture disponibile con flusso video diretto (tasto P)'
-                      : 'Picture-in-Picture (tasto P)'
-                  }
+                  title="Picture-in-Picture (tasto P)"
                   aria-label="Picture-in-Picture"
                 >
                   <PictureInPicture2 size={15} />
@@ -2600,6 +2807,15 @@ export function PlayerPage() {
 
           {/* Modali montate dentro frameRef così restano visibili anche a schermo intero! */}
           <TwixySettingsModal open={showTwixySettings} onClose={() => setShowTwixySettings(false)} />
+      <YouTubeAuthModal
+        open={showYtAuthModal}
+        onClose={() => setShowYtAuthModal(false)}
+        reason="Questo video YouTube ha limiti di età (+18). Inserisci il codice dispositivo per collegare il tuo account e sbloccare la riproduzione diretta."
+        onSuccess={() => {
+          setYoutubeUseEmbedFallback(false);
+          streamQuery.refetch();
+        }}
+      />
           {showCastModal && castMediaPayload ? (
             <CastModal
               media={castMediaPayload}

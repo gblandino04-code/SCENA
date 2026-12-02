@@ -72,12 +72,13 @@ export function useBookmarkMutations() {
   });
 
   const updateWatched = useMutation({
-    mutationFn: (payload: { id: string; delta?: number; markAll?: boolean; reset?: boolean }) =>
+    mutationFn: (payload: { id: string; delta?: number; markAll?: boolean; reset?: boolean; season?: number }) =>
       scenaClient.updateBookmarkWatched(
         payload.id,
         payload.delta ?? 1,
         Boolean(payload.markAll),
-        Boolean(payload.reset)
+        Boolean(payload.reset),
+        payload.season
       ),
     onMutate: async (payload) => {
       await queryClient.cancelQueries({ queryKey: bookmarkKeys.list() });
@@ -85,6 +86,29 @@ export function useBookmarkMutations() {
       if (prev) {
         const nextItems = prev.items.map((it) => {
           if (it.id !== payload.id) return it;
+          if (typeof payload.season === 'number') {
+            const nextS = Math.max(1, payload.season);
+            const sInfo = (it.seasons_info || []).find((s) => s.number === nextS);
+            const known = sInfo ? Math.max(0, sInfo.episodes_count) : Math.max(0, it.known_episodes || 0);
+            const wbs = { ...(it.watched_by_season || {}) };
+            const rawW = wbs[String(nextS)] ?? 0;
+            const nextW = known > 0 ? Math.min(known, rawW) : rawW;
+            const unseen = Math.max(0, known - nextW);
+            const ks = Math.max(it.known_seasons || 0, nextS);
+            const epPart = unseen === 1 ? '+1 nuovo ep.' : `+${unseen} nuovi ep.`;
+            return {
+              ...it,
+              tracked_season: nextS,
+              known_seasons: ks,
+              known_episodes: known,
+              watched_episodes: nextW,
+              unseen_episodes: unseen,
+              watched_by_season: { ...wbs, [String(nextS)]: nextW },
+              has_new_release: unseen > 0,
+              release_badge: unseen === 0 ? '' : ks > 1 || nextS > 1 ? `S${nextS} · ${epPart}` : epPart,
+            };
+          }
+          const curS = Math.max(1, it.tracked_season || 1);
           const known = Math.max(0, it.known_episodes || 0);
           const curW = Math.max(0, it.watched_episodes ?? 0);
           const nextW = payload.reset
@@ -93,12 +117,15 @@ export function useBookmarkMutations() {
               ? known
               : Math.max(0, known > 0 ? Math.min(known, curW + (payload.delta ?? 1)) : curW + (payload.delta ?? 1));
           const unseen = Math.max(0, known - nextW);
+          const ks = Math.max(it.known_seasons || 0, curS);
+          const epPart = unseen === 1 ? '+1 nuovo ep.' : `+${unseen} nuovi ep.`;
           return {
             ...it,
             watched_episodes: nextW,
             unseen_episodes: unseen,
+            watched_by_season: { ...(it.watched_by_season || {}), [String(curS)]: nextW },
             has_new_release: unseen > 0,
-            release_badge: unseen === 0 ? '' : unseen === 1 ? '+1 nuovo ep.' : `+${unseen} nuovi ep.`,
+            release_badge: unseen === 0 ? '' : ks > 1 || curS > 1 ? `S${curS} · ${epPart}` : epPart,
           };
         });
         queryClient.setQueryData<IBookmarksResponse>(bookmarkKeys.list(), {

@@ -528,6 +528,17 @@ class ScenaWatchPartySession:
         self._connected = False
         self._stop_ev.set()
         self.status = "disconnected"
+        self.room_code = ""
+        self.invite_token = ""
+        self.topic = ""
+        self.is_leader = False
+        self.locked_broker = ""
+        self.active_broker = ""
+        self.active_transport = ""
+        self.leader_disconnected = False
+        self.peers = {}
+        self.current_media = {}
+        self._current_media_ts = 0.0
         self._close_stream()
         if was_running:
             try:
@@ -537,6 +548,20 @@ class ScenaWatchPartySession:
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=1.5)
         self._thread = None
+        self._emit({"event": "left"})
+        with self._lock:
+            self.room_code = ""
+            self.invite_token = ""
+            self.topic = ""
+            self.is_leader = False
+            self.leader_disconnected = False
+            self.peers.clear()
+            self.current_media = {}
+            self.last_error = ""
+            self.active_broker = ""
+            self.active_transport = ""
+            self.locked_broker = ""
+        self._emit({"event": "left"})
 
     def _close_stream(self) -> None:
         st = self._stream

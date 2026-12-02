@@ -1,7 +1,7 @@
 {
   "name": "scena",
   "productName": "SCENA",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "description": "Minimal desktop media viewer with FreeTube-inspired UI",
   "main": "electron/main.js",
@@ -18,6 +18,7 @@
     "start": "electron .",
     "dist:win": "electron-builder --win",
     "dist:exe": "python build_exe.py",
+    "dist:portable": "python build_exe.py --portable",
     "test:spike": "electron electron/spike_test.js",
     "test:backend": "python tests/test_backend_phase1.py",
     "test:e2e": "electron tests/test_electron_phase1.js"
@@ -122,6 +123,9 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "SCENA"
+    },
+    "portable": {
+      "artifactName": "SCENA Portable ${version}.exe"
     }
   },
   "allowScripts": {

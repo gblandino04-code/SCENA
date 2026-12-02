@@ -6,6 +6,8 @@ import { playerKeys } from './playerKeys';
 export interface INormalizedPlayback {
   streamType: 'hls' | 'mp4' | 'split' | 'embed';
   fallbackReason?: string;
+  ageRestricted?: boolean;
+  requiresAuth?: boolean;
   resolvedDomain?: string;
   playbackUrl: string;
   backupPlaybackUrl?: string;
@@ -43,6 +45,8 @@ export function usePlayerStream(
         return {
           streamType: res.stream_type,
           fallbackReason: res.fallback_reason || '',
+          ageRestricted: Boolean(res.age_restricted),
+          requiresAuth: Boolean(res.requires_auth),
           playbackUrl: res.playback_url,
           embedUrl: res.embed_url,
           audioUrl: res.audio_url,

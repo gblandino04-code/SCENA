@@ -16,10 +16,15 @@ export function useYouTubeState() {
   });
 }
 
-export function useYouTubeFeed(query: string, tab: YouTubeContentTab = 'videos', enabled = true) {
+export function useYouTubeFeed(
+  query: string,
+  tab: YouTubeContentTab = 'videos',
+  enabled = true,
+  region = 'IT'
+) {
   const q = query.trim();
   return useQuery({
-    queryKey: q ? youtubeKeys.search(q, tab) : youtubeKeys.home(tab),
+    queryKey: q ? youtubeKeys.search(q, tab) : youtubeKeys.home(tab, region),
     queryFn: () => (q ? scenaClient.searchYouTube(q, tab) : scenaClient.getYouTubeHome(tab)),
     enabled,
     staleTime: 120_000,
@@ -91,7 +96,21 @@ export function useYouTubeMutations() {
 
   const updateSettings = useMutation({
     mutationFn: (patch: Partial<IYouTubeFreeTubeSettings>) => scenaClient.updateYouTubeSettings(patch),
-    onSuccess: invalidateAll,
+    onSuccess: (_data, vars) => {
+      invalidateAll();
+      if (vars && ('region' in vars || 'lang' in vars)) {
+        queryClient.invalidateQueries({ queryKey: [...youtubeKeys.all, 'home'] });
+        queryClient.invalidateQueries({ queryKey: [...youtubeKeys.all, 'subs-feed'] });
+      }
+    },
+  });
+
+  const logoutYouTube = useMutation({
+    mutationFn: () => scenaClient.logoutYouTubeAuth(),
+    onSuccess: () => {
+      invalidateAll();
+      queryClient.invalidateQueries({ queryKey: [...youtubeKeys.all, 'home'] });
+    },
   });
 
   const importFreeTube = useMutation({
@@ -109,6 +128,7 @@ export function useYouTubeMutations() {
     togglePlaylistVideo,
     clearHistory,
     updateSettings,
+    logoutYouTube,
     importFreeTube,
   };
 }

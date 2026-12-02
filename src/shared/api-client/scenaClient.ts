@@ -43,7 +43,10 @@ import type {
   IWatchHistoryResponse,
   IWatchPartySseMessage,
   IWatchPartyState,
+  IYouTubeAuthStatus,
   IYouTubeChannelSummary,
+  IYouTubeDeviceAuthPoll,
+  IYouTubeDeviceAuthStart,
   IYouTubeFreeTubeSettings,
   IYouTubePlaylist,
   IYouTubePost,
@@ -211,6 +214,51 @@ class ScenaApiClient {
 
   public async getYouTubeState(): Promise<IYouTubeStoreState> {
     const res = await this.requireYouTubeBridge().getState();
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async getYouTubeAuthStatus(): Promise<IYouTubeAuthStatus> {
+    const bridge = this.requireYouTubeBridge();
+    if (!bridge.getAuthStatus) {
+      return { ok: true, authenticated: false, account_name: '', account_handle: '', account_avatar: '' };
+    }
+    const res = await bridge.getAuthStatus();
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async startYouTubeDeviceAuth(): Promise<IYouTubeDeviceAuthStart> {
+    const bridge = this.requireYouTubeBridge();
+    if (!bridge.startDeviceAuth) {
+      throw new ScenaApiException({
+        ok: false,
+        error_code: 'IPC_UNAVAILABLE',
+        message: 'Login YouTube con codice non disponibile in questa versione del modulo.',
+        retryable: false,
+      });
+    }
+    const res = await bridge.startDeviceAuth();
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async pollYouTubeDeviceAuth(): Promise<IYouTubeDeviceAuthPoll> {
+    const bridge = this.requireYouTubeBridge();
+    if (!bridge.pollDeviceAuth) {
+      return { ok: true, status: 'idle', authenticated: false };
+    }
+    const res = await bridge.pollDeviceAuth();
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async logoutYouTubeAuth(): Promise<IYouTubeAuthStatus> {
+    const bridge = this.requireYouTubeBridge();
+    if (!bridge.logoutAuth) {
+      return { ok: true, authenticated: false, account_name: '', account_handle: '', account_avatar: '' };
+    }
+    const res = await bridge.logoutAuth();
     if (!res.ok) throw new ScenaApiException(res);
     return res;
   }
@@ -577,9 +625,16 @@ class ScenaApiClient {
     id: string,
     delta = 1,
     markAll = false,
-    reset = false
+    reset = false,
+    season?: number
   ): Promise<IBookmarksResponse> {
-    return this.request('POST', '/api/v1/bookmarks/watched', { id, delta, mark_all: markAll, reset });
+    return this.request('POST', '/api/v1/bookmarks/watched', {
+      id,
+      delta,
+      mark_all: markAll,
+      reset,
+      ...(typeof season === 'number' ? { season } : {}),
+    });
   }
 
   /* --- WatchParty --- */

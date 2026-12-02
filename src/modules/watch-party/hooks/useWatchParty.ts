@@ -79,7 +79,33 @@ export function useWatchPartyActions() {
 
   const leaveRoom = useMutation({
     mutationFn: () => scenaClient.leaveWatchPartyRoom(),
-    onSuccess: updateCache,
+    onMutate: () => {
+      const prev = queryClient.getQueryData<IWatchPartyState>(watchPartyKeys.state());
+      if (prev) {
+        queryClient.setQueryData<IWatchPartyState>(watchPartyKeys.state(), {
+          ...prev,
+          status: 'disconnected',
+          connected: false,
+          is_leader: false,
+          room_code: '',
+          invite_token: '',
+          topic: '',
+          peers: [],
+          leader_disconnected: false,
+        });
+      }
+      window.scena?.setWatchPartyActive?.(false).catch(() => {});
+    },
+    onSuccess: (st) => {
+      updateCache({
+        ...st,
+        status: 'disconnected',
+        connected: false,
+        room_code: '',
+        invite_token: '',
+      });
+      window.scena?.setWatchPartyActive?.(false).catch(() => {});
+    },
   });
 
   const reconnectRoom = useMutation({

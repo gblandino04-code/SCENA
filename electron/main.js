@@ -5,7 +5,7 @@
  * - Instrada i flussi YouTube (HLS, MP4 e split adaptive) tramite proxy locale con supporto Range
  */
 
-const { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, session, shell } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, Notification, screen, session, shell } = require('electron');
 const { spawn } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -21,18 +21,61 @@ try {
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const BACKEND_TOKEN = crypto.randomBytes(32).toString('hex');
+const CONTROL_TOKEN = crypto.randomBytes(24).toString('hex');
+const STARTED_IN_BACKGROUND = process.argv.includes('--background');
+let controlServer = null;
+let controlPort = 0;
+let rendererReady = false;
+let ytPipWindow = null;
+let backgroundExitTimer = null;
+let releaseNotifyTimer = null;
+const notifiedReleaseKeys = new Set();
+
+if (process.platform === 'win32') {
+  try {
+    app.setAppUserModelId('app.scena.desktop');
+  } catch (_) {}
+}
 
 let cachedYouTubeService = null;
 let cachedYouTubePath = '';
 
+function resolvePortableBaseDir() {
+  if (process.env.PORTABLE_EXECUTABLE_DIR && String(process.env.PORTABLE_EXECUTABLE_DIR).trim()) {
+    return path.join(String(process.env.PORTABLE_EXECUTABLE_DIR).trim(), 'SCENA_Data');
+  }
+  if (process.env.SCENA_PORTABLE === '1') {
+    const base = app.isPackaged ? path.dirname(process.execPath) : PROJECT_ROOT;
+    return path.join(base, 'SCENA_Data');
+  }
+  if (app.isPackaged) {
+    const exeDir = path.dirname(process.execPath);
+    if (fs.existsSync(path.join(exeDir, 'portable.flag')) || fs.existsSync(path.join(exeDir, 'SCENA_Data'))) {
+      return path.join(exeDir, 'SCENA_Data');
+    }
+  }
+  return '';
+}
+
+const PORTABLE_BASE_DIR = resolvePortableBaseDir();
+const IS_PORTABLE_MODE = Boolean(PORTABLE_BASE_DIR);
+
+if (IS_PORTABLE_MODE) {
+  try {
+    const profileDir = path.join(PORTABLE_BASE_DIR, 'electron_profile');
+    fs.mkdirSync(profileDir, { recursive: true });
+    app.setPath('userData', profileDir);
+  } catch (_) {}
+}
+
 function getRuntimePaths() {
   const isPackaged = Boolean(app.isPackaged);
   const resourcesDir = isPackaged ? process.resourcesPath : PROJECT_ROOT;
-  const userBase = isPackaged ? app.getPath('userData') : PROJECT_ROOT;
+  const userBase = IS_PORTABLE_MODE ? PORTABLE_BASE_DIR : isPackaged ? app.getPath('userData') : PROJECT_ROOT;
   const dataDir = path.join(userBase, 'data');
   const modulesDir = process.env.SCENA_MODULES_DIR
     ? path.resolve(process.env.SCENA_MODULES_DIR)
-    : isPackaged
+    : isPackaged || IS_PORTABLE_MODE
       ? path.join(userBase, 'modules')
       : path.join(dataDir, 'modules');
   const configPath = path.join(userBase, 'config.local.json');
@@ -42,7 +85,7 @@ function getRuntimePaths() {
   ];
   const backendExe = bundledExeCandidates.find((p) => fs.existsSync(p)) || '';
   const binDir = path.join(resourcesDir, 'bin');
-  return { isPackaged, resourcesDir, dataDir, modulesDir, configPath, backendExe, binDir };
+  return { isPackaged, isPortable: IS_PORTABLE_MODE, resourcesDir, dataDir, modulesDir, configPath, backendExe, binDir };
 }
 
 function loadYouTubeModule(forceReload = false) {
@@ -198,6 +241,13 @@ function isWatchPartyActiveAsync() {
 }
 
 function setupCoreAutoUpdater() {
+  if (IS_PORTABLE_MODE) {
+    broadcastCoreUpdateState({
+      status: 'dev',
+      message: `Modalità Portable attiva (dati salvati in ${PORTABLE_BASE_DIR}).`,
+    });
+    return;
+  }
   if (!app.isPackaged || !autoUpdater) {
     broadcastCoreUpdateState({
       status: 'dev',
@@ -407,6 +457,7 @@ function startBackend() {
           };
           settled = true;
           emitStartupStatus('Connessione ai servizi locali…', 85);
+          writeRemoteControlState();
           resolve(backendInfo);
         } catch (err) {
           settled = true;
@@ -448,7 +499,400 @@ function stopBackend() {
   pyProc = null;
 }
 
-function createMainWindow() {
+function getRemoteControlFilePath() {
+  const rp = getRuntimePaths();
+  return path.join(rp.dataDir, 'remote_control.json');
+}
+
+function writeRemoteControlState() {
+  try {
+    const filePath = getRemoteControlFilePath();
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const payload = {
+      pid: process.pid,
+      control_port: controlPort,
+      control_token: CONTROL_TOKEN,
+      backend_port: backendInfo?.port || 0,
+      backend_token: backendInfo?.token || '',
+      ready: Boolean(rendererReady && backendInfo && controlPort),
+      updated_at: Date.now(),
+    };
+    fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), 'utf-8');
+  } catch (_) {}
+}
+
+function cleanupRemoteControlState() {
+  try {
+    const filePath = getRemoteControlFilePath();
+    if (!fs.existsSync(filePath)) return;
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    if (raw && raw.pid === process.pid) {
+      fs.unlinkSync(filePath);
+    }
+  } catch (_) {}
+}
+
+function startRemoteControlServer() {
+  if (controlServer) return;
+  controlServer = http.createServer((req, res) => {
+    const sendJson = (code, obj) => {
+      const body = JSON.stringify(obj);
+      res.writeHead(code, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(body),
+      });
+      res.end(body);
+    };
+
+    const tok = String(req.headers['x-scena-control-token'] || '').trim();
+    if (!tok || tok !== CONTROL_TOKEN) {
+      sendJson(401, { ok: false, error: 'unauthorized' });
+      return;
+    }
+
+    if (req.method === 'GET' && req.url === '/status') {
+      sendJson(200, {
+        ok: true,
+        ready: Boolean(rendererReady && backendInfo),
+        pid: process.pid,
+        backend_port: backendInfo?.port || 0,
+        backend_token: backendInfo?.token || '',
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/remote') {
+      let rawBody = '';
+      req.on('data', (chunk) => {
+        rawBody += chunk.toString('utf-8');
+        if (rawBody.length > 1024 * 256) req.destroy();
+      });
+      req.on('end', async () => {
+        try {
+          const payload = rawBody ? JSON.parse(rawBody) : {};
+          const action = String(payload.action || '').trim().toLowerCase();
+
+          if (action === 'youtube_search') {
+            const ytRes = await callYouTubeModule('search', String(payload.query || ''), payload.tab || 'videos');
+            sendJson(200, ytRes || { ok: false, error: 'yt_failed' });
+            return;
+          }
+
+          if (!mainWindow || mainWindow.isDestroyed()) {
+            sendJson(503, { ok: false, error: 'window_not_ready' });
+            return;
+          }
+
+          if (action !== 'volume' && action !== 'status' && action !== 'playback') {
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.show();
+            mainWindow.focus();
+          }
+
+          if (action === 'window_fullscreen') {
+            const mode = String(payload.mode || 'toggle');
+            const next = mode === 'enter' ? true : mode === 'exit' ? false : !mainWindow.isFullScreen();
+            mainWindow.setFullScreen(next);
+            sendJson(200, { ok: true, fullscreen: next });
+            return;
+          }
+
+          const js = `window.__scenaRemoteExec ? window.__scenaRemoteExec(${JSON.stringify(payload)}) : { ok: false, error: 'renderer_not_ready' }`;
+          const result = await mainWindow.webContents.executeJavaScript(js, true);
+          sendJson(200, result && typeof result === 'object' ? result : { ok: true, result });
+        } catch (err) {
+          sendJson(500, { ok: false, error: err?.message || String(err) });
+        }
+      });
+      return;
+    }
+
+    sendJson(404, { ok: false, error: 'not_found' });
+  });
+
+  controlServer.listen(0, '127.0.0.1', () => {
+    const addr = controlServer.address();
+    controlPort = addr && typeof addr === 'object' ? addr.port : 0;
+    writeRemoteControlState();
+  });
+}
+
+function closeYouTubePipWindow() {
+  if (ytPipWindow && !ytPipWindow.isDestroyed()) {
+    try {
+      ytPipWindow.close();
+    } catch (_) {}
+  }
+  ytPipWindow = null;
+}
+
+function openYouTubePipWindow({ embedUrl, title }) {
+  const cleanUrl = String(embedUrl || '').trim();
+  if (!cleanUrl || (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://'))) {
+    return { ok: false, message: 'URL embed YouTube non valido per PiP.' };
+  }
+  closeYouTubePipWindow();
+
+  const workArea = screen.getPrimaryDisplay().workArea;
+  const pipW = 480;
+  const pipH = 270;
+  const x = Math.max(workArea.x + 16, workArea.x + workArea.width - pipW - 24);
+  const y = Math.max(workArea.y + 16, workArea.y + workArea.height - pipH - 24);
+
+  ytPipWindow = new BrowserWindow({
+    width: pipW,
+    height: pipH,
+    minWidth: 320,
+    minHeight: 180,
+    x,
+    y,
+    title: title ? `PiP · ${title}` : 'SCENA PiP',
+    backgroundColor: '#000000',
+    frame: false,
+    alwaysOnTop: true,
+    resizable: true,
+    skipTaskbar: false,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  ytPipWindow.setAlwaysOnTop(true, 'floating');
+  ytPipWindow.setAspectRatio(16 / 9);
+  ytPipWindow.loadURL(cleanUrl);
+
+  let lastKnownTime = 0;
+  ytPipWindow.webContents.on('did-finish-load', () => {
+    if (!ytPipWindow || ytPipWindow.isDestroyed()) return;
+    const safeTitle = JSON.stringify(String(title || 'YouTube PiP'));
+    ytPipWindow.webContents
+      .executeJavaScript(
+        `(() => {
+          if (document.getElementById('scena-pip-bar')) return;
+          const style = document.createElement('style');
+          style.textContent = \`
+            #scena-pip-bar {
+              position: fixed; top: 0; left: 0; right: 0; height: 30px; z-index: 999999;
+              display: flex; align-items: center; justify-content: space-between;
+              padding: 0 8px 0 10px; background: linear-gradient(180deg, rgba(0,0,0,0.82), rgba(0,0,0,0));
+              color: #fff; font: 600 12px/1 system-ui, sans-serif;
+              -webkit-app-region: drag; opacity: 0; transition: opacity 160ms ease;
+            }
+            body:hover #scena-pip-bar, #scena-pip-bar:hover { opacity: 1; }
+            #scena-pip-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 78%; text-shadow: 0 1px 2px #000; }
+            #scena-pip-close {
+              -webkit-app-region: no-drag; cursor: pointer; border: none; border-radius: 4px;
+              background: rgba(20,20,20,0.85); color: #fff; padding: 3px 8px; font-size: 11px; font-weight: 600;
+            }
+            #scena-pip-close:hover { background: #e53935; }
+          \`;
+          document.head.appendChild(style);
+          const bar = document.createElement('div');
+          bar.id = 'scena-pip-bar';
+          const lbl = document.createElement('span');
+          lbl.id = 'scena-pip-title';
+          lbl.textContent = ${safeTitle};
+          const btn = document.createElement('button');
+          btn.id = 'scena-pip-close';
+          btn.textContent = '✕ Chiudi PiP';
+          btn.onclick = () => window.close();
+          bar.appendChild(lbl);
+          bar.appendChild(btn);
+          document.body.appendChild(bar);
+        })();`
+      )
+      .catch(() => {});
+  });
+
+  const pollTimer = setInterval(() => {
+    if (!ytPipWindow || ytPipWindow.isDestroyed()) {
+      clearInterval(pollTimer);
+      return;
+    }
+    ytPipWindow.webContents
+      .executeJavaScript(
+        `(() => {
+          try {
+            if (window.player && typeof window.player.getCurrentTime === 'function') {
+              return Number(window.player.getCurrentTime() || 0);
+            }
+          } catch (_) {}
+          return 0;
+        })()`
+      )
+      .then((t) => {
+        if (typeof t === 'number' && Number.isFinite(t) && t > 0) {
+          lastKnownTime = t;
+        }
+      })
+      .catch(() => {});
+  }, 1500);
+
+  ytPipWindow.on('closed', () => {
+    clearInterval(pollTimer);
+    ytPipWindow = null;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('scena:yt-pip-closed', { time: lastKnownTime });
+    }
+  });
+
+  return { ok: true };
+}
+
+function showMainWindowAndNavigate(hashRoute = '') {
+  if (backgroundExitTimer) {
+    clearTimeout(backgroundExitTimer);
+    backgroundExitTimer = null;
+  }
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow(true);
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    if (hashRoute) {
+      const safeRoute = JSON.stringify(String(hashRoute));
+      mainWindow.webContents
+        .executeJavaScript(`window.location.hash = ${safeRoute};`)
+        .catch(() => {});
+    }
+  }
+}
+
+function getNotificationIconPath() {
+  const rp = getRuntimePaths();
+  const candidates = [
+    path.join(rp.resourcesDir, 'logo.png'),
+    path.join(rp.resourcesDir, 'logo.ico'),
+    path.join(PROJECT_ROOT, 'logo.png'),
+    path.join(PROJECT_ROOT, 'logo.ico'),
+  ];
+  return candidates.find((p) => fs.existsSync(p));
+}
+
+function showNativeEpisodeNotification(title, body, route = '#/bookmarks') {
+  if (!Notification || typeof Notification.isSupported !== 'function' || !Notification.isSupported()) {
+    return false;
+  }
+  try {
+    const icon = getNotificationIconPath();
+    const notif = new Notification({
+      title: String(title || 'SCENA · Nuovi episodi'),
+      body: String(body || ''),
+      icon,
+      silent: false,
+    });
+    notif.on('click', () => {
+      showMainWindowAndNavigate(route);
+    });
+    notif.show();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function backendJsonRequest(method, apiPath, payload = null, timeoutMs = 25000) {
+  return new Promise((resolve, reject) => {
+    if (!backendInfo || !backendInfo.port || !backendInfo.token) {
+      reject(new Error('backend_not_ready'));
+      return;
+    }
+    const bodyStr = payload !== null ? JSON.stringify(payload) : '';
+    const headers = {
+      'X-Scena-Token': backendInfo.token,
+    };
+    if (bodyStr) {
+      headers['Content-Type'] = 'application/json; charset=utf-8';
+      headers['Content-Length'] = Buffer.byteLength(bodyStr);
+    }
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: backendInfo.port,
+        path: apiPath,
+        method,
+        headers,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        let raw = '';
+        res.on('data', (c) => {
+          raw += c.toString('utf-8');
+        });
+        res.on('end', () => {
+          try {
+            resolve(JSON.parse(raw || '{}'));
+          } catch (e) {
+            reject(e);
+          }
+        });
+      }
+    );
+    req.on('error', reject);
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('timeout'));
+    });
+    if (bodyStr) req.write(bodyStr);
+    req.end();
+  });
+}
+
+async function checkBookmarksAndNotify({ forceCheck = false } = {}) {
+  try {
+    await startBackend();
+    const data = forceCheck
+      ? await backendJsonRequest('POST', '/api/v1/bookmarks/check', {}, 45000)
+      : await backendJsonRequest('GET', '/api/v1/bookmarks', null, 15000);
+    const items = Array.isArray(data?.items) ? data.items : [];
+    const fresh = [];
+    for (const it of items) {
+      if (!it || !it.has_new_release) continue;
+      const key = `${it.id}:${it.tracked_season || 1}:${it.known_episodes || 0}:${it.release_badge || ''}`;
+      if (!notifiedReleaseKeys.has(key)) {
+        notifiedReleaseKeys.add(key);
+        fresh.push(it);
+      }
+    }
+    if (fresh.length === 0) return { ok: true, notified: 0 };
+
+    if (fresh.length === 1) {
+      const it = fresh[0];
+      const sNum = Number(it.tracked_season || 1);
+      const w = Number(it.watched_episodes || 0);
+      const k = Number(it.known_episodes || 0);
+      const detail =
+        k > 0
+          ? `Stagione ${sNum} · ${w}/${k} ep.${it.release_badge ? ` (${it.release_badge})` : ''}`
+          : it.release_badge || 'Nuova uscita disponibile!';
+      showNativeEpisodeNotification(`SCENA · ${it.title}`, detail, '#/bookmarks');
+    } else {
+      const lines = fresh.slice(0, 4).map((it) => {
+        const sNum = Number(it.tracked_season || 1);
+        const w = Number(it.watched_episodes || 0);
+        const k = Number(it.known_episodes || 0);
+        const progress = k > 0 ? `S${sNum} ${w}/${k}` : it.release_badge || 'Nuovo';
+        return `• ${it.title} (${progress})`;
+      });
+      if (fresh.length > 4) {
+        lines.push(`…e altri ${fresh.length - 4} titoli nei Bookmark`);
+      }
+      showNativeEpisodeNotification(
+        `SCENA · ${fresh.length} nuove uscite nei Bookmark`,
+        lines.join('\n'),
+        '#/bookmarks'
+      );
+    }
+    return { ok: true, notified: fresh.length };
+  } catch (_) {
+    return { ok: false, notified: 0 };
+  }
+}
+
+function createMainWindow(forceShow = false) {
   const rp = getRuntimePaths();
   process.env.SCENA_DATA_DIR = rp.dataDir;
   const iconCandidates = [
@@ -463,6 +907,7 @@ function createMainWindow() {
     height: 860,
     minWidth: 960,
     minHeight: 620,
+    show: forceShow || !STARTED_IN_BACKGROUND,
     title: 'SCENA',
     backgroundColor: '#212121',
     autoHideMenuBar: true,
@@ -490,6 +935,7 @@ function createMainWindow() {
   }
 
   mainWindow.on('closed', () => {
+    closeYouTubePipWindow();
     mainWindow = null;
   });
 }
@@ -517,6 +963,64 @@ function registerIpc() {
     callYouTubeModule('getSubscriptionsFeed', tab, force)
   );
   ipcMain.handle('scena:yt-state', async () => callYouTubeModule('getState'));
+  ipcMain.handle('scena:yt-auth-status', async () => callYouTubeModule('getAuthStatus'));
+  ipcMain.handle('scena:yt-auth-start', async () => callYouTubeModule('startDeviceAuth'));
+  ipcMain.handle('scena:yt-auth-poll', async () => callYouTubeModule('pollDeviceAuth'));
+  ipcMain.handle('scena:yt-auth-logout', async () => callYouTubeModule('logoutAuth'));
+  ipcMain.handle('scena:open-yt-pip', async (_ev, opts) => openYouTubePipWindow(opts || {}));
+  ipcMain.handle('scena:close-yt-pip', async () => {
+    closeYouTubePipWindow();
+    return { ok: true };
+  });
+  ipcMain.handle('scena:is-portable', () => ({
+    portable: IS_PORTABLE_MODE,
+    dataDir: getRuntimePaths().dataDir,
+  }));
+
+  ipcMain.handle('scena:get-startup-notify', () => {
+    try {
+      const st = app.getLoginItemSettings({ args: ['--background'] });
+      return {
+        ok: true,
+        openAtLogin: Boolean(st?.openAtLogin),
+        supported: process.platform === 'win32' || process.platform === 'darwin',
+        portable: IS_PORTABLE_MODE,
+      };
+    } catch (_) {
+      return { ok: true, openAtLogin: false, supported: false, portable: IS_PORTABLE_MODE };
+    }
+  });
+
+  ipcMain.handle('scena:set-startup-notify', (_ev, enabled) => {
+    try {
+      const flag = Boolean(enabled);
+      app.setLoginItemSettings({
+        openAtLogin: flag,
+        args: ['--background'],
+      });
+      return { ok: true, openAtLogin: flag };
+    } catch (err) {
+      return { ok: false, message: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('scena:test-episode-notification', async () => {
+    const res = await checkBookmarksAndNotify({ forceCheck: false });
+    if (res.notified > 0) {
+      return { ok: true, message: `Inviata notifica per ${res.notified} nuove uscite.` };
+    }
+    const shown = showNativeEpisodeNotification(
+      'SCENA · Notifiche episodi attive',
+      'Quando esce un nuovo episodio dei tuoi Bookmark, riceverai una notifica qui in basso a destra!',
+      '#/bookmarks'
+    );
+    return {
+      ok: shown,
+      message: shown
+        ? 'Notifica di prova inviata in basso a destra.'
+        : 'Notifiche di sistema non supportate o disattivate su Windows.',
+    };
+  });
   ipcMain.handle('scena:yt-toggle-sub', async (_ev, channel) => callYouTubeModule('toggleSubscription', channel));
   ipcMain.handle('scena:yt-create-playlist', async (_ev, name) => callYouTubeModule('createPlaylist', name));
   ipcMain.handle('scena:yt-delete-playlist', async (_ev, id) => callYouTubeModule('deletePlaylist', id));
@@ -592,6 +1096,20 @@ function registerIpc() {
   ipcMain.handle('scena:set-theme', (_ev, theme) => {
     nativeTheme.themeSource = theme === 'light' ? 'light' : 'dark';
     return true;
+  });
+
+  ipcMain.handle('scena:renderer-ready', () => {
+    rendererReady = true;
+    writeRemoteControlState();
+    return true;
+  });
+
+  ipcMain.handle('scena:set-window-fullscreen', (_ev, fsFlag) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setFullScreen(Boolean(fsFlag));
+      return mainWindow.isFullScreen();
+    }
+    return false;
   });
 
   ipcMain.handle('scena:consume-deep-link', () => {
@@ -672,11 +1190,40 @@ function setupYouTubeEmbedReferer() {
 
 if (gotTheLock) {
   app.whenReady().then(() => {
-    registerDeepLinkProtocol();
+    if (!IS_PORTABLE_MODE) {
+      registerDeepLinkProtocol();
+    }
     setupYouTubeEmbedReferer();
     registerIpc();
     setupCoreAutoUpdater();
-    startBackend().catch(() => {});
+    startRemoteControlServer();
+    startBackend()
+      .then(() => {
+        if (STARTED_IN_BACKGROUND) {
+          // Avvio silenzioso con Windows: controlla nuovi episodi, mostra notifiche in basso a destra e chiude se non cliccata
+          setTimeout(() => {
+            checkBookmarksAndNotify({ forceCheck: true })
+              .finally(() => {
+                if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+                  backgroundExitTimer = setTimeout(() => {
+                    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+                      app.quit();
+                    }
+                  }, 25_000);
+                }
+              });
+          }, 2500);
+        } else {
+          // Avvio normale: notifica eventuali nuovi episodi trovati all'apertura e poi periodicamente
+          setTimeout(() => {
+            checkBookmarksAndNotify({ forceCheck: false }).catch(() => {});
+          }, 5000);
+          releaseNotifyTimer = setInterval(() => {
+            checkBookmarksAndNotify({ forceCheck: false }).catch(() => {});
+          }, 15 * 60 * 1000);
+        }
+      })
+      .catch(() => {});
     createMainWindow();
 
     app.on('activate', () => {
@@ -688,9 +1235,24 @@ if (gotTheLock) {
 }
 
 app.on('before-quit', () => {
+  if (backgroundExitTimer) {
+    clearTimeout(backgroundExitTimer);
+    backgroundExitTimer = null;
+  }
+  if (releaseNotifyTimer) {
+    clearInterval(releaseNotifyTimer);
+    releaseNotifyTimer = null;
+  }
   if (coreUpdateTimer) {
     clearInterval(coreUpdateTimer);
     coreUpdateTimer = null;
+  }
+  cleanupRemoteControlState();
+  if (controlServer) {
+    try {
+      controlServer.close();
+    } catch (_) {}
+    controlServer = null;
   }
   stopBackend();
 });

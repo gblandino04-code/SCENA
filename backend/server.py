@@ -1367,6 +1367,8 @@ class ScenaBackendServer:
                         return
 
                     if path == "/api/v1/bookmarks/watched":
+                        raw_season = body.get("season")
+                        season_val = int(raw_season) if raw_season is not None and str(raw_season).strip() != "" else None
                         self._send_json(
                             200,
                             app.bookmarks.update_watched(
@@ -1374,6 +1376,7 @@ class ScenaBackendServer:
                                 delta=int(body.get("delta") if body.get("delta") is not None else 1),
                                 mark_all=bool(body.get("mark_all", False)),
                                 reset=bool(body.get("reset", False)),
+                                season=season_val,
                             ),
                         )
                         return

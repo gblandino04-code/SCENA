@@ -7,7 +7,9 @@ import {
   Download,
   Film,
   Flame,
+  KeyRound,
   ListVideo,
+  LogOut,
   MessageSquare,
   Plus,
   Radio,
@@ -42,6 +44,7 @@ import {
   useYouTubeState,
   useYouTubeSubscriptionsFeed,
 } from '../../hooks/useYouTube';
+import { YouTubeAuthModal } from '../../components/YouTubeAuthModal';
 import styles from './youtube-feed.module.css';
 
 const TOP_TABS: Array<{ id: YouTubeContentTab; label: string; icon: typeof Video }> = [
@@ -71,6 +74,7 @@ export function YouTubePage() {
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [historyFilter, setHistoryFilter] = useState('');
   const [importNotice, setImportNotice] = useState('');
+  const [ytAuthModalOpen, setYtAuthModalOpen] = useState(false);
 
   // Supporta navigazione diretta a un profilo canale via /youtube?channel=<id> (es. dal Player)
   useEffect(() => {
@@ -95,6 +99,8 @@ export function YouTubePage() {
   const playlists = ytState?.playlists || [];
   const history = ytState?.history || [];
   const ytSettings = ytState?.settings;
+  const ytAuth = ytState?.auth;
+  const isYtAuthenticated = Boolean(ytAuth?.authenticated);
 
   const isGlobalSearching = Boolean(committedSearch);
   const hasSubs = subscriptions.length > 0;
@@ -113,7 +119,8 @@ export function YouTubePage() {
   const homeOrSearchQuery = useYouTubeFeed(
     committedSearch,
     contentTab,
-    isGlobalSearching || (!activeChannelId && section === 'trending')
+    isGlobalSearching || (!activeChannelId && section === 'trending'),
+    ytSettings?.region || 'IT'
   );
   const subsFeedQuery = useYouTubeSubscriptionsFeed(
     contentTab,
@@ -133,6 +140,7 @@ export function YouTubePage() {
     togglePlaylistVideo,
     clearHistory,
     updateSettings,
+    logoutYouTube,
     importFreeTube,
   } = useYouTubeMutations();
 
@@ -488,6 +496,35 @@ export function YouTubePage() {
             </button>
           );
         })}
+
+        <div style={{ marginTop: 'auto', paddingTop: 12, borderTop: '1px solid var(--border-subtle-color)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {isYtAuthenticated ? (
+            <>
+              <div style={{ fontSize: 12, color: 'var(--secondary-text-color)', padding: '0 6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {ytAuth?.account_name || 'Account YouTube'}
+              </div>
+              <button
+                type="button"
+                className={styles.ytNavBtn}
+                onClick={() => logoutYouTube.mutate()}
+                title="Disconnetti account YouTube"
+              >
+                <LogOut size={15} />
+                <span>Disconnetti</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className={styles.ytNavBtn}
+              onClick={() => setYtAuthModalOpen(true)}
+              title="Accedi con codice dispositivo (sblocca video +18)"
+            >
+              <KeyRound size={15} />
+              <span>Accedi (+18)</span>
+            </button>
+          )}
+        </div>
       </aside>
 
       <div className={styles.main}>
@@ -911,6 +948,37 @@ export function YouTubePage() {
 
             <div className={styles.settingRow}>
               <div>
+                <strong>Account YouTube (Accesso con codice stile Twixy)</strong>
+                <p className={styles.dim}>
+                  {isYtAuthenticated
+                    ? `Connesso come ${ytAuth?.account_name || 'Account YouTube'}${ytAuth?.account_handle ? ` (${ytAuth.account_handle})` : ''} — Video +18 sbloccati.`
+                    : 'Accedi con codice dispositivo per sbloccare video con limiti di età (+18) e rimuovere i filtri.'}
+                </p>
+              </div>
+              {isYtAuthenticated ? (
+                <button
+                  type="button"
+                  className="sc-btn-secondary"
+                  onClick={() => logoutYouTube.mutate()}
+                  disabled={logoutYouTube.isPending}
+                >
+                  <LogOut size={14} />
+                  Disconnetti
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="sc-btn-primary"
+                  onClick={() => setYtAuthModalOpen(true)}
+                >
+                  <KeyRound size={14} />
+                  Accedi con codice
+                </button>
+              )}
+            </div>
+
+            <div className={styles.settingRow}>
+              <div>
                 <strong>Importa profilo FreeTube locale</strong>
                 <p className={styles.dim}>Importa iscrizioni, playlist e cronologia da %APPDATA%\FreeTube.</p>
               </div>
@@ -1026,6 +1094,11 @@ export function YouTubePage() {
           </section>
         )}
       </div>
+
+      <YouTubeAuthModal
+        open={ytAuthModalOpen}
+        onClose={() => setYtAuthModalOpen(false)}
+      />
     </div>
   );
 }

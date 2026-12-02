@@ -88,12 +88,44 @@ export interface IYouTubeFreeTubeSettings {
   useEmbedFallback: boolean;
 }
 
+export interface IYouTubeAuthStatus {
+  ok: true;
+  authenticated: boolean;
+  account_name: string;
+  account_handle: string;
+  account_avatar: string;
+}
+
+export interface IYouTubeDeviceAuthStart {
+  ok: true;
+  user_code: string;
+  verification_url: string;
+  expires_in: number;
+  interval: number;
+}
+
+export interface IYouTubeDeviceAuthPoll {
+  ok: true;
+  status: 'pending' | 'authorized' | 'expired' | 'error' | 'idle';
+  authenticated?: boolean;
+  account_name?: string;
+  account_handle?: string;
+  account_avatar?: string;
+  message?: string;
+}
+
 export interface IYouTubeStoreState {
   ok: true;
   subscriptions: IYouTubeChannelSummary[];
   playlists: IYouTubePlaylist[];
   history: IYouTubeVideo[];
   settings: IYouTubeFreeTubeSettings;
+  auth?: {
+    authenticated: boolean;
+    account_name: string;
+    account_handle: string;
+    account_avatar: string;
+  };
 }
 
 export interface IYouTubeStream {
@@ -110,6 +142,8 @@ export interface IYouTubeStream {
   thumbnail_url: string;
   stream_type: 'hls' | 'mp4' | 'split' | 'embed';
   fallback_reason?: string;
+  age_restricted?: boolean;
+  requires_auth?: boolean;
   playback_url: string;
   embed_url?: string;
   audio_url?: string;
@@ -603,6 +637,9 @@ export interface IBookmarkItem {
   watched_episodes?: number;
   unseen_episodes?: number;
   known_seasons: number;
+  tracked_season?: number;
+  seasons_info?: Array<{ number: number; episodes_count: number }>;
+  watched_by_season?: Record<string, number>;
   track_releases?: boolean;
   is_upcoming: boolean;
   has_new_release: boolean;
@@ -888,6 +925,13 @@ export interface IScenaElectronBridge {
     getChannel: (channelId: string, tab?: YouTubeContentTab) => Promise<{ ok: true; tab: string; channel: IYouTubeChannelSummary; videos: IYouTubeVideo[]; posts: IYouTubePost[] } | IScenaApiError>;
     getSubscriptionsFeed: (tab?: YouTubeContentTab, force?: boolean) => Promise<{ ok: true; tab: string; subscriptions_count: number; videos: IYouTubeVideo[]; posts: IYouTubePost[] } | IScenaApiError>;
     getState: () => Promise<IYouTubeStoreState | IScenaApiError>;
+    getAuthStatus?: () => Promise<IYouTubeAuthStatus | IScenaApiError>;
+    startDeviceAuth?: () => Promise<IYouTubeDeviceAuthStart | IScenaApiError>;
+    pollDeviceAuth?: () => Promise<IYouTubeDeviceAuthPoll | IScenaApiError>;
+    logoutAuth?: () => Promise<IYouTubeAuthStatus | IScenaApiError>;
+    openPipWindow?: (opts: { embedUrl: string; title?: string }) => Promise<{ ok: boolean; message?: string }>;
+    closePipWindow?: () => Promise<{ ok: boolean }>;
+    onPipClosed?: (cb: (payload: { time: number }) => void) => () => void;
     toggleSubscription: (channel: IYouTubeChannelSummary) => Promise<{ ok: true; subscribed: boolean; subscriptions: IYouTubeChannelSummary[] } | IScenaApiError>;
     createPlaylist: (name: string) => Promise<{ ok: true; playlist: IYouTubePlaylist; playlists: IYouTubePlaylist[] } | IScenaApiError>;
     deletePlaylist: (id: string) => Promise<{ ok: true; playlists: IYouTubePlaylist[] } | IScenaApiError>;
@@ -902,12 +946,18 @@ export interface IScenaElectronBridge {
   showItemInFolder?: (filePath: string) => Promise<boolean>;
   openPath?: (filePath: string) => Promise<boolean>;
   setNativeTheme: (theme: ScenaTheme) => Promise<boolean>;
+  notifyRendererReady?: () => Promise<boolean>;
+  setWindowFullscreen?: (fs: boolean) => Promise<boolean>;
   consumeDeepLink?: () => Promise<string | null>;
   onDeepLink?: (cb: (url: string) => void) => () => void;
   reloadElectronModules?: () => Promise<{ ok: boolean; youtubeLoaded?: boolean }>;
   pickModuleZip?: () => Promise<{ ok: boolean; filePath?: string; canceled?: boolean }>;
   setWatchPartyActive?: (active: boolean) => Promise<boolean>;
   getCoreUpdateStatus?: () => Promise<ICoreUpdateStatus>;
+  isPortable?: () => Promise<{ portable: boolean; dataDir: string }>;
+  getStartupNotify?: () => Promise<{ ok: boolean; openAtLogin: boolean; supported: boolean; portable?: boolean }>;
+  setStartupNotify?: (enabled: boolean) => Promise<{ ok: boolean; openAtLogin?: boolean; message?: string }>;
+  testEpisodeNotification?: () => Promise<{ ok: boolean; message?: string }>;
   checkCoreUpdate?: () => Promise<{ ok: boolean; state?: ICoreUpdateStatus; message?: string }>;
   installCoreUpdate?: () => Promise<{ ok: boolean; blockedByWatchParty?: boolean; message?: string }>;
   onCoreUpdateStatus?: (cb: (status: ICoreUpdateStatus) => void) => () => void;
@@ -916,5 +966,7 @@ export interface IScenaElectronBridge {
 declare global {
   interface Window {
     scena?: IScenaElectronBridge;
+    __scenaRemoteExec?: (cmd: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>;
+    __scenaAutoFullscreen?: boolean;
   }
 }

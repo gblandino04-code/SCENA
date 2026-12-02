@@ -12,10 +12,12 @@ Uso:
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -129,20 +131,24 @@ def build_frontend(npm_bin: str) -> None:
     run_cmd([npm_bin, "run", "build"])
 
 
-def package_electron(npx_bin: str, include_portable: bool) -> None:
-    step("6/6 · Creazione installer Core Windows leggero (electron-builder)")
+def package_electron(npx_bin: str, include_portable: bool, portable_only: bool = False) -> None:
+    step("6/6 · Creazione pacchetti Windows (electron-builder)")
     # Pulisci archivi NSIS/cartella unpacked precedenti per evitare errori 7za su residui corrotti
     if RELEASE_DIR.is_dir():
         for stale in RELEASE_DIR.glob("*.nsis.7z"):
             stale.unlink(missing_ok=True)
         for stale in RELEASE_DIR.glob("*.exe"):
             stale.unlink(missing_ok=True)
+        for stale in RELEASE_DIR.glob("SCENA-Portable-*.zip"):
+            stale.unlink(missing_ok=True)
         unpacked = RELEASE_DIR / "win-unpacked"
         if unpacked.exists():
             shutil.rmtree(unpacked, ignore_errors=True)
 
     cmd = [npx_bin, "electron-builder", "--win"]
-    if include_portable:
+    if portable_only:
+        cmd += ["portable", "dir", "--x64"]
+    elif include_portable:
         cmd += ["nsis", "portable", "dir", "--x64"]
     else:
         cmd += ["--x64"]
@@ -150,10 +156,26 @@ def package_electron(npx_bin: str, include_portable: bool) -> None:
     cmd += ["--publish", "never"]
     run_cmd(cmd)
 
+    # Se richiesto --portable / --portable-only, genera anche archivio ZIP Portable pronto all'uso con portable.flag
+    if include_portable or portable_only:
+        unpacked = RELEASE_DIR / "win-unpacked"
+        if unpacked.is_dir():
+            pkg = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
+            ver = str(pkg.get("version") or "0.1.0")
+            flag_path = unpacked / "portable.flag"
+            flag_path.write_text("SCENA Portable Mode: i dati vengono salvati in SCENA_Data/ accanto a SCENA.exe\n", encoding="utf-8")
+            zip_path = RELEASE_DIR / f"SCENA-Portable-{ver}.zip"
+            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+                for file_path in sorted(unpacked.rglob("*")):
+                    if file_path.is_file():
+                        zf.write(file_path, arcname=f"SCENA-Portable/{file_path.relative_to(unpacked)}")
+            print(f"Creato archivio Portable ZIP (avvio istantaneo): {zip_path}")
+
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Crea installer leggero Windows per SCENA Core")
-    parser.add_argument("--portable", action="store_true", help="Genera anche il file singolo SCENA Portable.exe")
+    parser = argparse.ArgumentParser(description="Crea installer / portable leggero Windows per SCENA Core")
+    parser.add_argument("--portable", action="store_true", help="Genera anche SCENA Portable.exe e SCENA-Portable.zip")
+    parser.add_argument("--portable-only", action="store_true", help="Genera solo la versione Portable (.exe + .zip, senza installer NSIS)")
     parser.add_argument("--skip-pip", action="store_true", help="Salta l'installazione pip delle librerie Python")
     args = parser.parse_args()
 
@@ -163,7 +185,7 @@ def main() -> None:
     prepare_core_assets()
     build_python_backend()
     build_frontend(npm_bin)
-    package_electron(npx_bin, include_portable=args.portable)
+    package_electron(npx_bin, include_portable=args.portable, portable_only=args.portable_only)
 
     elapsed = int(time.time() - t0)
     print(f"\n{'=' * 72}")

@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useState } from 'react';
-import { Download, RefreshCw, Save, Trash2 } from 'lucide-react';
+import { Bell, Download, RefreshCw, Save, Trash2 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useWatchPartyState } from '@/modules/watch-party';
 import { useWatchHistory, useWatchHistoryMutations, watchHistoryKeys } from '@/shared/hooks/useWatchHistory';
@@ -67,7 +67,21 @@ export function SettingsPage() {
   const [coreUpdate, setCoreUpdate] = useState<ICoreUpdateStatus | null>(null);
   const [coreUpdateBusy, setCoreUpdateBusy] = useState(false);
   const [coreUpdateFeedback, setCoreUpdateFeedback] = useState('');
+  const [startupNotify, setStartupNotify] = useState(false);
+  const [startupNotifySupported, setStartupNotifySupported] = useState(true);
+  const [startupNotifyMsg, setStartupNotifyMsg] = useState('');
   const isInActiveWatchParty = Boolean(wpState && wpState.room_code && wpState.status !== 'disconnected');
+
+  useEffect(() => {
+    window.scena?.getStartupNotify?.()
+      .then((res) => {
+        if (res && res.ok) {
+          setStartupNotify(Boolean(res.openAtLogin));
+          setStartupNotifySupported(Boolean(res.supported));
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     window.scena?.youtube
@@ -517,6 +531,52 @@ export function SettingsPage() {
           </div>
         </form>
         {linksNotice ? <p className={styles.notice}>{linksNotice}</p> : null}
+      </section>
+
+      <section className={`ft-card ${styles.section}`}>
+        <h2>Notifiche nuovi episodi all&apos;avvio del PC</h2>
+        <p className={styles.helper}>
+          Avvia SCENA in background all&apos;accensione di Windows per controllare i nuovi episodi dei tuoi Bookmark e mostrare una notifica in basso a destra (si chiude automaticamente se non cliccata).
+        </p>
+        <div className={styles.row} style={{ flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: startupNotifySupported ? 'pointer' : 'not-allowed' }}>
+            <input
+              type="checkbox"
+              checked={startupNotify}
+              disabled={!startupNotifySupported}
+              onChange={async (e) => {
+                const next = e.target.checked;
+                setStartupNotify(next);
+                setStartupNotifyMsg('');
+                const res = await window.scena?.setStartupNotify?.(next);
+                if (res?.ok) {
+                  setStartupNotifyMsg(
+                    next
+                      ? 'Attivato: riceverai le notifiche dei nuovi episodi in basso a destra all’avvio del PC.'
+                      : 'Disattivato: SCENA non si avvierà automaticamente con Windows.'
+                  );
+                } else {
+                  setStartupNotify(!next);
+                  setStartupNotifyMsg(res?.message || 'Impossibile aggiornare l’avvio automatico.');
+                }
+              }}
+            />
+            <span>Controlla nuovi episodi all&apos;avvio di Windows e notifica in basso a destra</span>
+          </label>
+          <button
+            type="button"
+            className="sc-btn-secondary"
+            onClick={async () => {
+              setStartupNotifyMsg('');
+              const res = await window.scena?.testEpisodeNotification?.();
+              if (res?.message) setStartupNotifyMsg(res.message);
+            }}
+          >
+            <Bell size={15} />
+            Testa notifica
+          </button>
+        </div>
+        {startupNotifyMsg ? <p className={styles.notice}>{startupNotifyMsg}</p> : null}
       </section>
 
       <section className={`ft-card ${styles.section}`}>
