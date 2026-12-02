@@ -45,6 +45,19 @@ elif IS_FROZEN:
 else:
     LOCAL_CONFIG_PATH = PROJECT_ROOT / "config.local.json"
 
+_env_mods = os.environ.get("SCENA_MODULES_DIR", "").strip()
+if _env_mods:
+    MODULES_DIR = Path(_env_mods)
+elif IS_FROZEN:
+    MODULES_DIR = DATA_DIR.parent / "modules"
+else:
+    MODULES_DIR = DATA_DIR / "modules"
+
+CORE_VERSION = os.environ.get("SCENA_CORE_VERSION", "").strip() or "0.1.0"
+WATCHPARTY_PROTOCOL = 1
+DEFAULT_CATALOG_URL = "https://github.com/gblandino04-code/SCENA/releases/latest/download/index.json"
+DEFAULT_WP_LINK_BASE_URL = "https://gblandino04-code.github.io/SCENA/join.html"
+
 DEFAULT_CONFIG: Dict[str, Any] = {
     "theme": "dark",
     "streaming_community_domain": "streamingcommunityz.racing",
@@ -52,6 +65,10 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "streaming_community_domain_checked_at": 0,
     "watch_party_nickname": "Utente",
     "watch_party_custom_broker": "",
+    "watch_party_link_base_url": DEFAULT_WP_LINK_BASE_URL,
+    "store_catalog_url": "",
+    "store_channel": "stable",
+    "store_seen_apps": [],
     "twitch_oauth_token": "",
     "twitch_refresh_token": "",
     "twitch_client_id": "",

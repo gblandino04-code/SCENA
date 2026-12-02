@@ -1,0 +1,20 @@
+{
+  "id": "demo_source",
+  "name": "Demo Source",
+  "description": "Modulo di esempio minimo compatibile con lo Store e il player generico di SCENA.",
+  "icon": "icon.png",
+  "category": "video",
+  "version": "1.0.0",
+  "min_core": "0.1.0",
+  "watchparty_protocol": 1,
+  "ui_page": "generic",
+  "entry": {
+    "backend": "adapter.py"
+  },
+  "permissions": ["network", "proxy_hls", "watch_party"],
+  "dependencies": ["requests"],
+  "files": {
+    "adapter.py": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "changelog": "Prima versione di esempio."
+}

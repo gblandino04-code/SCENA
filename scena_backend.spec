@@ -14,6 +14,8 @@ hiddenimports = [
     "backend.cast_manager",
     "backend.watch_party",
     "backend.wp_proto",
+    "backend.module_manager",
+    "backend.hls_utils",
     "zoneinfo",
     "tzdata",
     "requests",

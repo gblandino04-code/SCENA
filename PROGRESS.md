@@ -1,7 +1,7 @@
 # SCENA — Store & Moduli — PROGRESS
 
 - **Branch:** `store-modules` (tag baseline: `pre-store`)
-- **Fase corrente:** Fase 1 — WatchParty staccato dal vendor (completata) -> avvio Fase 2
+- **Fase corrente:** Fase 2 — Contratto moduli & loader (completata) -> avvio Fase 3
 
 ## Inventario del codice per sorgente (Fase 0)
 
@@ -17,7 +17,7 @@
 ## Stato fasi
 - [x] **Fase 0** — Tag `pre-store`, branch `store-modules`, inventario, 5 icone app in `public/app-icons/`, `PROGRESS.md`
 - [x] **Fase 1** — Staccare Watch Party dal vendor (`backend/wp_proto.py`), rimuovere `tkinter`/`customtkinter`/`vlc`/`Cryptodome.SelfTest` da `scena_backend.spec`
-- [ ] **Fase 2** — Contratto moduli (`manifest.json`), loader backend (`backend/module_manager.py`), `docs/MODULE_TEMPLATE`
+- [x] **Fase 2** — Contratto moduli (`manifest.json`), loader backend (`backend/module_manager.py`), `docs/MODULE_TEMPLATE`
 - [ ] **Fase 3** — Modulo pilota YouTube + sync iframe `enablejsapi=1` + pannello diagnostico player
 - [ ] **Fase 4** — Store, catalogo remoto firmato Ed25519, Home vuota launcher, restyling viola 3 temi + 5 card icone
 - [ ] **Fase 5** — Migrazione moduli Twitch (`libvlc` fix + FFmpeg check), Anime, Film/Serie TV (diagnostica), Sport (`logos_clean.zip` + sync `selectedSportStreamIndex`)
@@ -30,6 +30,7 @@
 ## Test eseguiti
 - Fase 0: `npm run typecheck` (PASS), `py -3.12 tests/test_watchparty_security.py` (`ALL_SECURITY_TESTS_PASSED`)
 - Fase 1: `NO_VENDOR_UI_IMPORTS_OK` (verificato che `backend.watch_party` non importa `tkinter`/`customtkinter`/`twixy_ui`), `py -3.12 tests/test_watchparty_security.py` (`ALL_SECURITY_TESTS_PASSED`), `npm run typecheck` (PASS)
+- Fase 2: `py -3.12 tests/test_module_manager.py` (`ALL_MODULE_MANAGER_TESTS_PASSED`), `py -3.12 tests/test_watchparty_security.py` (`ALL_SECURITY_TESTS_PASSED`), `npm run typecheck` (PASS)
 
 ## Problemi aperti
 - Twitch `libvlc.dll` su PC senza VLC (Fase 5)
