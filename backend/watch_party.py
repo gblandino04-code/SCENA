@@ -12,6 +12,7 @@ import hmac
 import json
 import os
 import queue
+import re
 import socket
 import ssl
 import statistics
@@ -22,7 +23,7 @@ import urllib.parse
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from .config import load_local_config
+from .config import WATCHPARTY_PROTOCOL, load_local_config
 
 # Primitive crittografiche (HKDF, Encrypt-then-MAC, Ed25519) e framing MQTT/WSS core (zero dipendenze UI)
 from . import wp_proto as _tw_wp
@@ -30,6 +31,28 @@ from .wp_proto import _connect_tcp_prefer_ipv4
 
 SCENA_HKDF_SALT = b"scena-watch-party-hkdf-salt-v1"
 ALLOWED_SOURCES = frozenset(("youtube", "twitch", "sport", "anime", "movies_tv"))
+_RE_SOURCE_ID = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
+_RE_MODULE_VERSION = re.compile(r"^\d{1,3}\.\d{1,3}\.\d{1,3}$")
+
+
+def is_valid_wp_source(source: Any) -> bool:
+    s = str(source or "").strip().lower()
+    return bool(_RE_SOURCE_ID.match(s))
+
+
+def _sanitize_module_version(val: Any) -> str:
+    s = str(val or "").strip()
+    return s if _RE_MODULE_VERSION.match(s) else ""
+
+
+def _sanitize_wp_protocol(val: Any, default: int = WATCHPARTY_PROTOCOL) -> int:
+    if val is None or isinstance(val, bool):
+        return int(default)
+    try:
+        iv = int(val)
+    except (TypeError, ValueError):
+        return int(default)
+    return iv if 1 <= iv <= 999 else int(default)
 ALLOWED_WP_TYPES = frozenset((
     "join",
     "hello",
@@ -628,9 +651,11 @@ class ScenaWatchPartySession:
         pos_ms: int = 0,
         paused: bool = False,
         extra: Optional[Dict[str, Any]] = None,
+        module_version: str = "",
+        watchparty_protocol: int = WATCHPARTY_PROTOCOL,
     ) -> bool:
         src = str(source or "").strip().lower()
-        if src not in ALLOWED_SOURCES:
+        if not is_valid_wp_source(src):
             raise ValueError(f"Sorgente WatchParty non valida: {src}")
         media = {
             "source": src,
@@ -639,6 +664,8 @@ class ScenaWatchPartySession:
             "pos_ms": max(0, min(_MAX_POS_MS, int(pos_ms))),
             "paused": bool(paused),
             "extra": _sanitize_extra(extra),
+            "module_version": _sanitize_module_version(module_version),
+            "watchparty_protocol": _sanitize_wp_protocol(watchparty_protocol, default=WATCHPARTY_PROTOCOL),
         }
         self.current_media = media
         self._current_media_ts = time.time()
@@ -766,7 +793,7 @@ class ScenaWatchPartySession:
         if ptype == "media":
             src = str(pkt.get("source") or "").strip().lower()
             mid_val = _sanitize_text(pkt.get("media_id"), 128)
-            if src not in ALLOWED_SOURCES or not mid_val:
+            if not is_valid_wp_source(src) or not mid_val:
                 return
             try:
                 clean_pos_ms = int(pkt.get("pos_ms") or 0)
@@ -781,6 +808,8 @@ class ScenaWatchPartySession:
                 "pos_ms": clean_pos_ms,
                 "paused": bool(pkt.get("paused")),
                 "extra": _sanitize_extra(pkt.get("extra")),
+                "module_version": _sanitize_module_version(pkt.get("module_version")),
+                "watchparty_protocol": _sanitize_wp_protocol(pkt.get("watchparty_protocol"), default=1),
             }
         elif ptype in ("play", "pause", "seek", "sync"):
             try:
@@ -983,5 +1012,6 @@ class ScenaWatchPartySession:
             "clock_offset_sec": round(self.clock_offset_sec, 4),
             "clock_skew_warning": self.clock_skew_warning,
             "leader_disconnected": self.leader_disconnected,
+            "watchparty_protocol": WATCHPARTY_PROTOCOL,
             "last_error": self.last_error,
         }

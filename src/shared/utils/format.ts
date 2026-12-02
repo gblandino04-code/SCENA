@@ -37,6 +37,14 @@ export function getSourceLabel(source: ScenaSource): string {
       return 'Anime';
     case 'movies_tv':
       return 'Film & Serie TV';
+    default: {
+      const s = String(source || '').trim();
+      if (!s) return 'App';
+      return s
+        .split('_')
+        .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ''))
+        .join(' ');
+    }
   }
 }
 
@@ -49,6 +57,7 @@ export function getSectionPathByLocation(pathname: string, search = ''): string 
     if (src === 'sport') return '/sport';
     if (src === 'anime') return '/anime';
     if (src === 'movies_tv') return '/movies-tv';
+    if (src) return `/app/${encodeURIComponent(src)}`;
     return '/';
   }
   if (pathname.startsWith('/store')) return '/store';

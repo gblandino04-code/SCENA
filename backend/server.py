@@ -20,6 +20,7 @@ from .bookmarks import BookmarkManager
 from .cast_manager import CastManager
 from .config import (
     DEFAULT_WP_LINK_BASE_URL,
+    WATCHPARTY_PROTOCOL,
     api_error,
     assert_python_312,
     ensure_vendor_paths,
@@ -1220,13 +1221,21 @@ class ScenaBackendServer:
                         self._send_json(200, app.wp_session.get_state())
                         return
                     if path == "/api/v1/watchparty/media":
+                        src_id = str(body.get("source") or "").strip().lower()
+                        mf = app.module_manager.get_manifest(src_id) if src_id else None
+                        mod_ver = str(body.get("module_version") or (mf or {}).get("version") or "").strip()
+                        raw_proto = body.get("watchparty_protocol")
+                        if raw_proto is None:
+                            raw_proto = (mf or {}).get("watchparty_protocol", WATCHPARTY_PROTOCOL)
                         app.wp_session.send_media(
-                            source=str(body.get("source") or ""),
+                            source=src_id,
                             media_id=str(body.get("media_id") or ""),
                             title=str(body.get("title") or ""),
                             pos_ms=int(body.get("pos_ms") or 0),
                             paused=bool(body.get("paused", False)),
                             extra=body.get("extra"),
+                            module_version=mod_ver,
+                            watchparty_protocol=int(raw_proto or WATCHPARTY_PROTOCOL),
                         )
                         self._send_json(200, app.wp_session.get_state())
                         return

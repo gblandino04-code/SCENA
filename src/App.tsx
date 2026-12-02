@@ -1,21 +1,22 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { HashRouter, useLocation, useNavigate } from 'react-router-dom';
 import { useBookmarks } from '@/modules/bookmarks';
-import { buildPlayerUrl } from '@/modules/player';
 import { useSettings, useSettingsMutations } from '@/modules/settings';
-import { useStoreOverview } from '@/modules/store';
+import { resolveModuleIcon, storeKeys, useStoreActions, useStoreOverview } from '@/modules/store';
 import {
+  checkWatchPartyMediaAccess,
   subscribeWatchPartyRemoteEvent,
   useWatchPartyActions,
   useWatchPartySseBridge,
   useWatchPartyState,
+  type WatchPartyMediaCheck,
 } from '@/modules/watch-party';
 import { scenaClient } from '@/shared/api-client/scenaClient';
 import { AppShell } from '@/shared/components/AppShell';
 import { StartupScreen } from '@/shared/components/StartupScreen';
 import { applyThemeToDocument, useAppShellStore } from '@/shared/store/appShell.store';
-import type { ScenaSource, ScenaTheme } from '@/shared/types/scena.types';
+import type { IWatchPartyMedia, ScenaSource, ScenaTheme } from '@/shared/types/scena.types';
 import { AppRoutes } from '@/routes/AppRoutes';
 
 const queryClient = new QueryClient({
@@ -103,8 +104,15 @@ function ScenaWorkspace() {
   const { data: bookmarksData } = useBookmarks(backendReady);
   const { data: wpState } = useWatchPartyState(backendReady);
   const { data: storeOverview } = useStoreOverview(backendReady);
+  const { installModule } = useStoreActions();
   const { joinRoom } = useWatchPartyActions();
   const [pendingDeepLink, setPendingDeepLink] = useState<{ invite: string; nick: string } | null>(null);
+  const [wpModulePrompt, setWpModulePrompt] = useState<WatchPartyMediaCheck | null>(null);
+  const [wpInstallError, setWpInstallError] = useState<string | null>(null);
+  const storeOverviewRef = useRef(storeOverview);
+  useEffect(() => {
+    storeOverviewRef.current = storeOverview;
+  }, [storeOverview]);
   useWatchPartySseBridge(backendReady);
 
   useEffect(() => {
@@ -125,46 +133,76 @@ function ScenaWorkspace() {
       if (msg.state?.is_leader) return;
       if (msg.event?.event !== 'media') return;
       const pkt = msg.event.packet || {};
-      const source = String(pkt.source || '') as ScenaSource;
+      const source = String(pkt.source || '').trim().toLowerCase() as ScenaSource;
       const mediaId = String(pkt.media_id || '');
       if (!source || !mediaId) return;
 
       const extra = (pkt.extra || {}) as Record<string, unknown>;
-      // Se il Peer è già sul player con esattamente lo stesso contenuto, lascia gestire il sync in-place a PlayerPage
-      if (location.pathname === '/player') {
-        const curParams = new URLSearchParams(location.search);
-        const sameSource = curParams.get('source') === source;
-        const sameMedia = curParams.get('mediaId') === mediaId;
-        const sameEpId = (curParams.get('episodeId') || '') === (extra.episodeId ? String(extra.episodeId) : '');
-        const sameEpNum =
-          (curParams.get('episodeNumber') || '') === (extra.episodeNumber ? String(extra.episodeNumber) : '');
-        const sameVod = (curParams.get('vodId') || '') === (extra.vodId ? String(extra.vodId) : '');
-        const sameSportIdx =
-          (curParams.get('sportStreamIndex') || '') ===
-          (extra.sportStreamIndex !== undefined ? String(extra.sportStreamIndex) : '');
-        if (sameSource && sameMedia && sameEpId && sameEpNum && sameVod && sameSportIdx) {
+      const mediaObj: IWatchPartyMedia = {
+        source,
+        media_id: mediaId,
+        title: String(pkt.title || mediaId),
+        pos_ms: Number(pkt.pos_ms || 0),
+        paused: Boolean(pkt.paused),
+        extra,
+        module_version: pkt.module_version ? String(pkt.module_version) : undefined,
+        watchparty_protocol:
+          pkt.watchparty_protocol !== undefined ? Number(pkt.watchparty_protocol) : undefined,
+      };
+
+      const handleMediaWithOverview = async () => {
+        let ov = storeOverviewRef.current;
+        if (!ov) {
+          try {
+            ov = await scenaClient.getStoreOverview({ refresh: false, markSeen: false });
+            queryClient.setQueryData(storeKeys.overview(), ov);
+            storeOverviewRef.current = ov;
+          } catch {
+            // procedi con controllo locale
+          }
+        }
+
+        let check = checkWatchPartyMediaAccess(mediaObj, ov);
+        if (check.status === 'missing_module' && !check.canInstallFromCatalog) {
+          try {
+            const fresh = await scenaClient.getStoreOverview({ refresh: true, markSeen: false });
+            queryClient.setQueryData(storeKeys.overview(), fresh);
+            storeOverviewRef.current = fresh;
+            check = checkWatchPartyMediaAccess(mediaObj, fresh);
+          } catch {
+            // catalogo offline: mostra comunque il prompt di installazione
+          }
+        }
+
+        if (check.status !== 'ready') {
+          setWpInstallError(null);
+          setWpModulePrompt(check);
           return;
         }
-      }
 
-      const url = buildPlayerUrl({
-        source,
-        mediaId,
-        title: String(pkt.title || mediaId),
-        slug: extra.slug ? String(extra.slug) : undefined,
-        seasonNumber: extra.seasonNumber ? Number(extra.seasonNumber) : undefined,
-        episodeId: extra.episodeId ? Number(extra.episodeId) : undefined,
-        episodeNumber: extra.episodeNumber ? Number(extra.episodeNumber) : undefined,
-        lang: extra.lang ? String(extra.lang) : undefined,
-        sportType: extra.sportType ? Number(extra.sportType) : undefined,
-        sportStreamIndex:
-          extra.sportStreamIndex !== undefined ? Number(extra.sportStreamIndex) : undefined,
-        vodId: extra.vodId ? String(extra.vodId) : undefined,
-        coverUrl: extra.coverUrl ? String(extra.coverUrl) : undefined,
-        startPosSec: Math.floor(Number(pkt.pos_ms || 0) / 1000),
-        startPaused: Boolean(pkt.paused),
-      });
-      navigate(url);
+        setWpModulePrompt(null);
+
+        // Se il Peer è già sul player con esattamente lo stesso contenuto, lascia gestire il sync in-place a PlayerPage
+        if (location.pathname === '/player') {
+          const curParams = new URLSearchParams(location.search);
+          const sameSource = curParams.get('source') === source;
+          const sameMedia = curParams.get('mediaId') === mediaId;
+          const sameEpId = (curParams.get('episodeId') || '') === (extra.episodeId ? String(extra.episodeId) : '');
+          const sameEpNum =
+            (curParams.get('episodeNumber') || '') === (extra.episodeNumber ? String(extra.episodeNumber) : '');
+          const sameVod = (curParams.get('vodId') || '') === (extra.vodId ? String(extra.vodId) : '');
+          const sameSportIdx =
+            (curParams.get('sportStreamIndex') || '') ===
+            (extra.sportStreamIndex !== undefined ? String(extra.sportStreamIndex) : '');
+          if (sameSource && sameMedia && sameEpId && sameEpNum && sameVod && sameSportIdx) {
+            return;
+          }
+        }
+
+        navigate(check.playerUrl);
+      };
+
+      void handleMediaWithOverview();
     });
   }, [backendReady, navigate, location.pathname, location.search]);
 
@@ -230,6 +268,118 @@ function ScenaWorkspace() {
               >
                 Entra
               </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {wpModulePrompt ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0,0,0,0.68)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 9998,
+          }}
+        >
+          <div className="ft-card" style={{ padding: 24, maxWidth: 460, width: '92%', display: 'grid', gap: 14 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <img
+                src={resolveModuleIcon(wpModulePrompt.source, false)}
+                alt={wpModulePrompt.moduleName}
+                style={{ width: 44, height: 44, borderRadius: 12, objectFit: 'contain' }}
+              />
+              <div>
+                <h2 style={{ margin: 0, fontSize: 18 }}>
+                  {wpModulePrompt.status === 'upgrade_core'
+                    ? 'Aggiorna SCENA'
+                    : `Installa il modulo ${wpModulePrompt.moduleName} per guardare`}
+                </h2>
+                <div style={{ fontSize: 12.5, opacity: 0.78, marginTop: 2 }}>
+                  In riproduzione dal Leader: {wpModulePrompt.title}
+                </div>
+              </div>
+            </div>
+            <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.45, opacity: 0.9 }}>
+              {wpModulePrompt.reason}
+              {' '}Resterai comunque connesso alla stanza Watch Party.
+            </p>
+            {wpInstallError ? (
+              <div
+                role="alert"
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: 10,
+                  background: 'rgba(239,68,68,0.14)',
+                  border: '1px solid rgba(239,68,68,0.4)',
+                  fontSize: 12.5,
+                }}
+              >
+                {wpInstallError}
+              </div>
+            ) : null}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="sc-btn-secondary"
+                onClick={() => {
+                  setWpModulePrompt(null);
+                  setWpInstallError(null);
+                }}
+              >
+                Resta nella stanza
+              </button>
+              {wpModulePrompt.status === 'upgrade_core' ? (
+                <button
+                  type="button"
+                  className="sc-btn-primary"
+                  onClick={() => {
+                    setWpModulePrompt(null);
+                    navigate('/settings');
+                  }}
+                >
+                  Aggiorna SCENA
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="sc-btn-secondary"
+                    onClick={() => {
+                      setWpModulePrompt(null);
+                      navigate('/store');
+                    }}
+                  >
+                    Apri Store
+                  </button>
+                  <button
+                    type="button"
+                    className="sc-btn-primary"
+                    disabled={installModule.isPending}
+                    onClick={async () => {
+                      const prompt = wpModulePrompt;
+                      setWpInstallError(null);
+                      try {
+                        await installModule.mutateAsync(prompt.source);
+                        setWpModulePrompt(null);
+                        navigate(prompt.playerUrl);
+                      } catch (err) {
+                        setWpInstallError(
+                          err instanceof Error
+                            ? err.message
+                            : `Impossibile installare il modulo ${prompt.moduleName}.`,
+                        );
+                      }
+                    }}
+                  >
+                    {installModule.isPending ? 'Installazione…' : 'Installa'}
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>

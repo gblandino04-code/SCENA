@@ -1,13 +1,17 @@
 import { type FormEvent, useState } from 'react';
-import { Check, Copy, Link2, LogOut, MessageSquare, Play, RefreshCw, Send, Users } from 'lucide-react';
+import { Check, Copy, Download, Link2, LogOut, MessageSquare, Play, RefreshCw, Send, Users } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { useStoreActions, useStoreOverview } from '@/modules/store';
 import { useWatchPartyActions, useWatchPartyState } from '../../hooks/useWatchParty';
 import { useWatchPartyUiStore } from '../../stores/watchParty.store';
+import { checkWatchPartyMediaAccess } from '../../utils/moduleCheck';
 import styles from './watch-party-room.module.css';
 
 export function WatchPartyPage() {
   const navigate = useNavigate();
   const { data: state } = useWatchPartyState();
+  const { data: storeOverview } = useStoreOverview();
+  const { installModule } = useStoreActions();
   const { createRoom, joinRoom, leaveRoom, reconnectRoom, requestSync, sendChat } = useWatchPartyActions();
 
   const nicknameDraft = useWatchPartyUiStore((s) => s.nicknameDraft);
@@ -176,42 +180,55 @@ export function WatchPartyPage() {
             </div>
           </div>
 
-          {state.current_media?.source && state.current_media?.media_id ? (
-            <div className={styles.field}>
-              <span className={styles.label}>Contenuto attivo in stanza</span>
-              <div className={styles.peerItem}>
-                <span className={styles.peerName}>{state.current_media.title || state.current_media.media_id}</span>
-                <button
-                  type="button"
-                  className="sc-btn-primary"
-                  onClick={() => {
-                    const params = new URLSearchParams({
-                      source: String(state.current_media.source || ''),
-                      mediaId: String(state.current_media.media_id || ''),
-                      title: String(state.current_media.title || ''),
-                    });
-                    const extra = state.current_media.extra || {};
-                    if (extra.slug) params.set('slug', String(extra.slug));
-                    if (extra.episodeNumber) params.set('episodeNumber', String(extra.episodeNumber));
-                    if (extra.episodeId) params.set('episodeId', String(extra.episodeId));
-                    if (extra.seasonNumber) params.set('seasonNumber', String(extra.seasonNumber));
-                    if (extra.lang) params.set('lang', String(extra.lang));
-                    if (extra.sportType) params.set('sportType', String(extra.sportType));
-                    if (extra.sportStreamIndex !== undefined) params.set('sportStreamIndex', String(extra.sportStreamIndex));
-                    if (extra.vodId) params.set('vodId', String(extra.vodId));
-                    if (state.current_media.pos_ms && state.current_media.pos_ms > 0) {
-                      params.set('startPosSec', String(Math.floor(state.current_media.pos_ms / 1000)));
-                    }
-                    if (state.current_media.paused) params.set('startPaused', '1');
-                    navigate(`/player?${params.toString()}`);
-                  }}
-                >
-                  <Play size={14} />
-                  Apri nel Player
-                </button>
+          {state.current_media?.source && state.current_media?.media_id ? (() => {
+            const mediaCheck = checkWatchPartyMediaAccess(state.current_media, storeOverview);
+            return (
+              <div className={styles.field}>
+                <span className={styles.label}>Contenuto attivo in stanza</span>
+                <div className={styles.peerItem}>
+                  <span className={styles.peerName}>
+                    {state.current_media.title || state.current_media.media_id}
+                    {mediaCheck.status !== 'ready' ? ` · (${mediaCheck.reason})` : ''}
+                  </span>
+                  {mediaCheck.status === 'ready' ? (
+                    <button
+                      type="button"
+                      className="sc-btn-primary"
+                      onClick={() => navigate(mediaCheck.playerUrl)}
+                    >
+                      <Play size={14} />
+                      Apri nel Player
+                    </button>
+                  ) : mediaCheck.status === 'upgrade_core' ? (
+                    <button
+                      type="button"
+                      className="sc-btn-primary"
+                      onClick={() => navigate('/settings')}
+                    >
+                      Aggiorna SCENA
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="sc-btn-primary"
+                      disabled={installModule.isPending}
+                      onClick={async () => {
+                        try {
+                          await installModule.mutateAsync(mediaCheck.source);
+                          navigate(mediaCheck.playerUrl);
+                        } catch {
+                          navigate('/store');
+                        }
+                      }}
+                    >
+                      <Download size={14} />
+                      {installModule.isPending ? 'Installazione…' : `Installa ${mediaCheck.moduleName}`}
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
-          ) : null}
+            );
+          })() : null}
 
           <div className={styles.field}>
             <span className={styles.label}>Partecipanti ({state.peers.length})</span>

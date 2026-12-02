@@ -1,6 +1,6 @@
 export type ScenaTheme = 'dark' | 'black' | 'light';
 
-export type ScenaSource = 'youtube' | 'twitch' | 'sport' | 'anime' | 'movies_tv';
+export type ScenaSource = 'youtube' | 'twitch' | 'sport' | 'anime' | 'movies_tv' | (string & {});
 
 export type BookmarkCategory = 'tv' | 'upcoming_movie' | 'anime' | 'saved';
 
@@ -634,6 +634,8 @@ export interface IWatchPartyMedia {
   pos_ms?: number;
   paused?: boolean;
   extra?: Record<string, unknown>;
+  module_version?: string;
+  watchparty_protocol?: number;
 }
 
 export interface IWatchPartyChatMessage {
@@ -662,6 +664,7 @@ export interface IWatchPartyState {
   clock_offset_sec: number;
   clock_skew_warning?: boolean;
   leader_disconnected?: boolean;
+  watchparty_protocol?: number;
   last_error: string;
 }
 

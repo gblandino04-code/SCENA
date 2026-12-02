@@ -153,7 +153,7 @@ def test_chat_and_packet_flood_rate_limit() -> None:
 
 def test_malformed_packet_and_sanitization() -> None:
     leader, peer = _make_pair()
-    # Sorgente non valida + pos_ms non numerico -> scartati senza crash
+    # Sorgente non valida (path traversal / caratteri vietati) + pos_ms non numerico -> scartati senza crash
     bad_src = _tw_wp.sign_leader_packet(
         {
             "v": 1,
@@ -163,7 +163,7 @@ def test_malformed_packet_and_sanitization() -> None:
             "nick": "L",
             "seq": 1,
             "ts": time.time(),
-            "source": "evil_source",
+            "source": "../evil_source",
             "media_id": "123",
             "pos_ms": 0,
             "paused": False,
@@ -338,10 +338,65 @@ def test_custom_invite_and_presence_timeout() -> None:
     assert peer.leader_disconnected is True
 
 
+def test_watchparty_module_version_and_protocol() -> None:
+    leader, peer = _make_pair()
+    # Il leader invia un media da un modulo futuro con module_version e watchparty_protocol
+    assert leader.send_media(
+        source="raiplay_live",
+        media_id="ep_42",
+        title="Episodio 42",
+        pos_ms=12_000,
+        paused=False,
+        module_version="1.4.2",
+        watchparty_protocol=2,
+    )
+    frame = leader._send_q.get_nowait()
+    assert frame is not None
+    # Estrai payload PUBLISH dal frame MQTT
+    idx = 1
+    while frame[idx] & 0x80:
+        idx += 1
+    idx += 1
+    tlen = (frame[idx] << 8) | frame[idx + 1]
+    payload = frame[idx + 2 + tlen :]
+    peer._handle_incoming_payload(payload)
+    assert peer.current_media["source"] == "raiplay_live"
+    assert peer.current_media["module_version"] == "1.4.2"
+    assert peer.current_media["watchparty_protocol"] == 2
+    assert peer.get_state()["watchparty_protocol"] == 1
+
+    # Versione modulo malformata viene sanitizzata a ""
+    bad_ver = _tw_wp.sign_leader_packet(
+        {
+            "v": 1,
+            "type": "media",
+            "mid": "bad_ver_99",
+            "sender_id": leader.client_id,
+            "nick": "Leader",
+            "seq": 99,
+            "ts": time.time(),
+            "source": "youtube",
+            "media_id": "dQw4w9WgXcQ",
+            "pos_ms": 0,
+            "paused": True,
+            "module_version": "<script>alert(1)</script>",
+            "watchparty_protocol": 1,
+        },
+        leader._leader_sk,
+        leader._leader_pk,
+        topic=leader.topic,
+    )
+    peer._handle_incoming_payload(_enc(peer, bad_ver))
+    assert peer.current_media["source"] == "youtube"
+    assert peer.current_media["module_version"] == ""
+    assert peer.current_media["watchparty_protocol"] == 1
+
+
 if __name__ == "__main__":
     test_chat_spoofed_is_leader()
     test_chat_and_packet_flood_rate_limit()
     test_malformed_packet_and_sanitization()
     test_anti_replay_and_ping_pong_median()
     test_custom_invite_and_presence_timeout()
+    test_watchparty_module_version_and_protocol()
     print("ALL_SECURITY_TESTS_PASSED")
