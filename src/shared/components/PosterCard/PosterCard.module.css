@@ -3,14 +3,17 @@
   flex-direction: column;
   gap: 8px;
   background-color: var(--card-bg-color);
-  border: 1px solid var(--border-subtle-color);
-  border-radius: 6px;
+  background-image: var(--purple-sheen);
+  border: 1px solid var(--purple-outline);
+  border-radius: 10px;
   padding: 8px;
-  transition: border-color 150ms ease;
+  transition: transform 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
 }
 
 .card:hover {
-  border-color: var(--accent-fg);
+  transform: translateY(-2px);
+  border-color: var(--purple-outline-hover);
+  box-shadow: var(--purple-glow);
 }
 
 .posterBtn {

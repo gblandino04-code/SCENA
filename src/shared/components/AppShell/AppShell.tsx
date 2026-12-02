@@ -4,21 +4,18 @@ import {
   ArrowLeft,
   ArrowRight,
   Bookmark,
-  Film,
   Home,
   Menu,
-  PlaySquare,
   Search,
   Settings,
-  Sparkles,
-  Trophy,
-  Tv,
+  Store,
   Users,
   X,
 } from 'lucide-react';
+import { resolveModuleIcon, resolveModuleRoute } from '@/modules/store';
 import { CommandPalette } from '@/shared/components/CommandPalette';
 import { useAppShellStore } from '@/shared/store/appShell.store';
-import type { IWatchPartyState, ScenaTheme } from '@/shared/types/scena.types';
+import type { IStoreOverview, IWatchPartyState, ScenaTheme } from '@/shared/types/scena.types';
 import {
   getSearchPlaceholderByPath,
   getSectionLabelByPath,
@@ -30,19 +27,12 @@ interface IAppShellProps {
   children: ReactNode;
   newReleasesCount: number;
   watchPartyState?: IWatchPartyState;
+  storeOverview?: IStoreOverview;
   onThemeChange: (theme: ScenaTheme) => void;
 }
 
-const PRIMARY_NAV = [
-  { to: '/', label: 'Home', icon: Home, end: true },
-  { to: '/youtube', label: 'YouTube', icon: PlaySquare, end: false },
-  { to: '/twitch', label: 'Twitch', icon: Tv, end: false },
-  { to: '/sport', label: 'Sport', icon: Trophy, end: false },
-  { to: '/anime', label: 'Anime', icon: Sparkles, end: false },
-  { to: '/movies-tv', label: 'Film & Serie TV', icon: Film, end: false },
-] as const;
-
 const UTILITY_NAV = [
+  { to: '/store', label: 'Store', icon: Store },
   { to: '/bookmarks', label: 'Bookmark', icon: Bookmark },
   { to: '/watch-party', label: 'WatchParty', icon: Users },
   { to: '/settings', label: 'Impostazioni', icon: Settings },
@@ -58,8 +48,11 @@ export function AppShell({
   children,
   newReleasesCount,
   watchPartyState,
+  storeOverview,
   onThemeChange,
 }: IAppShellProps) {
+  const installedApps = storeOverview?.installed || [];
+  const storeBadgeCount = storeOverview?.badge_count || 0;
   const location = useLocation();
   const navigate = useNavigate();
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -257,25 +250,45 @@ export function AppShell({
         >
           <div className={styles.navTopGroup}>
             <ul className={styles.navList}>
-              {PRIMARY_NAV.map((item) => {
-                const Icon = item.icon;
+              <li>
+                <NavLink
+                  to="/"
+                  end
+                  className={({ isActive }) =>
+                    `${styles.navItem} ${sidebarExpanded ? styles.navItemExpanded : styles.navItemCompact} ${
+                      isActive ? styles.navItemActive : ''
+                    }`
+                  }
+                  title="Home"
+                >
+                  <Home size={20} aria-hidden="true" />
+                  <span className={sidebarExpanded ? styles.navLabelExpanded : styles.navLabelCompact}>Home</span>
+                </NavLink>
+              </li>
+
+              {installedApps.map((mod) => {
+                const to = resolveModuleRoute(mod);
                 const playerMatchesSection =
-                  location.pathname.startsWith('/player') && item.to !== '/' && activeSectionPath === item.to;
+                  location.pathname.startsWith('/player') && to !== '/' && activeSectionPath === to;
                 return (
-                  <li key={item.to}>
+                  <li key={mod.id}>
                     <NavLink
-                      to={item.to}
-                      end={item.end}
+                      to={to}
                       className={({ isActive }) =>
                         `${styles.navItem} ${sidebarExpanded ? styles.navItemExpanded : styles.navItemCompact} ${
                           isActive || playerMatchesSection ? styles.navItemActive : ''
                         }`
                       }
-                      title={item.label}
+                      title={mod.name}
                     >
-                      <Icon size={20} aria-hidden="true" />
+                      <img
+                        src={resolveModuleIcon(mod.id, true)}
+                        alt=""
+                        aria-hidden="true"
+                        className={styles.navAppIcon}
+                      />
                       <span className={sidebarExpanded ? styles.navLabelExpanded : styles.navLabelCompact}>
-                        {item.label}
+                        {mod.name}
                       </span>
                     </NavLink>
                   </li>
@@ -289,6 +302,7 @@ export function AppShell({
             <ul className={styles.navList}>
               {UTILITY_NAV.map((item) => {
                 const Icon = item.icon;
+                const showBadge = item.to === '/store' && storeBadgeCount > 0;
                 return (
                   <li key={item.to}>
                     <NavLink
@@ -304,6 +318,7 @@ export function AppShell({
                       <span className={sidebarExpanded ? styles.navLabelExpanded : styles.navLabelCompact}>
                         {item.label}
                       </span>
+                      {showBadge ? <span className={styles.storeSideBadge}>{storeBadgeCount}</span> : null}
                     </NavLink>
                   </li>
                 );

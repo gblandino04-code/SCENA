@@ -25,6 +25,7 @@ import type {
   ISportMatch,
   ISportMatchDetails,
   ISportStreamPlayback,
+  IStoreOverview,
   ITwitchAuthStatus,
   ITwitchCategory,
   ITwitchChatMessage,
@@ -659,6 +660,53 @@ class ScenaApiClient {
 
   public removeManualCastDevice(ip: string): Promise<{ ok: true; devices: ICastDevice[] }> {
     return this.request('DELETE', `/api/v1/cast/manual/${encodeURIComponent(ip)}`);
+  }
+
+  /* --- Store & Moduli --- */
+  public getStoreOverview(opts: { refresh?: boolean; markSeen?: boolean } = {}): Promise<IStoreOverview> {
+    const params = new URLSearchParams();
+    if (opts.refresh) params.set('refresh', '1');
+    if (opts.markSeen) params.set('mark_seen', '1');
+    const qs = params.toString();
+    return this.request('GET', `/api/v1/store/overview${qs ? `?${qs}` : ''}`);
+  }
+
+  public installStoreModule(moduleId: string): Promise<{ ok: true; overview: IStoreOverview }> {
+    return this.request('POST', '/api/v1/store/install', { module_id: moduleId });
+  }
+
+  public updateAllStoreModules(): Promise<{
+    ok: true;
+    updated: string[];
+    failed: Array<{ id: string; error: string }>;
+    overview: IStoreOverview;
+  }> {
+    return this.request('POST', '/api/v1/store/update-all', {});
+  }
+
+  public uninstallStoreModule(moduleId: string): Promise<{ ok: true; overview: IStoreOverview }> {
+    return this.request('POST', '/api/v1/store/uninstall', { module_id: moduleId });
+  }
+
+  public installStoreModuleZip(zipPath: string, sigB64 = ''): Promise<{ ok: true; overview: IStoreOverview }> {
+    return this.request('POST', '/api/v1/store/install-zip', { zip_path: zipPath, sig_b64: sigB64 });
+  }
+
+  public getStoreModuleIconUrl(moduleId: string): string {
+    if (!this.isConfigured() || !moduleId) return '';
+    return `${this.baseUrl}/api/v1/store/icon?id=${encodeURIComponent(moduleId)}&token=${encodeURIComponent(this.token)}`;
+  }
+
+  public getGenericModuleHome(moduleId: string): Promise<{ ok: true; items: Array<Record<string, unknown>> }> {
+    return this.request('GET', `/api/v1/modules/${encodeURIComponent(moduleId)}/home`);
+  }
+
+  public searchGenericModule(moduleId: string, query: string): Promise<{ ok: true; items: Array<Record<string, unknown>> }> {
+    return this.request('GET', `/api/v1/modules/${encodeURIComponent(moduleId)}/search?q=${encodeURIComponent(query)}`);
+  }
+
+  public resolveGenericModule(moduleId: string, mediaId: string): Promise<Record<string, unknown>> {
+    return this.request('GET', `/api/v1/modules/${encodeURIComponent(moduleId)}/resolve?id=${encodeURIComponent(mediaId)}`);
   }
 }
 

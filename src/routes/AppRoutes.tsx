@@ -6,6 +6,7 @@ import { MoviesTvPage } from '@/modules/movies-tv';
 import { PlayerPage } from '@/modules/player';
 import { SettingsPage } from '@/modules/settings';
 import { SportPage } from '@/modules/sport';
+import { GenericModulePage, StorePage } from '@/modules/store';
 import { TwitchPage } from '@/modules/twitch';
 import { WatchPartyPage } from '@/modules/watch-party';
 import { YouTubePage } from '@/modules/youtube';
@@ -14,6 +15,8 @@ export function AppRoutes() {
   return (
     <Routes>
       <Route path="/" element={<HomePage />} />
+      <Route path="/store" element={<StorePage />} />
+      <Route path="/app/:moduleId" element={<GenericModulePage />} />
       <Route path="/youtube" element={<YouTubePage />} />
       <Route path="/twitch" element={<TwitchPage />} />
       <Route path="/sport" element={<SportPage />} />

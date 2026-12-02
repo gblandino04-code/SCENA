@@ -51,6 +51,8 @@ export function getSectionPathByLocation(pathname: string, search = ''): string 
     if (src === 'movies_tv') return '/movies-tv';
     return '/';
   }
+  if (pathname.startsWith('/store')) return '/store';
+  if (pathname.startsWith('/app/')) return pathname;
   if (pathname.startsWith('/youtube')) return '/youtube';
   if (pathname.startsWith('/twitch')) return '/twitch';
   if (pathname.startsWith('/sport')) return '/sport';
@@ -64,6 +66,8 @@ export function getSectionPathByLocation(pathname: string, search = ''): string 
 
 export function getSectionLabelByPath(pathname: string, search = ''): string {
   const sec = getSectionPathByLocation(pathname, search);
+  if (sec === '/store') return 'Store';
+  if (sec.startsWith('/app/')) return decodeURIComponent(sec.slice(5));
   if (sec === '/youtube') return 'YouTube';
   if (sec === '/twitch') return 'Twitch';
   if (sec === '/sport') return 'Sport';

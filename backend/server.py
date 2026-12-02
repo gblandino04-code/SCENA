@@ -20,18 +20,20 @@ from .anime_union import AnimeUnionClient, AnimeUnionError
 from .bookmarks import BookmarkManager
 from .cast_manager import CastManager
 from .config import (
+    DEFAULT_WP_LINK_BASE_URL,
     api_error,
     assert_python_312,
     ensure_vendor_paths,
     load_local_config,
     save_local_config,
 )
+from .hls_utils import rewrite_m3u8_for_proxy
+from .module_manager import ModuleError, ModuleManager
 from .sport_adapter import SportAdapter, SportAdapterError, SportOfflineError
 from .streaming_community import (
     DomainUnreachableError,
     StreamNotFoundError,
     StreamingCommunityClient,
-    rewrite_m3u8_for_proxy,
 )
 from .twitch_adapter import TwitchAdapter, TwitchAdapterError, TwitchOfflineError
 from .twitch_chat import TwitchChatManager
@@ -142,6 +144,7 @@ class ScenaBackendServer:
         self._img_cache: Dict[str, Tuple[bytes, str]] = {}
         self._proxy_tls = threading.local()
 
+        self.module_manager = ModuleManager()
         self.sc_client = StreamingCommunityClient()
         self.au_client = AnimeUnionClient()
         self.twitch_adapter = TwitchAdapter()
@@ -150,6 +153,25 @@ class ScenaBackendServer:
         self.bookmarks = BookmarkManager(self.sc_client, self.au_client)
         self.wp_session = ScenaWatchPartySession(on_event=self._broadcast_wp_event)
         self.cast_manager = CastManager(self.base_url, self.secret_token)
+        self._catalog_stop_ev = threading.Event()
+        self._catalog_thread: Optional[threading.Thread] = None
+
+    def _start_catalog_poller(self) -> None:
+        if self._catalog_thread and self._catalog_thread.is_alive():
+            return
+        self._catalog_stop_ev.clear()
+
+        def _loop() -> None:
+            # Controllo iniziale all'avvio + ogni 6 ore (21600s)
+            while not self._catalog_stop_ev.is_set():
+                try:
+                    self.module_manager.fetch_catalog(force=True)
+                except Exception:
+                    pass
+                self._catalog_stop_ev.wait(timeout=21600.0)
+
+        self._catalog_thread = threading.Thread(target=_loop, daemon=True)
+        self._catalog_thread.start()
 
     def _get_proxy_http(self) -> requests.Session:
         """Restituisce una Session thread-local dedicata (evita corruzione pool urllib3 tra thread concorrenti)."""
@@ -277,6 +299,7 @@ class ScenaBackendServer:
     def start(self) -> int:
         app = self
         self.bookmarks.start_background_checker()
+        self._start_catalog_poller()
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -346,6 +369,9 @@ class ScenaBackendServer:
                                 "streaming_community_domain_checked_at": cfg.get("streaming_community_domain_checked_at", 0),
                                 "watch_party_nickname": cfg.get("watch_party_nickname", "Utente"),
                                 "watch_party_custom_broker": _public_custom_broker(cfg.get("watch_party_custom_broker")),
+                                "watch_party_link_base_url": cfg.get("watch_party_link_base_url", DEFAULT_WP_LINK_BASE_URL),
+                                "store_catalog_url": cfg.get("store_catalog_url", ""),
+                                "store_channel": cfg.get("store_channel", "stable"),
                                 "bookmarks_check_interval_min": cfg.get("bookmarks_check_interval_min", 15),
                             },
                             "sources": {
@@ -891,6 +917,66 @@ class ScenaBackendServer:
                             app._remove_wp_sse_client(q)
                         return
 
+                    # --- Store & Moduli (GET) ---
+                    if path == "/api/v1/store/overview":
+                        refresh = (qs.get("refresh") or ["0"])[0] == "1"
+                        mark_seen = (qs.get("mark_seen") or ["0"])[0] == "1"
+                        self._send_json(200, app.module_manager.get_store_overview(refresh=refresh, mark_seen=mark_seen))
+                        return
+
+                    if path == "/api/v1/store/icon":
+                        mid = (qs.get("id") or [""])[0].strip()
+                        mdir = app.module_manager.get_active_dir(mid) if mid else None
+                        mf = app.module_manager.get_manifest(mid) if mid else None
+                        icon_rel = str((mf or {}).get("icon") or "icon.png")
+                        icon_fp = (mdir / icon_rel).resolve() if mdir else None
+                        if mdir and icon_fp and icon_fp.is_file():
+                            try:
+                                icon_fp.relative_to(mdir.resolve())
+                                data = icon_fp.read_bytes()
+                                self.send_response(200)
+                                self._cors_headers()
+                                self.send_header("Content-Type", "image/png")
+                                self.send_header("Content-Length", str(len(data)))
+                                self.send_header("Cache-Control", "public, max-age=3600")
+                                self.end_headers()
+                                self.wfile.write(data)
+                                return
+                            except Exception:
+                                pass
+                        self.send_response(404)
+                        self._cors_headers()
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+
+                    if path.startswith("/api/v1/modules/"):
+                        parts = [p for p in path[len("/api/v1/modules/") :].split("/") if p]
+                        if len(parts) == 2:
+                            mod_id, action = parts[0], parts[1]
+                            adapter = app.module_manager.get_adapter(mod_id)
+                            if adapter is None:
+                                self._send_json(
+                                    404,
+                                    api_error("MODULE_NOT_INSTALLED", f"Modulo '{mod_id}' non installato.", retryable=False),
+                                )
+                                return
+                            if action == "home" and callable(getattr(adapter, "home", None)):
+                                self._send_json(200, adapter.home())
+                                return
+                            if action == "search" and callable(getattr(adapter, "search", None)):
+                                q = (qs.get("q") or [""])[0]
+                                self._send_json(200, adapter.search(q))
+                                return
+                            if action == "details" and callable(getattr(adapter, "details", None)):
+                                item_id = (qs.get("id") or [""])[0]
+                                self._send_json(200, adapter.details(item_id))
+                                return
+                            if action == "resolve" and callable(getattr(adapter, "resolve", None)):
+                                item_id = (qs.get("id") or [""])[0]
+                                self._send_json(200, adapter.resolve(item_id, {}))
+                                return
+
                     # --- Global Cast (Smart TV DLNA, Firestick ADB, Kodi, LAN URL) ---
                     if path == "/api/v1/cast/status":
                         self._send_json(200, app.cast_manager.get_status())
@@ -991,6 +1077,12 @@ class ScenaBackendServer:
                             cfg["theme"] = body["theme"]
                         if "watch_party_nickname" in body:
                             cfg["watch_party_nickname"] = str(body["watch_party_nickname"] or "Utente")[:32]
+                        if "watch_party_link_base_url" in body:
+                            cfg["watch_party_link_base_url"] = str(body["watch_party_link_base_url"] or "").strip()[:240]
+                        if "store_catalog_url" in body:
+                            cfg["store_catalog_url"] = str(body["store_catalog_url"] or "").strip()[:300]
+                        if "store_channel" in body and body["store_channel"] in ("stable", "beta"):
+                            cfg["store_channel"] = body["store_channel"]
                         if "watch_party_custom_broker" in body:
                             raw_cb = body["watch_party_custom_broker"]
                             if isinstance(raw_cb, dict):
@@ -1030,6 +1122,9 @@ class ScenaBackendServer:
                                 "streaming_community_domain_checked_at": cfg.get("streaming_community_domain_checked_at", 0),
                                 "watch_party_nickname": cfg.get("watch_party_nickname", "Utente"),
                                 "watch_party_custom_broker": _public_custom_broker(cfg.get("watch_party_custom_broker")),
+                                "watch_party_link_base_url": cfg.get("watch_party_link_base_url", DEFAULT_WP_LINK_BASE_URL),
+                                "store_catalog_url": cfg.get("store_catalog_url", ""),
+                                "store_channel": cfg.get("store_channel", "stable"),
                                 "bookmarks_check_interval_min": cfg.get("bookmarks_check_interval_min", 15),
                             },
                         })
@@ -1117,6 +1212,48 @@ class ScenaBackendServer:
                         self._send_json(200, app.wp_session.get_state())
                         return
 
+                    # --- Store & Moduli (POST) ---
+                    if path == "/api/v1/store/install":
+                        mid = str(body.get("module_id") or "").strip()
+                        res = app.module_manager.install_from_catalog(mid)
+                        self._send_json(200, {**res, "overview": app.module_manager.get_store_overview()})
+                        return
+                    if path == "/api/v1/store/update-all":
+                        ov = app.module_manager.get_store_overview(refresh=True)
+                        updated: List[str] = []
+                        failed: List[Dict[str, str]] = []
+                        for upd in ov.get("updates") or []:
+                            if not upd.get("core_compatible"):
+                                failed.append({"id": upd["id"], "error": upd.get("core_requirement_message", "Core non compatibile")})
+                                continue
+                            try:
+                                app.module_manager.install_from_catalog(upd["id"])
+                                updated.append(upd["id"])
+                            except Exception as exc:
+                                failed.append({"id": upd["id"], "error": str(exc)})
+                        self._send_json(200, {
+                            "ok": True,
+                            "updated": updated,
+                            "failed": failed,
+                            "overview": app.module_manager.get_store_overview(),
+                        })
+                        return
+                    if path == "/api/v1/store/uninstall":
+                        mid = str(body.get("module_id") or "").strip()
+                        res = app.module_manager.uninstall_module(mid)
+                        self._send_json(200, {**res, "overview": app.module_manager.get_store_overview()})
+                        return
+                    if path == "/api/v1/store/install-zip":
+                        zp = Path(str(body.get("zip_path") or "").strip())
+                        sig_b64 = str(body.get("sig_b64") or "").strip()
+                        if not sig_b64:
+                            sig_fp = Path(str(zp) + ".sig")
+                            if sig_fp.is_file():
+                                sig_b64 = sig_fp.read_text(encoding="utf-8").strip()
+                        res = app.module_manager.install_from_zip(zp, sig_b64=sig_b64, require_signature=True)
+                        self._send_json(200, {**res, "overview": app.module_manager.get_store_overview()})
+                        return
+
                     # --- Global Cast (POST) ---
                     if path == "/api/v1/cast/prepare":
                         self._send_json(200, app.cast_manager.prepare_stream(body.get("media") or body))
@@ -1142,6 +1279,8 @@ class ScenaBackendServer:
                         return
 
                     self._send_json(404, api_error("NOT_FOUND", f"Endpoint sconosciuto: {path}", retryable=False))
+                except ModuleError as exc:
+                    self._send_json(400, api_error(exc.code, exc.message, retryable=False))
                 except TwitchAdapterError as exc:
                     self._send_json(400, api_error("TWITCH_ERROR", str(exc), retryable=True))
                 except Exception as exc:
@@ -1182,6 +1321,7 @@ class ScenaBackendServer:
         return self.port
 
     def shutdown(self) -> None:
+        self._catalog_stop_ev.set()
         self.cast_manager.shutdown()
         self.bookmarks.stop()
         self.wp_session.leave()

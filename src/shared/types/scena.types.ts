@@ -741,7 +741,61 @@ export interface ISettingsData {
     password?: string;
     clear_password?: boolean;
   };
+  watch_party_link_base_url?: string;
+  store_catalog_url?: string;
+  store_channel?: 'stable' | 'beta';
   bookmarks_check_interval_min: number;
+}
+
+/* --- Store & Moduli --- */
+export interface IInstalledModule {
+  id: string;
+  name: string;
+  description: string;
+  icon: string;
+  category: string;
+  version: string;
+  min_core: string;
+  watchparty_protocol: number;
+  ui_page: 'generic' | 'youtube' | 'twitch' | 'sport' | 'anime' | 'movies_tv' | string;
+  permissions: string[];
+  dependencies: string[];
+  changelog: string;
+  installed: true;
+  previous_versions: string[];
+  load_error?: string;
+}
+
+export interface ICatalogAppCard {
+  id: string;
+  name: string;
+  description: string;
+  icon: string;
+  category: string;
+  version: string;
+  installed_version?: string;
+  min_core: string;
+  core_compatible: boolean;
+  core_requirement_message: string;
+  size: number;
+  changelog: string;
+  channel: string;
+  is_new: boolean;
+}
+
+export interface IStoreOverview {
+  ok: true;
+  core_version: string;
+  watchparty_protocol: number;
+  offline: boolean;
+  catalog_error: string;
+  checked_at: number;
+  installed: IInstalledModule[];
+  updates: ICatalogAppCard[];
+  discover: ICatalogAppCard[];
+  badge_count: number;
+  updates_count: number;
+  unread_new_count: number;
 }
 
 export interface ISourceHealth {

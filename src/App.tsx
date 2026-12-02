@@ -4,6 +4,7 @@ import { HashRouter, useLocation, useNavigate } from 'react-router-dom';
 import { useBookmarks } from '@/modules/bookmarks';
 import { buildPlayerUrl } from '@/modules/player';
 import { useSettings, useSettingsMutations } from '@/modules/settings';
+import { useStoreOverview } from '@/modules/store';
 import {
   subscribeWatchPartyRemoteEvent,
   useWatchPartyActions,
@@ -101,6 +102,7 @@ function ScenaWorkspace() {
   const { updateSettings } = useSettingsMutations();
   const { data: bookmarksData } = useBookmarks(backendReady);
   const { data: wpState } = useWatchPartyState(backendReady);
+  const { data: storeOverview } = useStoreOverview(backendReady);
   const { joinRoom } = useWatchPartyActions();
   const [pendingDeepLink, setPendingDeepLink] = useState<{ invite: string; nick: string } | null>(null);
   useWatchPartySseBridge(backendReady);
@@ -183,6 +185,7 @@ function ScenaWorkspace() {
     <AppShell
       newReleasesCount={bookmarksData?.new_releases_count || 0}
       watchPartyState={wpState}
+      storeOverview={storeOverview}
       onThemeChange={handleThemeChange}
     >
       <AppRoutes />

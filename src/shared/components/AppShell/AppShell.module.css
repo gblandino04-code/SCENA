@@ -386,7 +386,31 @@
   top: 0;
   bottom: 0;
   width: 3px;
-  background-color: var(--accent-fg);
+  background: linear-gradient(180deg, #c084fc, #7c3aed);
+  box-shadow: 0 0 10px rgb(168 85 247 / 65%);
+}
+
+.navAppIcon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.storeSideBadge {
+  margin-inline-start: auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #7c3aed, #a855f7);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  box-shadow: 0 0 10px rgb(168 85 247 / 50%);
 }
 
 .navItemExpanded {

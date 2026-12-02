@@ -110,15 +110,29 @@ export function usePlayerStream(
         };
       }
 
-      const titleId = Number(target.mediaId.split(':')[0]);
-      const res = await scenaClient.getScStream(titleId, target.episodeId);
+      if (target.source === 'movies_tv') {
+        const titleId = Number(target.mediaId.split(':')[0]);
+        const res = await scenaClient.getScStream(titleId, target.episodeId);
+        return {
+          streamType: 'hls',
+          resolvedDomain: (res as unknown as { domain?: string }).domain || '',
+          playbackUrl: res.playback_url,
+          isLive: false,
+          title: target.title,
+          subtitle: target.subtitle || (res.can_play_fhd ? 'StreamingCommunity · Full HD' : 'StreamingCommunity'),
+          explicitQualities: [],
+          activeQualityValue: 'Auto',
+        };
+      }
+
+      // Qualsiasi futuro modulo generico installato dallo Store
+      const gen = await scenaClient.resolveGenericModule(target.source, target.mediaId);
       return {
-        streamType: 'hls',
-        resolvedDomain: (res as unknown as { domain?: string }).domain || '',
-        playbackUrl: res.playback_url,
-        isLive: false,
-        title: target.title,
-        subtitle: target.subtitle || (res.can_play_fhd ? 'StreamingCommunity · Full HD' : 'StreamingCommunity'),
+        streamType: (gen.stream_type as INormalizedPlayback['streamType']) || 'hls',
+        playbackUrl: String(gen.playback_url || ''),
+        isLive: Boolean(gen.is_live),
+        title: String(gen.title || target.title),
+        subtitle: String(gen.subtitle || target.source),
         explicitQualities: [],
         activeQualityValue: 'Auto',
       };
