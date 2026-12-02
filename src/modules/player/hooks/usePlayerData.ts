@@ -12,6 +12,7 @@ export interface INormalizedPlayback {
   embedUrl?: string;
   audioUrl?: string;
   isLive: boolean;
+  durationSec?: number;
   title: string;
   subtitle: string;
   channelId?: string;
@@ -42,6 +43,7 @@ export function usePlayerStream(
           embedUrl: res.embed_url,
           audioUrl: res.audio_url,
           isLive: res.is_live,
+          durationSec: res.duration_sec || 0,
           title: res.title || target.title,
           subtitle: res.author || target.subtitle || 'YouTube',
           channelId: res.channel_id || '',

@@ -126,13 +126,25 @@ def test_watch_history_per_app_and_toggles() -> None:
         assert r_tw2["recorded"] is True
         assert len(hm.list_items("twitch")["items"]) == 3
 
-        # 5) Cancellazione singola app e cancellazione totale
+        # 5) Verifica sizes_bytes per app e totale + cancellazione singola app e totale
+        all_res = hm.list_items("")
+        assert all_res["sizes_bytes"]["twitch"] > 0
+        assert all_res["sizes_bytes"]["anime"] > 0
+        assert all_res["sizes_bytes"]["movies_tv"] > 0
+        assert all_res["sizes_bytes"]["total"] == (
+            all_res["sizes_bytes"]["twitch"]
+            + all_res["sizes_bytes"]["anime"]
+            + all_res["sizes_bytes"]["movies_tv"]
+        )
+
         hm.clear("anime")
         assert len(hm.list_items("anime")["items"]) == 0
+        assert hm.list_items("")["sizes_bytes"]["anime"] == 0
         assert len(hm.list_items("movies_tv")["items"]) == 3
 
         hm.clear("")
         assert hm.list_items("")["counts"]["total"] == 0
+        assert hm.list_items("")["sizes_bytes"]["total"] == 0
     finally:
         cfg_mod.LOCAL_CONFIG_PATH = orig_cfg_path
         shutil.rmtree(tmp, ignore_errors=True)

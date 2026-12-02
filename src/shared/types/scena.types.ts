@@ -756,6 +756,7 @@ export interface IWatchHistoryResponse {
   ok: true;
   items: IWatchHistoryItem[];
   counts: Record<string, number>;
+  sizes_bytes?: Record<string, number>;
   history_enabled: Record<string, boolean>;
 }
 

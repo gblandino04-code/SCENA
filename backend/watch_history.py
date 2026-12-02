@@ -127,6 +127,21 @@ class WatchHistoryManager:
         counts["total"] = len(self._items)
         return counts
 
+    def _sizes_bytes_locked(self) -> Dict[str, int]:
+        grouped: Dict[str, List[Dict[str, Any]]] = {k: [] for k in DEFAULT_HISTORY_ENABLED}
+        for it in self._items.values():
+            src = str(it.get("source") or "").strip().lower()
+            if src:
+                grouped.setdefault(src, []).append(it)
+        sizes: Dict[str, int] = {}
+        total_b = 0
+        for src, lst in grouped.items():
+            b = len(json.dumps(lst, ensure_ascii=False).encode("utf-8")) if lst else 0
+            sizes[src] = b
+            total_b += b
+        sizes["total"] = total_b
+        return sizes
+
     def list_items(self, source: str = "", limit: int = 250) -> Dict[str, Any]:
         src_filter = str(source or "").strip().lower()
         cap = max(1, min(1000, int(limit or 250)))
@@ -139,6 +154,7 @@ class WatchHistoryManager:
                 "ok": True,
                 "items": [dict(x) for x in vals[:cap]],
                 "counts": self._counts_locked(),
+                "sizes_bytes": self._sizes_bytes_locked(),
                 "history_enabled": self.get_enabled_map(),
             }
 

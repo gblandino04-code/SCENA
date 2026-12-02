@@ -17,6 +17,13 @@ const HISTORY_APPS: Array<{ id: string; label: string; desc: string }> = [
   { id: 'sport', label: 'Sport', desc: 'Cronologia dirette sportive guardate' },
 ];
 
+function formatCacheBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
 const THEMES: Array<{ value: ScenaTheme; label: string; desc: string }> = [
   { value: 'dark', label: 'Scuro', desc: 'Charcoal Matte (FreeTube Dark)' },
   { value: 'black', label: 'Nero', desc: 'True OLED Black' },
@@ -56,6 +63,7 @@ export function SettingsPage() {
   const [linksNotice, setLinksNotice] = useState('');
   const [historyNotice, setHistoryNotice] = useState('');
   const [ytHistoryCount, setYtHistoryCount] = useState<number>(0);
+  const [ytHistoryBytes, setYtHistoryBytes] = useState<number>(0);
   const [coreUpdate, setCoreUpdate] = useState<ICoreUpdateStatus | null>(null);
   const [coreUpdateBusy, setCoreUpdateBusy] = useState(false);
   const [coreUpdateFeedback, setCoreUpdateFeedback] = useState('');
@@ -66,7 +74,13 @@ export function SettingsPage() {
       ?.getState?.()
       .then((res) => {
         if (res && res.ok) {
-          setYtHistoryCount(res.history?.length || 0);
+          const hist = res.history || [];
+          setYtHistoryCount(hist.length);
+          try {
+            setYtHistoryBytes(hist.length > 0 ? new Blob([JSON.stringify(hist)]).size : 0);
+          } catch {
+            setYtHistoryBytes(0);
+          }
         }
       })
       .catch(() => {});
@@ -112,10 +126,13 @@ export function SettingsPage() {
       try {
         await window.scena?.youtube?.clearHistory?.();
         setYtHistoryCount(0);
+        setYtHistoryBytes(0);
       } catch {
         // modulo YouTube non installato
       }
-      setHistoryNotice(`Cronologia di ${label} svuotata.`);
+      clearHistory.mutate('youtube', {
+        onSettled: () => setHistoryNotice(`Cronologia di ${label} svuotata.`),
+      });
       return;
     }
     clearHistory.mutate(appId, {
@@ -129,6 +146,7 @@ export function SettingsPage() {
     try {
       await window.scena?.youtube?.clearHistory?.();
       setYtHistoryCount(0);
+      setYtHistoryBytes(0);
     } catch {
       // ignora se YouTube non è installato
     }
@@ -289,7 +307,8 @@ export function SettingsPage() {
           <div>
             <h2>Cronologia e cache visualizzazioni</h2>
             <p className={styles.helper}>
-              Attiva o disattiva il registro cronologia per ogni singola app, oppure cancella i dati salvati.
+              Attiva o disattiva il registro cronologia per ogni singola app, oppure cancella i dati salvati · Cache totale:{' '}
+              <strong>{formatCacheBytes((historyData?.sizes_bytes?.total || 0) + ytHistoryBytes)}</strong>
             </p>
           </div>
           <button
@@ -306,24 +325,32 @@ export function SettingsPage() {
         <ul className={styles.sourcesList}>
           {HISTORY_APPS.map((app) => {
             const enabled = historyEnabledMap[app.id] !== false;
-            const count =
+            const backendCount = historyData?.counts?.[app.id] || 0;
+            const count = app.id === 'youtube' ? Math.max(ytHistoryCount, backendCount) : backendCount;
+            const cacheBytes =
               app.id === 'youtube'
-                ? ytHistoryCount
-                : historyData?.counts?.[app.id] || 0;
+                ? ytHistoryBytes + (historyData?.sizes_bytes?.youtube || 0)
+                : historyData?.sizes_bytes?.[app.id] || 0;
             return (
               <li key={app.id} className={styles.sourceRow}>
                 <div className={styles.sourceInfo}>
                   <span className={styles.sourceName}>{app.label}</span>
                   <span className={styles.sourceEngine}>
-                    {app.desc} · {enabled ? `${count} elementi in cronologia` : 'Registrazione disattivata'}
+                    {app.desc} ·{' '}
+                    {enabled
+                      ? `${count} elementi · Cache: ${formatCacheBytes(cacheBytes)}`
+                      : `Registrazione disattivata · Cache: ${formatCacheBytes(cacheBytes)}`}
                   </span>
                 </div>
                 <div className={styles.historyRowControls}>
+                  <span className={styles.domainBadge} style={{ fontSize: 11.5, padding: '3px 8px' }}>
+                    {formatCacheBytes(cacheBytes)}
+                  </span>
                   <button
                     type="button"
                     className="sc-btn-secondary"
                     style={{ height: 30, padding: '0 10px', fontSize: 12 }}
-                    disabled={count === 0 || clearHistory.isPending}
+                    disabled={(count === 0 && cacheBytes === 0) || clearHistory.isPending}
                     onClick={() => void handleClearAppHistory(app.id, app.label)}
                     title={`Svuota cronologia di ${app.label}`}
                   >

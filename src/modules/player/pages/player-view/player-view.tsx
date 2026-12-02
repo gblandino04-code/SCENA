@@ -97,7 +97,10 @@ export function PlayerPage() {
   const seekAccumRef = useRef<number>(0);
   const hudHoveringControlsRef = useRef(false);
   const vodSectionRef = useRef<HTMLElement | null>(null);
+  const resumePromptPendingRef = useRef(false);
+  const resumeCheckedKeyRef = useRef('');
 
+  const [resumePromptSec, setResumePromptSec] = useState<number | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isPip, setIsPip] = useState(false);
   const [showTwitchChat, setShowTwitchChat] = useState(true);
@@ -158,14 +161,100 @@ export function PlayerPage() {
     target?.source === 'twitch' && ((isTwitchOffline && showTwitchVodsFallback) || showTwitchVodsDrawer)
   );
 
-  // Registra automaticamente nella cronologia per-app (Twitch Live/VOD, Anime per episodio, Film & Serie TV per episodio, Sport)
+  // Calcola l'ID cronologia coerente con backend/watch_history.py
+  const currentHistoryEntryId = useMemo(() => {
+    if (!target) return '';
+    if (target.source === 'twitch') {
+      return target.vodId
+        ? `twitch:vod:${target.vodId}`
+        : `twitch:live:${target.mediaId.toLowerCase()}`;
+    }
+    if (target.source === 'anime') {
+      const base = target.slug || target.mediaId.split(':')[0];
+      return target.episodeNumber ? `anime:${base}:ep:${target.episodeNumber}` : `anime:${target.mediaId}`;
+    }
+    if (target.source === 'movies_tv') {
+      const cleanId = target.mediaId.split(':')[0];
+      const isTv =
+        target.mediaType === 'tv' ||
+        scDetailQuery.data?.title?.type === 'tv' ||
+        Boolean(target.episodeId || target.episodeNumber);
+      if (isTv) {
+        const s = target.seasonNumber || scDetailQuery.data?.title?.current_season || 1;
+        if (target.episodeNumber) return `movies_tv:tv:${cleanId}:s${s}:e${target.episodeNumber}`;
+        if (target.episodeId) return `movies_tv:tv:${cleanId}:ep${target.episodeId}`;
+      }
+      return `movies_tv:movie:${cleanId}`;
+    }
+    return `${target.source}:${target.mediaId}`;
+  }, [
+    target,
+    scDetailQuery.data?.title?.type,
+    scDetailQuery.data?.title?.current_season,
+  ]);
+
+  // Se l'utente apre un contenuto NON dalla cronologia (startPosSec assente), controlla se esiste un minutaggio salvato e chiedi "Vuoi riprendere da X?"
   useEffect(() => {
-    if (!target || target.source === 'youtube') return;
+    if (!target || !currentHistoryEntryId) {
+      setResumePromptSec(null);
+      resumePromptPendingRef.current = false;
+      return;
+    }
+    if (target.source === 'movies_tv' && scDetailQuery.data?.title?.type === 'tv' && !target.episodeId) {
+      return;
+    }
+    const isLive = Boolean(streamQuery.data?.isLive || (target.source === 'twitch' && !target.vodId) || target.source === 'sport');
+    const isWpPeer = Boolean(wpState?.connected && !wpState.is_leader);
+    if (isLive || isWpPeer || (target.startPosSec && target.startPosSec > 0)) {
+      setResumePromptSec(null);
+      resumePromptPendingRef.current = false;
+      return;
+    }
+
+    const checkKey = `${currentHistoryEntryId}:${target.startPosSec || 0}`;
+    if (resumeCheckedKeyRef.current === checkKey) return;
+    resumeCheckedKeyRef.current = checkKey;
+
+    let alive = true;
+    scenaClient
+      .getWatchHistory(target.source, 250)
+      .then((res) => {
+        if (!alive) return;
+        const found = (res.items || []).find((it) => it.id === currentHistoryEntryId);
+        if (!found) return;
+        const savedSec = Number(found.progress_sec || 0);
+        const durSec = Number(found.duration_sec || 0);
+        const alreadyFinished = durSec > 60 && savedSec >= durSec - 10;
+        if (savedSec >= 8 && !alreadyFinished) {
+          resumePromptPendingRef.current = true;
+          setResumePromptSec(savedSec);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      alive = false;
+    };
+  }, [
+    target,
+    currentHistoryEntryId,
+    streamQuery.data?.isLive,
+    scDetailQuery.data?.title?.type,
+    wpState?.connected,
+    wpState?.is_leader,
+  ]);
+
+  // Registra automaticamente nella cronologia per-app (YouTube, Twitch Live/VOD, Anime per episodio, Film & Serie TV per episodio, Sport)
+  // Salva subito su pausa, seek, chiusura e ogni 8 secondi per riprendere sempre dal punto esatto
+  useEffect(() => {
+    if (!target) return;
     if (target.source === 'movies_tv' && scDetailQuery.data?.title?.type === 'tv' && !target.episodeId) {
       return;
     }
 
-    const buildPayload = (progSec: number, durSec: number) => {
+    const isLive = Boolean(streamQuery.data?.isLive || (target.source === 'twitch' && !target.vodId) || target.source === 'sport');
+
+    const buildPayload = (progSec: number, durSec: number, forceProgress = false) => {
       const isTv =
         target.source === 'movies_tv' &&
         (target.mediaType === 'tv' ||
@@ -227,6 +316,7 @@ export function PlayerPage() {
         channel: target.source === 'twitch' ? target.mediaId : '',
         progress_sec: Math.max(0, Math.floor(progSec)),
         duration_sec: Math.max(0, Math.floor(durSec)),
+        ...(forceProgress ? { force_progress: true } : {}),
         extra: {
           sportType: target.sportType,
           sportStreamIndex: target.sportStreamIndex,
@@ -234,13 +324,26 @@ export function PlayerPage() {
       };
     };
 
-    const pushProgress = () => {
+    const readPosition = (): { cur: number; dur: number } => {
+      if (isLive) return { cur: 0, dur: 0 };
+      if (target.source === 'youtube' && ytTimeRef.current > 0 && (!videoRef.current || !videoRef.current.currentTime)) {
+        return { cur: ytTimeRef.current, dur: Number(streamQuery.data?.durationSec || 0) };
+      }
       const videoEl = videoRef.current;
-      const isLive = Boolean(streamQuery.data?.isLive || (target.source === 'twitch' && !target.vodId));
-      const cur = !isLive && videoEl && Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0;
-      const dur = !isLive && videoEl && Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
+      const cur = videoEl && Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0;
+      const dur =
+        videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 0
+          ? videoEl.duration
+          : Number(streamQuery.data?.durationSec || 0);
+      return { cur, dur };
+    };
+
+    const pushProgress = (allowWhenPromptOpen = false) => {
+      if (!allowWhenPromptOpen && resumePromptPendingRef.current) return;
+      const { cur, dur } = readPosition();
+      const sendCur = resumePromptPendingRef.current ? 0 : cur;
       scenaClient
-        .recordWatchHistory(buildPayload(cur, dur))
+        .recordWatchHistory(buildPayload(sendCur, dur))
         .then((res) => {
           if (res.recorded) {
             queryClient.invalidateQueries({ queryKey: watchHistoryKeys.all });
@@ -249,21 +352,50 @@ export function PlayerPage() {
         .catch(() => {});
     };
 
-    pushProgress();
-    const isLive = Boolean(streamQuery.data?.isLive || (target.source === 'twitch' && !target.vodId));
-    const timer = isLive ? null : window.setInterval(pushProgress, 12_000);
+    // Prima registrazione (non sovrascrive un progress_sec esistente se cur=0)
+    pushProgress(true);
+
+    const videoEl = videoRef.current;
+    const onImmediateSave = () => {
+      if (isLive || resumePromptPendingRef.current) return;
+      const { cur, dur } = readPosition();
+      if (cur > 2) {
+        scenaClient
+          .recordWatchHistory(buildPayload(cur, dur, true))
+          .then((res) => {
+            if (res.recorded) {
+              queryClient.invalidateQueries({ queryKey: watchHistoryKeys.all });
+            }
+          })
+          .catch(() => {});
+      }
+    };
+
+    if (!isLive && videoEl) {
+      videoEl.addEventListener('pause', onImmediateSave);
+      videoEl.addEventListener('seeked', onImmediateSave);
+    }
+    window.addEventListener('beforeunload', onImmediateSave);
+
+    const timer = isLive ? null : window.setInterval(() => pushProgress(false), 8_000);
 
     return () => {
       if (timer !== null) window.clearInterval(timer);
-      const videoEl = videoRef.current;
-      if (!isLive && videoEl && Number.isFinite(videoEl.currentTime) && videoEl.currentTime > 2) {
-        const dur = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
-        scenaClient
-          .recordWatchHistory(buildPayload(videoEl.currentTime, dur))
-          .then(() => {
-            queryClient.invalidateQueries({ queryKey: watchHistoryKeys.all });
-          })
-          .catch(() => {});
+      if (videoEl) {
+        videoEl.removeEventListener('pause', onImmediateSave);
+        videoEl.removeEventListener('seeked', onImmediateSave);
+      }
+      window.removeEventListener('beforeunload', onImmediateSave);
+      if (!isLive && !resumePromptPendingRef.current) {
+        const { cur, dur } = readPosition();
+        if (cur > 2) {
+          scenaClient
+            .recordWatchHistory(buildPayload(cur, dur, true))
+            .then(() => {
+              queryClient.invalidateQueries({ queryKey: watchHistoryKeys.all });
+            })
+            .catch(() => {});
+        }
       }
     };
   }, [
@@ -282,6 +414,7 @@ export function PlayerPage() {
     streamQuery.data?.title,
     streamQuery.data?.subtitle,
     streamQuery.data?.isLive,
+    streamQuery.data?.durationSec,
     scDetailQuery.data?.title?.name,
     scDetailQuery.data?.title?.type,
     scDetailQuery.data?.title?.poster_url,
@@ -310,6 +443,9 @@ export function PlayerPage() {
     setClipResult(null);
     setClipError('');
     setClipBufferSec(null);
+    setResumePromptSec(null);
+    resumePromptPendingRef.current = false;
+    resumeCheckedKeyRef.current = '';
   }, [target?.source, target?.mediaId, target?.episodeId, target?.episodeNumber, target?.vodId, setShowTwitchVodsFallback]);
 
   // Se l'utente apre una Serie TV senza episodeId, seleziona automaticamente il 1° episodio della stagione
@@ -522,6 +658,7 @@ export function PlayerPage() {
                 enableWorker: true,
                 lowLatencyMode: false,
                 maxBufferLength: 30,
+                startPosition: startSec > 0 ? startSec : -1,
               }
       );
       hlsRef.current = hls;
@@ -1715,6 +1852,53 @@ export function PlayerPage() {
                       </div>
                     </>
                   ) : null}
+                </div>
+              ) : null}
+
+              {resumePromptSec !== null ? (
+                <div className={styles.resumePromptBar} role="dialog" aria-label="Riprendi riproduzione">
+                  <span className={styles.resumePromptText}>
+                    Vuoi riprendere da <strong>{formatDuration(resumePromptSec)}</strong>?
+                  </span>
+                  <div className={styles.resumePromptActions}>
+                    <button
+                      type="button"
+                      className="sc-btn-primary"
+                      style={{ height: 30, padding: '0 12px', fontSize: 12 }}
+                      onClick={() => {
+                        const sec = resumePromptSec;
+                        setResumePromptSec(null);
+                        resumePromptPendingRef.current = false;
+                        if (useYouTubeIframe) {
+                          sendYtIframeCommand('seekTo', [sec, true]);
+                          sendYtIframeCommand('playVideo', []);
+                          ytTimeRef.current = sec;
+                          ytTimeAtRef.current = Date.now();
+                          setCurrentTime(sec);
+                        } else if (videoRef.current) {
+                          videoRef.current.currentTime = sec;
+                          if (audioRef.current && streamType === 'split') {
+                            audioRef.current.currentTime = sec;
+                          }
+                          setCurrentTime(sec);
+                          videoRef.current.play().catch(() => {});
+                        }
+                      }}
+                    >
+                      Riprendi da {formatDuration(resumePromptSec)}
+                    </button>
+                    <button
+                      type="button"
+                      className="sc-btn-secondary"
+                      style={{ height: 30, padding: '0 10px', fontSize: 12 }}
+                      onClick={() => {
+                        setResumePromptSec(null);
+                        resumePromptPendingRef.current = false;
+                      }}
+                    >
+                      Dall&apos;inizio
+                    </button>
+                  </div>
                 </div>
               ) : null}
 

@@ -24,7 +24,9 @@ import { buildPlayerUrl } from '@/modules/player';
 import { ErrorCard } from '@/shared/components/ErrorCard';
 import { MediaCard } from '@/shared/components/MediaCard';
 import { SkeletonGrid } from '@/shared/components/SkeletonGrid';
+import { useWatchHistory, useWatchHistoryMutations } from '@/shared/hooks/useWatchHistory';
 import { useAppShellStore } from '@/shared/store/appShell.store';
+import { formatDuration } from '@/shared/utils/format';
 import type {
   IYouTubeChannelSummary,
   IYouTubePost,
@@ -136,6 +138,20 @@ export function YouTubePage() {
 
   const { data: bookmarksData } = useBookmarks();
   const { upsert, remove } = useBookmarkMutations();
+  const { data: ytBackendHistory } = useWatchHistory('youtube');
+  const { remove: removeBackendHistory, clear: clearBackendHistory } = useWatchHistoryMutations();
+  const ytProgressById = useMemo(() => {
+    const map = new Map<string, { progress_sec: number; duration_sec: number }>();
+    for (const item of ytBackendHistory?.items || []) {
+      if (item.media_id) {
+        map.set(item.media_id, {
+          progress_sec: Number(item.progress_sec || 0),
+          duration_sec: Number(item.duration_sec || 0),
+        });
+      }
+    }
+    return map;
+  }, [ytBackendHistory?.items]);
   const savedBookmarkIds = new Set((bookmarksData?.items || []).map((b) => b.id));
   const subscribedIds = useMemo(() => new Set(subscriptions.map((s) => s.id)), [subscriptions]);
 
@@ -144,7 +160,9 @@ export function YouTubePage() {
     [playlists, selectedPlaylistId]
   );
 
-  const handleOpenVideo = (video: IYouTubeVideo) => {
+  const handleOpenVideo = (video: IYouTubeVideo, fromHistory = false) => {
+    const saved = ytProgressById.get(video.id);
+    const savedSec = saved?.progress_sec || video.progress_sec || 0;
     navigate(
       buildPlayerUrl({
         source: 'youtube',
@@ -152,6 +170,7 @@ export function YouTubePage() {
         title: video.title,
         subtitle: video.author,
         coverUrl: video.thumbnail_url,
+        startPosSec: fromHistory && savedSec > 5 ? savedSec : undefined,
       })
     );
   };
@@ -270,7 +289,13 @@ export function YouTubePage() {
     return (
       <div className={styles.grid}>
         {videos.map((video) => {
-          const metaParts = [video.views_text, video.published_text].filter(Boolean);
+          const savedProg = ytProgressById.get(video.id);
+          const savedSec = savedProg?.progress_sec || video.progress_sec || 0;
+          const metaParts = [
+            isHistoryList && savedSec > 5 ? `Riprendi da ${formatDuration(savedSec)}` : '',
+            video.views_text,
+            video.published_text,
+          ].filter(Boolean);
           const inWatchLater = Boolean(targetPl?.videos.some((v) => v.id === video.id));
           const channelTarget = video.author_id || video.author;
           return (
@@ -283,7 +308,7 @@ export function YouTubePage() {
                 badgeText={video.duration_text}
                 isLive={video.is_live}
                 isBookmarked={savedBookmarkIds.has(`youtube:${video.id}`)}
-                onOpen={() => handleOpenVideo(video)}
+                onOpen={() => handleOpenVideo(video, isHistoryList)}
                 onToggleBookmark={() => handleToggleBookmark(video)}
               />
               <div className={styles.cardQuickRow}>
@@ -313,7 +338,10 @@ export function YouTubePage() {
                     <button
                       type="button"
                       className={styles.miniAction}
-                      onClick={() => clearHistory.mutate(video.id)}
+                      onClick={() => {
+                        clearHistory.mutate(video.id);
+                        removeBackendHistory.mutate(`youtube:${video.id}`);
+                      }}
                       title="Rimuovi dalla cronologia"
                     >
                       <Trash2 size={11} />
@@ -852,7 +880,10 @@ export function YouTubePage() {
                     type="button"
                     className="sc-btn-destructive"
                     style={{ height: 34 }}
-                    onClick={() => clearHistory.mutate('')}
+                    onClick={() => {
+                      clearHistory.mutate('');
+                      clearBackendHistory.mutate('youtube');
+                    }}
                   >
                     <Trash2 size={14} />
                     Svuota
