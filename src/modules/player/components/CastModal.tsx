@@ -96,8 +96,16 @@ export function CastModal({ media, activeSession, onSessionChange, onClose }: IC
     const ip = manualIp.trim();
     if (!ip) return;
     setErrorMsg('');
+    setNotice('');
     try {
-      await scenaClient.addManualCastDevice(manualName.trim(), ip, Number(manualPort) || 5555);
+      const added = await scenaClient.addManualCastDevice(manualName.trim(), ip, Number(manualPort) || 5555);
+      if (added?.device) {
+        setDevices((prev) => {
+          const rest = prev.filter((d) => d.id !== added.device.id && d.ip !== added.device.ip);
+          return [added.device, ...rest];
+        });
+        setNotice(`Dispositivo aggiunto: ${added.device.name} (${added.device.ip}:${added.device.port})`);
+      }
       setManualName('');
       setManualIp('');
       await scanDevices();

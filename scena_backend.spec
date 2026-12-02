@@ -12,6 +12,7 @@ hiddenimports = [
     "backend.config",
     "backend.bookmarks",
     "backend.cast_manager",
+    "backend.firestick_cast",
     "backend.watch_party",
     "backend.watch_history",
     "backend.wp_proto",

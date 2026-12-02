@@ -662,7 +662,7 @@ def _fetch_chromecast_eureka_info(ip: str, timeout: float = 0.7) -> Tuple[str, s
     return "", ""
 
 
-def _discover_chromecasts_mdns(timeout: float = 1.4) -> List[Dict[str, Any]]:
+def _discover_chromecasts_mdns(timeout: float = 1.4, lan_ip: str = "") -> List[Dict[str, Any]]:
     """Scopre dispositivi Chromecast / Google TV / Android TV Cast via mDNS (_googlecast._tcp.local.)."""
     services: Dict[str, Dict[str, Any]] = {}
     host_ips: Dict[str, str] = {}
@@ -671,6 +671,12 @@ def _discover_chromecasts_mdns(timeout: float = 1.4) -> List[Dict[str, Any]]:
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+        if lan_ip and not lan_ip.startswith("127."):
+            try:
+                sock.bind((lan_ip, 0))
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(lan_ip))
+            except Exception:
+                pass
         sock.settimeout(0.25)
         for unicast in (True, False):
             try:
@@ -796,10 +802,13 @@ class CastManager:
 
     def _ensure_firestick_mod(self) -> Any:
         if self._firestick_mod is None:
-            ensure_vendor_paths()
-            import firestick_cast  # type: ignore
-
-            self._firestick_mod = firestick_cast
+            try:
+                from . import firestick_cast  # type: ignore
+                self._firestick_mod = firestick_cast
+            except Exception:
+                ensure_vendor_paths()
+                import firestick_cast  # type: ignore
+                self._firestick_mod = firestick_cast
         return self._firestick_mod
 
     def _ensure_relay(self) -> int:
@@ -1081,7 +1090,12 @@ class CastManager:
 
     def discover_devices(self, timeout: float = 2.2) -> Dict[str, Any]:
         """Scansiona la rete LAN cercando Chromecast, Smart TV DLNA, Fire TV Stick / Android TV (ADB :5555) e Kodi (:8080)."""
-        fmod = self._ensure_firestick_mod()
+        fmod = None
+        try:
+            fmod = self._ensure_firestick_mod()
+        except Exception:
+            fmod = None
+        lan_ip = _detect_lan_ip()
         devices_by_id: Dict[str, Dict[str, Any]] = {}
         seen_ips: set[str] = set()
         chromecast_ips: set[str] = set()
@@ -1091,7 +1105,7 @@ class CastManager:
 
         def _run_mdns() -> None:
             try:
-                cc_future_res.extend(_discover_chromecasts_mdns(timeout=min(1.8, float(timeout))))
+                cc_future_res.extend(_discover_chromecasts_mdns(timeout=min(1.8, float(timeout)), lan_ip=lan_ip))
             except Exception:
                 pass
 
@@ -1109,6 +1123,12 @@ class CastManager:
         try:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+            if lan_ip and not lan_ip.startswith("127."):
+                try:
+                    sock.bind((lan_ip, 0))
+                    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(lan_ip))
+                except Exception:
+                    pass
             sock.settimeout(0.35)
             for st in targets:
                 msg = (
@@ -1150,19 +1170,21 @@ class CastManager:
                 r = requests.get(loc, timeout=1.2)
                 if r.status_code != 200:
                     continue
-                dlna_dev, fire_dev = fmod.parse_ssdp_device_xml(r.text, loc, src_ip, hdrs_txt)
-                if dlna_dev:
-                    devices_by_id[dlna_dev["id"]] = dlna_dev
-                    if dlna_dev.get("ip"):
-                        seen_ips.add(dlna_dev["ip"])
-                if fire_dev:
-                    devices_by_id[fire_dev["id"]] = fire_dev
-                    if fire_dev.get("ip"):
-                        seen_ips.add(fire_dev["ip"])
+                if fmod is not None:
+                    dlna_dev, fire_dev = fmod.parse_ssdp_device_xml(r.text, loc, src_ip, hdrs_txt)
+                    if dlna_dev:
+                        devices_by_id[dlna_dev["id"]] = dlna_dev
+                        if dlna_dev.get("ip"):
+                            seen_ips.add(dlna_dev["ip"])
+                    if fire_dev:
+                        devices_by_id[fire_dev["id"]] = fire_dev
+                        if fire_dev.get("ip"):
+                            seen_ips.add(fire_dev["ip"])
                 # DIAL di Chromecast / Google TV / Android TV Cast
                 low_xml = (r.text + " " + hdrs_txt).lower()
                 if ("chromecast" in low_xml or "eureka" in low_xml or "google cast" in low_xml) and src_ip:
-                    if src_ip not in chromecast_ips and fmod.probe_tcp_port(src_ip, 8009, timeout=0.35):
+                    can_cc = fmod.probe_tcp_port(src_ip, 8009, timeout=0.35) if fmod is not None else True
+                    if src_ip not in chromecast_ips and can_cc:
                         e_name, e_model = _fetch_chromecast_eureka_info(src_ip, timeout=0.6)
                         devices_by_id[f"chromecast:{src_ip}"] = {
                             "id": f"chromecast:{src_ip}",
@@ -1185,65 +1207,77 @@ class CastManager:
                 chromecast_ips.add(cc["ip"])
                 seen_ips.add(cc["ip"])
 
-        # 2) Dispositivi manuali salvati + scansione ARP (Chromecast :8009, Firestick ADB :5555, Kodi :8080)
+        # 2) Dispositivi manuali salvati: SEMPRE inclusi in lista anche se spenti/in standby
         saved = self._saved_manual_devices()
         saved_fire: List[Dict[str, Any]] = []
         for d in saved:
-            if str(d.get("kind") or "") == "chromecast" or int(d.get("port") or 0) == 8009:
-                ip = str(d.get("ip") or "").strip()
-                if ip:
-                    devices_by_id[f"chromecast:{ip}"] = {
-                        **d,
-                        "id": f"chromecast:{ip}",
-                        "kind": "chromecast",
-                        "port": int(d.get("port") or 8009),
-                        "manual": True,
-                    }
-                    chromecast_ips.add(ip)
-                    seen_ips.add(ip)
+            ip = str(d.get("ip") or "").strip()
+            if not ip:
+                continue
+            port_val = int(d.get("port") or 5555)
+            if str(d.get("kind") or "") == "chromecast" or port_val == 8009:
+                devices_by_id[f"chromecast:{ip}"] = {
+                    **d,
+                    "id": f"chromecast:{ip}",
+                    "kind": "chromecast",
+                    "port": port_val or 8009,
+                    "manual": True,
+                }
+                chromecast_ips.add(ip)
+                seen_ips.add(ip)
             else:
-                saved_fire.append(d)
+                entry = {
+                    **d,
+                    "id": str(d.get("id") or f"firestick:{ip}"),
+                    "kind": str(d.get("kind") or "firestick"),
+                    "port": port_val,
+                    "manual": True,
+                }
+                devices_by_id[entry["id"]] = entry
+                seen_ips.add(ip)
+                saved_fire.append(entry)
 
         # Fallback ARP su porta 8009 per Chromecast (utile se mDNS multicast è bloccato dal router)
-        try:
-            arp_ips = [ip for ip in fmod.arp_neighbor_ips(max_hosts=48) if ip not in chromecast_ips]
-            if arp_ips:
-                def _probe_cc(cand_ip: str) -> Optional[Dict[str, Any]]:
-                    if not fmod.probe_tcp_port(cand_ip, 8009, timeout=0.28):
-                        return None
-                    e_name, e_model = _fetch_chromecast_eureka_info(cand_ip, timeout=0.6)
-                    return {
-                        "id": f"chromecast:{cand_ip}",
-                        "name": e_name or f"Chromecast ({cand_ip})",
-                        "model": f"{e_model or 'Chromecast'} • Google Cast",
-                        "kind": "chromecast",
-                        "ip": cand_ip,
-                        "port": 8009,
-                        "control_url": "",
-                    }
+        if fmod is not None:
+            try:
+                arp_ips = [ip for ip in fmod.arp_neighbor_ips(max_hosts=64) if ip not in chromecast_ips]
+                if arp_ips:
+                    def _probe_cc(cand_ip: str) -> Optional[Dict[str, Any]]:
+                        if not fmod.probe_tcp_port(cand_ip, 8009, timeout=0.28):
+                            return None
+                        e_name, e_model = _fetch_chromecast_eureka_info(cand_ip, timeout=0.6)
+                        return {
+                            "id": f"chromecast:{cand_ip}",
+                            "name": e_name or f"Chromecast ({cand_ip})",
+                            "model": f"{e_model or 'Chromecast'} • Google Cast",
+                            "kind": "chromecast",
+                            "ip": cand_ip,
+                            "port": 8009,
+                            "control_url": "",
+                        }
 
-                with ThreadPoolExecutor(max_workers=min(16, len(arp_ips))) as pool:
-                    for item in pool.map(_probe_cc, arp_ips):
-                        if item is not None:
-                            devices_by_id[item["id"]] = item
-                            chromecast_ips.add(item["ip"])
-                            seen_ips.add(item["ip"])
-        except Exception:
-            pass
+                    with ThreadPoolExecutor(max_workers=min(20, len(arp_ips))) as pool:
+                        for item in pool.map(_probe_cc, arp_ips):
+                            if item is not None:
+                                devices_by_id[item["id"]] = item
+                                chromecast_ips.add(item["ip"])
+                                seen_ips.add(item["ip"])
+            except Exception:
+                pass
 
-        try:
-            fire_cands = fmod.scan_firestick_candidates(existing_ips=seen_ips, saved_devices=saved_fire, timeout=0.35)
-            for d in fire_cands:
-                devices_by_id[d["id"]] = d
-        except Exception:
-            pass
+            try:
+                fire_cands = fmod.scan_firestick_candidates(existing_ips=seen_ips, saved_devices=saved_fire, timeout=0.35)
+                for d in fire_cands:
+                    devices_by_id[d["id"]] = d
+            except Exception:
+                pass
 
         kind_order = {"chromecast": 0, "dlna": 1, "firestick": 2}
         devices = list(devices_by_id.values())
         devices.sort(key=lambda d: (kind_order.get(str(d.get("kind") or ""), 3), str(d.get("name") or "").lower()))
         return {
             "ok": True,
-            "lan_ip": _detect_lan_ip(),
+            "lan_ip": lan_ip,
             "devices": devices,
             "active_session": self._active_session,
         }
