@@ -77,6 +77,8 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "!electron/youtube_service.js",
+      "!electron/spike_test.js",
       "package.json",
       "!node_modules/.cache/**/*"
     ],
@@ -86,40 +88,6 @@
         "to": "backend/scena_backend",
         "filter": [
           "**/*"
-        ]
-      },
-      {
-        "from": "build_assets/logos_clean",
-        "to": "logos_clean",
-        "filter": [
-          "**/*"
-        ]
-      },
-      {
-        "from": "build_assets/bin",
-        "to": "bin",
-        "filter": [
-          "**/*"
-        ]
-      },
-      {
-        "from": "vendor/twixy",
-        "to": "vendor/twixy",
-        "filter": [
-          "**/*",
-          "!**/__pycache__/**",
-          "!**/*.log"
-        ]
-      },
-      {
-        "from": "vendor/vazn",
-        "to": "vendor/vazn",
-        "filter": [
-          "**/*",
-          "!**/__pycache__/**",
-          "!logos_clean/**",
-          "!.sports_cache/**",
-          "!**/*.log"
         ]
       },
       {

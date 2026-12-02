@@ -28,6 +28,10 @@ hiddenimports = [
     "PIL.Image",
     "PIL.ImageDraw",
     "PIL.ImageFilter",
+    "PIL.ImageSequence",
+    "ctypes",
+    "ctypes.wintypes",
+    "inspect",
     "xml.etree.ElementTree",
     "xml.dom",
     "xml.sax",
@@ -49,9 +53,10 @@ hiddenimports = [
 
 for pkg in ("Cryptodome", "cryptography", "requests", "urllib3", "PIL"):
     try:
-        subs = collect_submodules(pkg)
         if pkg == "Cryptodome":
-            subs = [m for m in subs if not m.startswith("Cryptodome.SelfTest")]
+            subs = collect_submodules(pkg, filter=lambda name: not name.startswith("Cryptodome.SelfTest"))
+        else:
+            subs = collect_submodules(pkg)
         hiddenimports += subs
     except Exception:
         pass

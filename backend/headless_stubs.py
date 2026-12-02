@@ -65,12 +65,17 @@ def install_headless_stubs() -> None:
         try:
             if importlib.util.find_spec("customtkinter") is None:
                 ctk_mod = _make_stub_module("customtkinter", is_pkg=True)
-                ctk_mod.CTk = _DummyAttr  # type: ignore[attr-defined]
-                ctk_mod.CTkFrame = _DummyAttr  # type: ignore[attr-defined]
-                ctk_mod.CTkToplevel = _DummyAttr  # type: ignore[attr-defined]
-                ctk_mod.CTkLabel = _DummyAttr  # type: ignore[attr-defined]
-                ctk_mod.CTkButton = _DummyAttr  # type: ignore[attr-defined]
-                ctk_mod.CTkScrollableFrame = _DummyAttr  # type: ignore[attr-defined]
+                for cls_name in ("CTk", "CTkFrame", "CTkToplevel", "CTkLabel", "CTkButton", "CTkScrollableFrame"):
+                    # Sottoclasse distinta per evitare che monkey-patch di un widget muti _DummyAttr.__init__
+                    sub_cls = type(cls_name, (_DummyAttr,), {})
+                    setattr(ctk_mod, cls_name, sub_cls)
                 sys.modules["customtkinter"] = ctk_mod
         except Exception:
             sys.modules["customtkinter"] = _make_stub_module("customtkinter", is_pkg=True)
+
+    # 4) PIL.ImageTk (importato a top-level da emote_engine / vazn_gui, ma non usato da SCENA)
+    if "PIL.ImageTk" not in sys.modules:
+        try:
+            import PIL.ImageTk  # type: ignore  # noqa: F401
+        except Exception:
+            sys.modules["PIL.ImageTk"] = _make_stub_module("PIL.ImageTk")

@@ -6,6 +6,7 @@ import json
 import re
 import sys
 import threading
+import types
 import unicodedata
 import zipfile
 from pathlib import Path
@@ -16,10 +17,40 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from backend.config import PROJECT_ROOT, RESOURCES_DIR, VENDOR_VAZN_DIR, ensure_vendor_paths
-from backend.headless_stubs import install_headless_stubs
+from backend.headless_stubs import _DummyAttr, install_headless_stubs
 
 MODULE_DIR = Path(__file__).resolve().parent
 MODULE_VAZN_DIR = MODULE_DIR / "vendor" / "vazn"
+
+_VAZN_UNUSED_UI_MODULES = (
+    "dvr_store",
+    "backend_server",
+    "ui_timeline",
+    "ui_stats",
+    "ui_team_hub",
+    "ui_overlay",
+    "ui_theme_tokens",
+    "ui_home_view",
+    "ui_shell_components",
+    "firestick_cast",
+)
+
+
+def _install_vazn_ui_stubs() -> None:
+    """Stub dei moduli UI desktop VAZN importati a top-level da vazn_gui.py ma non usati da FctvEngine."""
+    for mod_name in _VAZN_UNUSED_UI_MODULES:
+        if mod_name not in sys.modules:
+            stub = types.ModuleType(mod_name)
+            stub.__getattr__ = lambda _attr: _DummyAttr()  # type: ignore[attr-defined]
+            sys.modules[mod_name] = stub
+    ctk_mod = sys.modules.get("customtkinter")
+    if ctk_mod is not None:
+        sf = getattr(ctk_mod, "CTkScrollableFrame", None)
+        if sf is not None:
+            try:
+                setattr(sf, "_vazn_smooth_patched", True)
+            except Exception:
+                pass
 
 
 class SportAdapterError(RuntimeError):
@@ -385,6 +416,7 @@ class SportAdapter:
         with self._lock:
             if self._engine is None:
                 install_headless_stubs()
+                _install_vazn_ui_stubs()
                 if MODULE_VAZN_DIR.is_dir() and str(MODULE_VAZN_DIR) not in sys.path:
                     sys.path.insert(0, str(MODULE_VAZN_DIR))
                 ensure_vendor_paths()

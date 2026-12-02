@@ -1,7 +1,7 @@
 # SCENA — Store & Moduli — PROGRESS
 
 - **Branch:** `store-modules` (tag baseline: `pre-store`)
-- **Fase corrente:** Fase 9 — Strumenti di rilascio (`scripts/release_tools.py`) e `RELEASE.md` (completata) -> avvio Fase 10
+- **Fase corrente:** Fase 10 — Build installer Core leggero, smoke test frozen e audit di sicurezza (COMPLETATE TUTTE LE FASI 0–10)
 
 ## Inventario del codice per sorgente (Fase 0)
 
@@ -25,7 +25,7 @@
 - [x] **Fase 7** — Link HTTPS cliccabile (`docs/join.html` GitHub Pages) + protocollo NSIS + validazione whitelist & cambio stanza
 - [x] **Fase 8** — Auto-updater del Core (`electron-updater` + GitHub Releases, mai durante Watch Party attivo)
 - [x] **Fase 9** — Strumenti di rilascio (`scripts/release_tools.py`) + `RELEASE.md`
-- [ ] **Fase 10** — Build installer Core leggero (<150 MB, <2000 file), audit sicurezza (`npm audit`, `pip-audit`, no segreti), verifica finale
+- [x] **Fase 10** — Build installer Core leggero (<150 MB, <2000 file), audit sicurezza (`npm audit`, `pip-audit`, no segreti), verifica finale
 
 ## Test eseguiti
 - Fase 0: `npm run typecheck` (PASS), `py -3.12 tests/test_watchparty_security.py` (`ALL_SECURITY_TESTS_PASSED`)
@@ -38,8 +38,11 @@
 - Fase 7: `node -c electron/main.js`, `py -3.12 tests/test_watchparty_security.py` (`ALL_SECURITY_TESTS_PASSED` inclusi deep-link whitelist, frammento HTTPS `#`, `Marco & Co.`, verifica `docs/join.html` `no-referrer`/`noindex`/no `innerHTML`), `test_module_manager.py` (PASS), `test_modules_phase5.py` (PASS), `npm run typecheck` (PASS)
 - Fase 8: `node -c electron/main.js`, `node -c electron/preload.js`, `npm run typecheck` (PASS), `test_watchparty_security.py` (PASS), `test_module_manager.py` (PASS), `test_modules_phase5.py` (PASS)
 - Fase 9: `py -3.12 tests/test_release_tools.py` (`ALL_RELEASE_TOOLS_TESTS_PASSED` — keygen fuori repo, pack-module SHA256 + `.sig`, add-module + firma `index.json.sig`, verifica e installazione con `ModuleManager`, `RELEASE.md` <= 30 righe), `test_watchparty_security.py` (PASS), `test_module_manager.py` (PASS), `test_modules_phase5.py` (PASS), `npm run typecheck` (PASS)
+- Fase 10: `py -3.12 build_exe.py --skip-pip` (`SCENA Setup 0.1.0.exe` = **113,0 MB**, `win-unpacked` = **385,6 MB / 726 file**, `latest.yml` generato), `py -3.12 tests/test_frozen_core_smoke.py` (`FROZEN_CORE_SMOKE_PASSED`, 0 file sensibili su 315 file Git e in `win-unpacked`, avvio Core con 0 moduli + installazione/caricamento dinamico di tutti e 5 i moduli firmati + lettura `logos_clean.zip` + disinstallazione), `node -c` su JS, `npm run typecheck` (PASS), tutta la suite Python (PASS), `npm audit` eseguito (`pip-audit` non installato nell'ambiente Python 3.12)
 
-## Problemi aperti
-- Twitch `libvlc.dll` su PC senza VLC (Fase 5)
-- Film & Serie TV schermo nero su 2° PC (diagnostica Fase 5)
-- YouTube leader sync in modalità iframe (Fase 3)
+## Problemi aperti / Verifiche manuali residue
+- **Twitch `libvlc.dll` su PC senza VLC:** risolto con `backend/headless_stubs.py` e verificato offline nel binario frozen; resta verifica manuale su un 2° PC Windows senza VLC installato.
+- **Film & Serie TV schermo nero su 2° PC:** aggiunto pannello diagnostico (`Ctrl+Shift+D`) con dominio risolto, URL senza token, codici HTTP e errori `hls.js`; logica di risoluzione non alterata in attesa di diagnosi sul 2° PC.
+- **YouTube leader sync in modalità iframe:** implementata sincronizzazione IFrame Player API (`enablejsapi=1` + `postMessage` + diagnostica modalità/fallback); resta verifica manuale su 2 PC reali.
+- **Chiave pubblica catalogo placeholder:** prima della prima release ufficiale eseguire `py -3.12 scripts/release_tools.py keygen --write-pubkey` e rigenerare il Core installer con la chiave reale.
+- **Audit dipendenze:** `npm audit` segnala `electron@35.7.5` (versione obsoleta rispetto a Electron 42+/43+) e `youtubei.js@13.0.0 -> undici/@fastify/busboy` (richiede major bump con breaking changes); `pip-audit` non installato.

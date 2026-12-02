@@ -1,15 +1,17 @@
-"""Builder completo EXE Windows per SCENA (Electron + Backend Python 3.12 + Librerie + Loghi VAZN + FFmpeg).
+"""Builder EXE Windows leggero per SCENA Core (Electron + Backend Python 3.12 Core senza moduli preinstallati).
+
+I moduli (YouTube, Twitch, Sport con logos_clean.zip, Anime, Film & Serie TV e future app)
+si impacchettano separatamente con `scripts/release_tools.py` e si scaricano dallo Store.
 
 Uso:
-    python build_exe.py                -> Crea installer Windows (NSIS) + cartella pronta win-unpacked/SCENA.exe
-    python build_exe.py --portable     -> Crea anche un singolo eseguibile Portable (SCENA Portable.exe)
-    python build_exe.py --skip-pip     -> Salta pip install se le librerie Python sono già pronte
+    py -3.12 build_exe.py                -> Crea installer Windows (NSIS) + cartella win-unpacked/SCENA.exe
+    py -3.12 build_exe.py --portable     -> Crea anche un singolo eseguibile Portable (SCENA Portable.exe)
+    py -3.12 build_exe.py --skip-pip     -> Salta pip install se le librerie Python sono già pronte
 """
 
 from __future__ import annotations
 
 import argparse
-import os
 import shutil
 import subprocess
 import sys
@@ -18,8 +20,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 BUILD_ASSETS = ROOT / "build_assets"
-LOGOS_DST = BUILD_ASSETS / "logos_clean"
-BIN_DST = BUILD_ASSETS / "bin"
 BACKEND_DIST = BUILD_ASSETS / "backend"
 PYI_WORK = BUILD_ASSETS / "pyi_work"
 ICO_DST = BUILD_ASSETS / "logo.ico"
@@ -39,7 +39,7 @@ def run_cmd(cmd: list[str], cwd: Path = ROOT, shell: bool = False) -> None:
 
 
 def check_environment() -> tuple[str, str]:
-    step("1/7 · Verifica ambiente (Python 3.12 + Node.js / npm)")
+    step("1/6 · Verifica ambiente (Python 3.12 + Node.js / npm)")
     if sys.version_info[:2] != (3, 12):
         raise SystemExit(
             f"[ERRORE] Serve Python 3.12 (trovato {sys.version_info.major}.{sys.version_info.minor}).\n"
@@ -56,7 +56,7 @@ def check_environment() -> tuple[str, str]:
 
 
 def install_python_deps(skip_pip: bool) -> None:
-    step("2/7 · Verifica e installazione librerie Python")
+    step("2/6 · Verifica e installazione librerie Python")
     if skip_pip:
         print("Saltato (--skip-pip).")
         return
@@ -65,9 +65,15 @@ def install_python_deps(skip_pip: bool) -> None:
     run_cmd([sys.executable, "-m", "pip", "install", "-r", str(req)])
 
 
-def build_ico() -> None:
-    step("3/7 · Preparazione icona SCENA (logo.ico multi-risoluzione)")
+def prepare_core_assets() -> None:
+    step("3/6 · Preparazione icona Core e pulizia asset legacy pesanti")
     BUILD_ASSETS.mkdir(parents=True, exist_ok=True)
+    # Rimuovi eventuali residui pre-store (logos_clean / ffmpeg) da build_assets
+    for legacy_dir in (BUILD_ASSETS / "logos_clean", BUILD_ASSETS / "bin"):
+        if legacy_dir.exists():
+            shutil.rmtree(legacy_dir, ignore_errors=True)
+            print(f"Rimosso residuo legacy: {legacy_dir}")
+
     logo_png = ROOT / "logo.png"
     existing_ico = ROOT / "logo.ico"
 
@@ -75,7 +81,6 @@ def build_ico() -> None:
         from PIL import Image
 
         im = Image.open(logo_png).convert("RGBA")
-        # Rende l'immagine perfettamente quadrata centrata prima di esportare ICO
         side = max(im.width, im.height, 256)
         canvas = Image.new("RGBA", (side, side), (0, 0, 0, 0))
         canvas.paste(im, ((side - im.width) // 2, (side - im.height) // 2), im)
@@ -89,76 +94,8 @@ def build_ico() -> None:
         raise SystemExit("[ERRORE] Né logo.png né logo.ico trovati nella root di SCENA.")
 
 
-def sync_logos_and_ffmpeg() -> None:
-    step("4/7 · Inclusione loghi squadre/bandiere (VAZN logos_clean) + FFmpeg")
-    logo_sources = [
-        ROOT / "vendor" / "vazn" / "logos_clean",
-        ROOT.parent / "VAZN" / "logos_clean",
-        ROOT / "logos_clean",
-    ]
-    src_logos = next((p for p in logo_sources if p.is_dir() and (p / "index.json").is_file()), None)
-    if src_logos is None:
-        raise SystemExit(
-            "[ERRORE] Cartella 'logos_clean' (con index.json) non trovata!\n"
-            f"Cercata in: {', '.join(str(p) for p in logo_sources)}"
-        )
-
-    print(f"Sorgente loghi trovata: {src_logos}")
-    LOGOS_DST.mkdir(parents=True, exist_ok=True)
-
-    robocopy = shutil.which("robocopy")
-    if robocopy and os.name == "nt":
-        # Robocopy multi-thread: sincronizza ~10.000 PNG in pochi secondi (exit code 0..7 = successo)
-        rc = subprocess.run(
-            [
-                robocopy,
-                str(src_logos),
-                str(LOGOS_DST),
-                "/MIR",
-                "/NFL",
-                "/NDL",
-                "/NJH",
-                "/NJS",
-                "/R:2",
-                "/W:1",
-                "/MT:16",
-                "/XD",
-                "__pycache__",
-            ]
-        ).returncode
-        if rc >= 8:
-            raise SystemExit(f"[ERRORE] Robocopy fallito con codice {rc}")
-    else:
-        if LOGOS_DST.exists():
-            shutil.rmtree(LOGOS_DST)
-        shutil.copytree(src_logos, LOGOS_DST, ignore=shutil.ignore_patterns("__pycache__"))
-
-    png_count = sum(1 for _ in LOGOS_DST.rglob("*.png"))
-    print(f"Loghi & bandiere inclusi in {LOGOS_DST}: {png_count} file PNG + index.json + logo_lookup.py")
-
-    # FFmpeg opzionale per Twitch Clip Studio (.mp4)
-    BIN_DST.mkdir(parents=True, exist_ok=True)
-    ffmpeg_candidates = [
-        Path(shutil.which("ffmpeg") or ""),
-        ROOT / "vendor" / "twixy" / "ffmpeg.exe",
-        ROOT / "vendor" / "ffmpeg" / "ffmpeg.exe",
-        ROOT.parent / "Twixy Claude" / "ffmpeg.exe",
-        ROOT.parent / "Twixy Complete" / "ffmpeg.exe",
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links" / "ffmpeg.exe",
-        Path("C:/ffmpeg/bin/ffmpeg.exe"),
-    ]
-    ff_src = next((p for p in ffmpeg_candidates if str(p) and p.is_file()), None)
-    if ff_src is not None:
-        dst_ff = BIN_DST / "ffmpeg.exe"
-        shutil.copy2(ff_src, dst_ff)
-        print(f"FFmpeg incluso: {dst_ff} (da {ff_src})")
-    else:
-        (BIN_DST / ".keep").write_text("optional ffmpeg folder\n", encoding="utf-8")
-        print("Nota: ffmpeg.exe non trovato sul PC (le clip funzioneranno comunque in .ts o con ffmpeg nel PATH).")
-
-
 def build_python_backend() -> None:
-    step("5/7 · Compilazione backend Python 3.12 standalone (PyInstaller)")
+    step("4/6 · Compilazione backend Core Python 3.12 standalone (PyInstaller onedir)")
     if BACKEND_DIST.exists():
         shutil.rmtree(BACKEND_DIST, ignore_errors=True)
     if PYI_WORK.exists():
@@ -180,11 +117,11 @@ def build_python_backend() -> None:
     exe_path = BACKEND_DIST / "scena_backend" / "scena_backend.exe"
     if not exe_path.is_file():
         raise SystemExit(f"[ERRORE] Backend compilato non trovato in {exe_path}")
-    print(f"Backend standalone pronto: {exe_path}")
+    print(f"Backend Core standalone pronto: {exe_path}")
 
 
 def build_frontend(npm_bin: str) -> None:
-    step("6/7 · Installazione dipendenze npm, Typecheck e Build Vite")
+    step("5/6 · Verifica dipendenze npm, Typecheck e Build Vite")
     eb_dir = ROOT / "node_modules" / "electron-builder"
     if not eb_dir.is_dir():
         run_cmd([npm_bin, "install", "--no-audit", "--no-fund"])
@@ -193,17 +130,29 @@ def build_frontend(npm_bin: str) -> None:
 
 
 def package_electron(npx_bin: str, include_portable: bool) -> None:
-    step("7/7 · Creazione EXE Windows finale (electron-builder)")
+    step("6/6 · Creazione installer Core Windows leggero (electron-builder)")
+    # Pulisci archivi NSIS/cartella unpacked precedenti per evitare errori 7za su residui corrotti
+    if RELEASE_DIR.is_dir():
+        for stale in RELEASE_DIR.glob("*.nsis.7z"):
+            stale.unlink(missing_ok=True)
+        for stale in RELEASE_DIR.glob("*.exe"):
+            stale.unlink(missing_ok=True)
+        unpacked = RELEASE_DIR / "win-unpacked"
+        if unpacked.exists():
+            shutil.rmtree(unpacked, ignore_errors=True)
+
     cmd = [npx_bin, "electron-builder", "--win"]
     if include_portable:
         cmd += ["nsis", "portable", "dir", "--x64"]
     else:
         cmd += ["--x64"]
+    # Non tentare pubblicazione automatica su GitHub durante la build locale
+    cmd += ["--publish", "never"]
     run_cmd(cmd)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Crea EXE completo Windows per SCENA")
+    parser = argparse.ArgumentParser(description="Crea installer leggero Windows per SCENA Core")
     parser.add_argument("--portable", action="store_true", help="Genera anche il file singolo SCENA Portable.exe")
     parser.add_argument("--skip-pip", action="store_true", help="Salta l'installazione pip delle librerie Python")
     args = parser.parse_args()
@@ -211,24 +160,28 @@ def main() -> None:
     t0 = time.time()
     npm_bin, npx_bin = check_environment()
     install_python_deps(skip_pip=args.skip_pip)
-    build_ico()
-    sync_logos_and_ffmpeg()
+    prepare_core_assets()
     build_python_backend()
     build_frontend(npm_bin)
     package_electron(npx_bin, include_portable=args.portable)
 
     elapsed = int(time.time() - t0)
     print(f"\n{'=' * 72}")
-    print(f"  BUILD COMPLETATA CON SUCCESSO in {elapsed}s!")
+    print(f"  BUILD CORE COMPLETATA CON SUCCESSO in {elapsed}s!")
     print(f"{'=' * 72}")
     if RELEASE_DIR.is_dir():
         print(f"Cartella output: {RELEASE_DIR}")
         for f in sorted(RELEASE_DIR.glob("*.exe")):
             sz_mb = f.stat().st_size / (1024 * 1024)
             print(f"  • Installer / EXE: {f.name} ({sz_mb:.1f} MB)")
-        unpacked_exe = RELEASE_DIR / "win-unpacked" / "SCENA.exe"
-        if unpacked_exe.is_file():
-            print(f"  • App pronta all'uso (senza installare): {unpacked_exe}")
+        unpacked_dir = RELEASE_DIR / "win-unpacked"
+        if unpacked_dir.is_dir():
+            files = [p for p in unpacked_dir.rglob("*") if p.is_file()]
+            total_mb = sum(p.stat().st_size for p in files) / (1024 * 1024)
+            print(f"  • Cartella installata (win-unpacked): {total_mb:.1f} MB ({len(files)} file)")
+            unpacked_exe = unpacked_dir / "SCENA.exe"
+            if unpacked_exe.is_file():
+                print(f"  • Eseguibile pronto: {unpacked_exe}")
     print()
 
 
