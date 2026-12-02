@@ -1,0 +1,89 @@
+/* SCENA Design Tokens — Source of Truth: DESIGN.md (FreeTube-Inspired) */
+
+:root {
+  /* Token semantici globali condivisi tra i 3 temi (§2.4) */
+  --live-color: #ff2222;
+  --destructive-color: #f44336;
+  --destructive-hover-color: #e53935;
+  --success-color: #4caf50;
+  --warning-color: #ff9800;
+  --player-backdrop-color: #000000;
+  --on-media-text-color: #ffffff;
+
+  /* Tipografia & geometria (§3, §4) */
+  --font-sans: Roboto, 'Segoe UI', system-ui, sans-serif;
+  --topbar-height: 60px;
+  --sidenav-expanded-width: 200px;
+  --sidenav-compact-width: 80px;
+  --wp-bar-height: 36px;
+}
+
+/* 2.1 Tema Dark (Predefinito — FreeTube .dark) */
+:root,
+html.dark {
+  color-scheme: dark;
+  --bg-color: #212121;
+  --side-nav-color: #262626;
+  --card-bg-color: #303030;
+  --secondary-card-bg-color: rgb(0 0 0 / 75%);
+  --border-subtle-color: #3a3a3a;
+  --side-nav-hover-color: #212121;
+  --side-nav-active-color: #303030;
+  --search-bar-color: #262626;
+  --primary-text-color: #eeeeee;
+  --secondary-text-color: #dddddd;
+  --tertiary-text-color: #999999;
+  --primary-color: #673ab7;
+  --primary-color-text: #ffffff;
+  --accent-fg: #9575cd;
+  --scrollbar-color: #414141;
+  --scrollbar-color-hover: #757575;
+  --primary-shadow-color: rgb(0 0 0 / 75%);
+  --card-shadow-color: rgb(0 0 0 / 10%);
+}
+
+/* 2.2 Tema Black / OLED (FreeTube .black) */
+html.black {
+  color-scheme: dark;
+  --bg-color: #000000;
+  --side-nav-color: #000000;
+  --card-bg-color: #000000;
+  --secondary-card-bg-color: rgb(0 0 0 / 75%);
+  --border-subtle-color: #262626;
+  --side-nav-hover-color: #212121;
+  --side-nav-active-color: #303030;
+  --search-bar-color: #262626;
+  --primary-text-color: #eeeeee;
+  --secondary-text-color: #dddddd;
+  --tertiary-text-color: #a3a3a3;
+  --primary-color: #673ab7;
+  --primary-color-text: #ffffff;
+  --accent-fg: #9575cd;
+  --scrollbar-color: #515151;
+  --scrollbar-color-hover: #424242;
+  --primary-shadow-color: rgb(38 38 38 / 90%);
+  --card-shadow-color: rgb(0 0 0 / 10%);
+}
+
+/* 2.3 Tema Light (FreeTube .light) */
+html.light {
+  color-scheme: light;
+  --bg-color: #f1f1f1;
+  --side-nav-color: #ffffff;
+  --card-bg-color: #ffffff;
+  --secondary-card-bg-color: #eeeeee;
+  --border-subtle-color: #dcdcdc;
+  --side-nav-hover-color: #e0e0e0;
+  --side-nav-active-color: #d0d0d0;
+  --search-bar-color: #f5f5f5;
+  --primary-text-color: #212121;
+  --secondary-text-color: #424242;
+  --tertiary-text-color: #757575;
+  --primary-color: #673ab7;
+  --primary-color-text: #ffffff;
+  --accent-fg: #5e35b1;
+  --scrollbar-color: #cccccc;
+  --scrollbar-color-hover: #bdbdbd;
+  --primary-shadow-color: rgb(200 200 200 / 75%);
+  --card-shadow-color: rgb(0 0 0 / 10%);
+}

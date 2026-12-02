@@ -1,0 +1,32 @@
+# Local user configuration & runtime secrets (never commit)
+config.local.json
+*.local.json
+.env
+.env.*
+*.key
+*.pem
+*private*.key
+*secret*
+data/
+logs/
+*.log
+*.bak
+
+# Dependencies & build artifacts
+node_modules/
+__pycache__/
+*.py[cod]
+!vendor/twixy/xtra_gui_core.pyc
+.venv/
+venv/
+dist/
+build/
+build_assets/
+release/
+dist_modules/
+out/
+vendor/twixy.zip
+
+# OS files
+Thumbs.db
+.DS_Store

@@ -1,0 +1,1224 @@
+"""Server HTTP locale SCENA su 127.0.0.1 con porta effimera casuale e autenticazione a token segreto."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import queue
+import threading
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Dict, List, Optional, Tuple
+
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+from .anime_union import AnimeUnionClient, AnimeUnionError
+from .bookmarks import BookmarkManager
+from .cast_manager import CastManager
+from .config import (
+    api_error,
+    assert_python_312,
+    ensure_vendor_paths,
+    load_local_config,
+    save_local_config,
+)
+from .sport_adapter import SportAdapter, SportAdapterError, SportOfflineError
+from .streaming_community import (
+    DomainUnreachableError,
+    StreamNotFoundError,
+    StreamingCommunityClient,
+    rewrite_m3u8_for_proxy,
+)
+from .twitch_adapter import TwitchAdapter, TwitchAdapterError, TwitchOfflineError
+from .twitch_chat import TwitchChatManager
+from .watch_party import ScenaWatchPartySession, parse_custom_broker
+
+
+def _public_custom_broker(raw: Any) -> Dict[str, Any]:
+    try:
+        prof = parse_custom_broker(raw)
+    except Exception:
+        prof = None
+    if not prof:
+        return {"host": "", "port": 8883, "username": "", "has_password": False}
+    ep = (prof.get("endpoints") or (("tls", 8883, ""),))[0]
+    return {
+        "host": str(prof.get("host") or ""),
+        "port": int(ep[1] or 8883),
+        "username": str(prof.get("username") or ""),
+        "has_password": bool(prof.get("password")),
+    }
+
+
+def _trim_live_m3u8_tail(m3u8_text: str, keep_segments: int = 3) -> str:
+    """Taglia una playlist HLS live (senza ENDLIST) agli ultimi N segmenti per latenza stile Twixy."""
+    if not m3u8_text or "#EXT-X-ENDLIST" in m3u8_text or "#EXT-X-STREAM-INF" in m3u8_text:
+        return m3u8_text
+    lines = m3u8_text.splitlines()
+    header: List[str] = []
+    segments: List[List[str]] = []
+    pending_tags: List[str] = []
+    media_seq = 0
+    has_media_seq = False
+    in_segments = False
+
+    for ln in lines:
+        s = ln.strip()
+        if not in_segments:
+            if s.startswith("#EXT-X-MEDIA-SEQUENCE:"):
+                has_media_seq = True
+                try:
+                    media_seq = int(s.split(":", 1)[1].strip())
+                except Exception:
+                    media_seq = 0
+                header.append(ln)
+                continue
+            if s.startswith(("#EXTINF:", "#EXT-X-PROGRAM-DATE-TIME:", "#EXT-X-DISCONTINUITY", "#EXT-X-DATERANGE:")):
+                in_segments = True
+                pending_tags.append(ln)
+            elif s and not s.startswith("#"):
+                in_segments = True
+                segments.append([ln])
+            else:
+                header.append(ln)
+        else:
+            if s.startswith("#"):
+                pending_tags.append(ln)
+            elif s:
+                pending_tags.append(ln)
+                segments.append(pending_tags)
+                pending_tags = []
+
+    if len(segments) <= keep_segments:
+        return m3u8_text
+
+    drop = len(segments) - keep_segments
+    kept = segments[-keep_segments:]
+    new_seq = media_seq + drop
+    out_header: List[str] = []
+    for h in header:
+        if h.strip().startswith("#EXT-X-MEDIA-SEQUENCE:"):
+            out_header.append(f"#EXT-X-MEDIA-SEQUENCE:{new_seq}")
+        else:
+            out_header.append(h)
+    if not has_media_seq:
+        out_header.append(f"#EXT-X-MEDIA-SEQUENCE:{new_seq}")
+
+    out: List[str] = list(out_header)
+    for seg in kept:
+        out.extend(seg)
+    if pending_tags:
+        out.extend(pending_tags)
+    return "\n".join(out) + "\n"
+
+
+class _DaemonHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class ScenaBackendServer:
+    """Backend autenticato su 127.0.0.1:0 condiviso tra Electron e i motori locali."""
+
+    def __init__(self, secret_token: str, host: str = "127.0.0.1", port: int = 0) -> None:
+        if not secret_token or len(secret_token) < 16:
+            raise ValueError("SCENA_BACKEND_TOKEN obbligatorio (minimo 16 caratteri).")
+        self.python_version = assert_python_312()
+        ensure_vendor_paths()
+
+        self.secret_token = secret_token
+        self.host = host
+        self.port = port
+        self.media_port: int = 0
+        self.server: Optional[_DaemonHTTPServer] = None
+        self.media_server: Optional[_DaemonHTTPServer] = None
+        self._sse_lock = threading.Lock()
+        self._wp_sse_clients: List["queue.Queue[Dict[str, Any]]"] = []
+        self._img_lock = threading.Lock()
+        self._img_cache: Dict[str, Tuple[bytes, str]] = {}
+        self._proxy_tls = threading.local()
+
+        self.sc_client = StreamingCommunityClient()
+        self.au_client = AnimeUnionClient()
+        self.twitch_adapter = TwitchAdapter()
+        self.twitch_chat = TwitchChatManager()
+        self.sport_adapter = SportAdapter()
+        self.bookmarks = BookmarkManager(self.sc_client, self.au_client)
+        self.wp_session = ScenaWatchPartySession(on_event=self._broadcast_wp_event)
+        self.cast_manager = CastManager(self.base_url, self.secret_token)
+
+    def _get_proxy_http(self) -> requests.Session:
+        """Restituisce una Session thread-local dedicata (evita corruzione pool urllib3 tra thread concorrenti)."""
+        sess = getattr(self._proxy_tls, "session", None)
+        if sess is None:
+            sess = requests.Session()
+            try:
+                retry_cfg = Retry(
+                    total=2,
+                    connect=2,
+                    read=1,
+                    backoff_factor=0.15,
+                    status_forcelist=(502, 503, 504),
+                    allowed_methods=frozenset(["GET", "HEAD"]),
+                    raise_on_status=False,
+                )
+                adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32, max_retries=retry_cfg)
+            except Exception:
+                adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
+            sess.mount("http://", adapter)
+            sess.mount("https://", adapter)
+            sess.headers.update({
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                )
+            })
+            self._proxy_tls.session = sess
+        return sess
+
+    def base_url(self) -> str:
+        return f"http://{self.host}:{self.port}"
+
+    def media_base_url(self) -> str:
+        p = self.media_port or self.port
+        return f"http://{self.host}:{p}"
+
+    def _broadcast_wp_event(self, evt: Dict[str, Any]) -> None:
+        payload = {
+            "event": evt,
+            "state": self.wp_session.get_state(),
+        }
+        with self._sse_lock:
+            dead: List[queue.Queue] = []
+            for q in self._wp_sse_clients:
+                try:
+                    q.put_nowait(payload)
+                except queue.Full:
+                    dead.append(q)
+            for q in dead:
+                try:
+                    self._wp_sse_clients.remove(q)
+                except ValueError:
+                    pass
+
+    def _add_wp_sse_client(self) -> "queue.Queue[Dict[str, Any]]":
+        q: "queue.Queue[Dict[str, Any]]" = queue.Queue(maxsize=64)
+        with self._sse_lock:
+            self._wp_sse_clients.append(q)
+        return q
+
+    def _remove_wp_sse_client(self, q: "queue.Queue[Dict[str, Any]]") -> None:
+        with self._sse_lock:
+            try:
+                self._wp_sse_clients.remove(q)
+            except ValueError:
+                pass
+
+    def _verify_token(self, headers: Any, qs: Dict[str, Any]) -> bool:
+        hdr_tok = str(headers.get("X-Scena-Token") or "").strip()
+        qs_tok = str((qs.get("token") or [""])[0]).strip()
+        cand = hdr_tok or qs_tok
+        return bool(cand) and hmac.compare_digest(cand, self.secret_token)
+
+    def _build_hls_proxy_url(self, upstream_url: str, referer: str = "", origin: str = "", live_edge: bool = False) -> str:
+        params = {
+            "url": upstream_url,
+            "referer": referer,
+            "origin": origin,
+            "token": self.secret_token,
+        }
+        if live_edge:
+            params["live_edge"] = "1"
+        return f"{self.media_base_url()}/api/v1/proxy/hls?" + urllib.parse.urlencode(params)
+
+    def _build_media_proxy_url(self, upstream_url: str, referer: str = "", origin: str = "") -> str:
+        return f"{self.media_base_url()}/api/v1/proxy/media?" + urllib.parse.urlencode({
+            "url": upstream_url,
+            "referer": referer,
+            "origin": origin,
+            "token": self.secret_token,
+        })
+
+    def _build_image_proxy_url(self, raw_url: str, referer: str = "") -> str:
+        val = str(raw_url or "").strip()
+        if not val or val.startswith("data:"):
+            return val
+        if val.startswith("clean:"):
+            rel = val[len("clean:") :].lstrip("/")
+            if not rel:
+                return ""
+            return f"{self.media_base_url()}/api/v1/sport/logo?" + urllib.parse.urlencode({
+                "rel": rel,
+                "token": self.secret_token,
+            })
+        if "/api/v1/proxy/image?" in val or "/api/v1/sport/logo?" in val:
+            return val
+        normalized = self.sport_adapter.normalize_logo_url(val)
+        if not normalized.startswith(("http://", "https://")):
+            return ""
+        return f"{self.media_base_url()}/api/v1/proxy/image?" + urllib.parse.urlencode({
+            "url": normalized,
+            "referer": referer or f"{self.sport_adapter.get_site_origin()}/",
+            "token": self.secret_token,
+        })
+
+    def _wrap_sport_match_images(self, match_obj: Dict[str, Any]) -> Dict[str, Any]:
+        out = dict(match_obj)
+        ref = f"{self.sport_adapter.get_site_origin()}/"
+        for field in ("home_logo", "away_logo", "league_logo", "country_flag", "home_flag", "away_flag"):
+            if out.get(field):
+                out[field] = self._build_image_proxy_url(str(out[field]), referer=ref)
+        return out
+
+    def start(self) -> int:
+        app = self
+        self.bookmarks.start_background_checker()
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            timeout = 25.0
+
+            def _cors_headers(self) -> None:
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Scena-Token, Range")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+                self.send_header("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges")
+
+            def _send_json(self, code: int, payload: Dict[str, Any]) -> None:
+                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(code)
+                self._cors_headers()
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _read_json(self) -> Dict[str, Any]:
+                ln = int(self.headers.get("Content-Length") or 0)
+                if ln <= 0:
+                    return {}
+                return json.loads(self.rfile.read(ln).decode("utf-8"))
+
+            def do_OPTIONS(self) -> None:
+                self.send_response(204)
+                self._cors_headers()
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def do_GET(self) -> None:
+                parsed = urllib.parse.urlsplit(self.path)
+                path = parsed.path.rstrip("/") or "/"
+                qs = urllib.parse.parse_qs(parsed.query)
+
+                if not app._verify_token(self.headers, qs):
+                    self._send_json(401, api_error("UNAUTHORIZED", "Token backend mancante o non valido.", retryable=False))
+                    return
+
+                try:
+                    if path == "/api/v1/health":
+                        self._send_json(200, {
+                            "ok": True,
+                            "python": app.python_version,
+                            "sc_domain": app.sc_client.domain,
+                            "sources": {
+                                "streaming_community": {"ok": True, "domain": app.sc_client.domain},
+                                "anime_union": {"ok": True, "domain": "animeunion.tv"},
+                                "twitch": app.twitch_adapter.health(),
+                                "sport": app.sport_adapter.health(),
+                            },
+                        })
+                        return
+
+                    # --- Settings ---
+                    if path == "/api/v1/settings":
+                        cfg = load_local_config()
+                        self._send_json(200, {
+                            "ok": True,
+                            "settings": {
+                                "theme": cfg.get("theme", "dark"),
+                                "streaming_community_domain": app.sc_client.domain,
+                                "streaming_community_override": cfg.get("streaming_community_override", ""),
+                                "streaming_community_domain_checked_at": cfg.get("streaming_community_domain_checked_at", 0),
+                                "watch_party_nickname": cfg.get("watch_party_nickname", "Utente"),
+                                "watch_party_custom_broker": _public_custom_broker(cfg.get("watch_party_custom_broker")),
+                                "bookmarks_check_interval_min": cfg.get("bookmarks_check_interval_min", 15),
+                            },
+                            "sources": {
+                                "youtube": {"ok": True, "engine": "youtubei.js (FreeTube-style)"},
+                                "twitch": app.twitch_adapter.health(),
+                                "sport": app.sport_adapter.health(),
+                                "anime": {"ok": True, "engine": "AnimeUnion API"},
+                                "movies_tv": {"ok": True, "engine": f"StreamingCommunity ({app.sc_client.domain})"},
+                            },
+                        })
+                        return
+
+                    # --- StreamingCommunity ---
+                    if path == "/api/v1/sc/domain":
+                        force = (qs.get("force") or ["0"])[0] == "1"
+                        dom, cands = app.sc_client.resolve_domain_from_telegram(force=force)
+                        self._send_json(200, {"ok": True, "domain": dom, "candidates": cands})
+                        return
+
+                    if path == "/api/v1/sc/home":
+                        self._send_json(200, app.sc_client.get_home())
+                        return
+
+                    if path == "/api/v1/sc/search":
+                        q = (qs.get("q") or [""])[0]
+                        self._send_json(200, app.sc_client.search(q))
+                        return
+
+                    if path == "/api/v1/sc/upcoming":
+                        self._send_json(200, app.sc_client.get_upcoming())
+                        return
+
+                    if path == "/api/v1/sc/title":
+                        tid = int((qs.get("title_id") or ["0"])[0])
+                        slug = (qs.get("slug") or [""])[0]
+                        season_raw = (qs.get("season") or [""])[0]
+                        season_num = int(season_raw) if season_raw else None
+                        self._send_json(200, app.sc_client.get_title_detail(tid, slug, season_number=season_num))
+                        return
+
+                    if path == "/api/v1/sc/stream":
+                        tid = int((qs.get("title_id") or ["0"])[0])
+                        ep_raw = (qs.get("episode_id") or [""])[0]
+                        ep_id = int(ep_raw) if ep_raw else None
+                        info = app.sc_client.extract_stream(tid, episode_id=ep_id)
+                        info["playback_url"] = app._build_hls_proxy_url(
+                            info["master_url"],
+                            referer=info["referer"],
+                            origin=info["origin"],
+                        )
+                        self._send_json(200, info)
+                        return
+
+                    # --- AnimeUnion ---
+                    if path == "/api/v1/anime/home":
+                        page = int((qs.get("page") or ["1"])[0])
+                        self._send_json(200, app.au_client.get_home(page=page))
+                        return
+
+                    if path == "/api/v1/anime/search":
+                        q = (qs.get("q") or [""])[0]
+                        self._send_json(200, app.au_client.search(q))
+                        return
+
+                    if path == "/api/v1/anime/genres":
+                        self._send_json(200, app.au_client.get_genres())
+                        return
+
+                    if path == "/api/v1/anime/filters":
+                        force = (qs.get("force") or ["0"])[0] == "1"
+                        self._send_json(200, app.au_client.get_filters(force=force))
+                        return
+
+                    if path == "/api/v1/anime/archive":
+                        self._send_json(
+                            200,
+                            app.au_client.get_archive(
+                                query=(qs.get("q") or [""])[0],
+                                status=(qs.get("status") or [""])[0],
+                                genre=(qs.get("genre") or [""])[0],
+                                studio=(qs.get("studio") or [""])[0],
+                                letter=(qs.get("letter") or [""])[0],
+                                fmt=(qs.get("format") or [""])[0],
+                                season=(qs.get("season") or [""])[0],
+                                year=(qs.get("year") or [""])[0],
+                                lang=(qs.get("lang") or [""])[0],
+                                sort=(qs.get("sort") or [""])[0],
+                                page=int((qs.get("page") or ["1"])[0]),
+                            ),
+                        )
+                        return
+
+                    if path == "/api/v1/anime/calendar":
+                        wo_raw = (qs.get("week_offset") or ["0"])[0]
+                        try:
+                            wo = int(wo_raw)
+                        except ValueError:
+                            wo = 0
+                        self._send_json(200, app.au_client.get_calendar(week_offset=wo))
+                        return
+
+                    if path == "/api/v1/anime/detail":
+                        slug = (qs.get("slug") or [""])[0]
+                        self._send_json(200, app.au_client.get_detail(slug))
+                        return
+
+                    if path == "/api/v1/anime/episodes":
+                        slug = (qs.get("slug") or [""])[0]
+                        self._send_json(200, app.au_client.get_episodes(slug))
+                        return
+
+                    if path == "/api/v1/anime/stream":
+                        slug = (qs.get("slug") or [""])[0]
+                        ep_num = int((qs.get("episode") or ["1"])[0])
+                        lang = (qs.get("lang") or ["SUB_ITA"])[0]
+                        info = app.au_client.extract_episode_stream(slug, ep_num, preferred_lang=lang)
+                        if info["stream_type"] == "hls":
+                            info["playback_url"] = app._build_hls_proxy_url(info["video_url"], referer=info["referer"])
+                        else:
+                            info["playback_url"] = app._build_media_proxy_url(info["video_url"], referer=info["referer"])
+                        self._send_json(200, info)
+                        return
+
+                    # --- Twitch (Twixy + OAuth + Seguiti + Preferiti + Categorie) ---
+                    if path == "/api/v1/twitch/auth/status":
+                        self._send_json(200, app.twitch_adapter.get_auth_status())
+                        return
+
+                    if path == "/api/v1/twitch/followed":
+                        self._send_json(200, app.twitch_adapter.get_followed_streams())
+                        return
+
+                    if path == "/api/v1/twitch/favorites":
+                        self._send_json(200, app.twitch_adapter.get_favorites())
+                        return
+
+                    if path == "/api/v1/twitch/categories":
+                        q = (qs.get("q") or [""])[0]
+                        lim = int((qs.get("limit") or ["60"])[0])
+                        self._send_json(200, app.twitch_adapter.get_categories(query=q, limit=lim))
+                        return
+
+                    if path == "/api/v1/twitch/home":
+                        cat = (qs.get("category") or [""])[0]
+                        lim = int((qs.get("limit") or ["36"])[0])
+                        self._send_json(200, app.twitch_adapter.get_home(category=cat, limit=lim))
+                        return
+
+                    if path == "/api/v1/twitch/search":
+                        q = (qs.get("q") or [""])[0]
+                        self._send_json(200, app.twitch_adapter.search(q))
+                        return
+
+                    if path == "/api/v1/twitch/vods":
+                        ch = (qs.get("channel") or [""])[0]
+                        self._send_json(200, app.twitch_adapter.get_channel_vods(ch))
+                        return
+
+                    if path == "/api/v1/twitch/stream":
+                        ch = (qs.get("channel") or [""])[0]
+                        qual = (qs.get("quality") or [""])[0]
+                        info = app.twitch_adapter.extract_live_stream(ch, preferred_quality=qual)
+                        info["playback_url"] = app._build_hls_proxy_url(
+                            info["upstream_url"],
+                            referer=info.get("referer", ""),
+                            origin=info.get("origin", ""),
+                            live_edge=True,
+                        )
+                        if info.get("backup_upstream_url"):
+                            info["backup_playback_url"] = app._build_hls_proxy_url(
+                                info["backup_upstream_url"],
+                                referer=info.get("referer", ""),
+                                origin=info.get("origin", ""),
+                                live_edge=True,
+                            )
+                        self._send_json(200, info)
+                        return
+
+                    if path == "/api/v1/twitch/vod-stream":
+                        vid = (qs.get("vod_id") or [""])[0]
+                        ch = (qs.get("channel") or [""])[0]
+                        qual = (qs.get("quality") or [""])[0]
+                        info = app.twitch_adapter.extract_vod_stream(vid, channel=ch, preferred_quality=qual)
+                        info["playback_url"] = app._build_hls_proxy_url(
+                            info["upstream_url"],
+                            referer=info.get("referer", ""),
+                            origin=info.get("origin", ""),
+                        )
+                        self._send_json(200, info)
+                        return
+
+                    if path == "/api/v1/twitch/settings":
+                        self._send_json(200, app.twitch_adapter.get_twixy_settings())
+                        return
+
+                    if path == "/api/v1/twitch/emotes":
+                        ch = (qs.get("channel") or [""])[0]
+                        self._send_json(200, app.twitch_chat.get_emotes(ch))
+                        return
+
+                    if path == "/api/v1/twitch/live-extras":
+                        ch = (qs.get("channel") or [""])[0]
+                        self._send_json(200, app.twitch_chat.get_live_extras(ch))
+                        return
+
+                    if path == "/api/v1/twitch/clip/status":
+                        ch = (qs.get("channel") or [""])[0]
+                        self._send_json(200, app.twitch_adapter.get_clip_buffer_status(ch))
+                        return
+
+                    if path == "/api/v1/twitch/chat/events":
+                        ch = (qs.get("channel") or [""])[0].strip().lower()
+                        if not ch:
+                            self._send_json(400, api_error("BAD_REQUEST", "Canale Twitch mancante.", retryable=False))
+                            return
+                        sess = app.twitch_chat.get_or_start_session(ch)
+                        self.close_connection = True
+                        try:
+                            self.connection.settimeout(None)
+                        except Exception:
+                            pass
+                        self.send_response(200)
+                        self._cors_headers()
+                        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                        self.send_header("Cache-Control", "no-cache")
+                        self.send_header("Connection", "keep-alive")
+                        self.end_headers()
+                        q_sub = sess.add_subscriber()
+                        try:
+                            init_payload = {
+                                "type": "init",
+                                "status": sess.get_status(),
+                                "history": sess.get_history(),
+                            }
+                            self.wfile.write(
+                                ("event: chat\ndata: " + json.dumps(init_payload, ensure_ascii=False) + "\n\n").encode("utf-8")
+                            )
+                            self.wfile.flush()
+                            while True:
+                                try:
+                                    frame_obj = q_sub.get(timeout=15.0)
+                                    self.wfile.write(
+                                        ("event: chat\ndata: " + json.dumps(frame_obj, ensure_ascii=False) + "\n\n").encode("utf-8")
+                                    )
+                                    self.wfile.flush()
+                                except queue.Empty:
+                                    self.wfile.write(b": heartbeat\n\n")
+                                    self.wfile.flush()
+                        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                            pass
+                        finally:
+                            sess.remove_subscriber(q_sub)
+                        return
+
+                    # --- Sport (VAZN + logos_clean + ITALIA + match details) ---
+                    if path == "/api/v1/sport/logo":
+                        rel = (qs.get("rel") or [""])[0].replace("\\", "/").lstrip("/")
+                        root = app.sport_adapter.get_logos_root()
+                        if not root or not rel or ".." in rel:
+                            self.send_response(404)
+                            self._cors_headers()
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+                            return
+                        target = (root / rel).resolve()
+                        try:
+                            target.relative_to(root.resolve())
+                        except ValueError:
+                            self.send_response(403)
+                            self._cors_headers()
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+                            return
+                        if not target.is_file():
+                            self.send_response(404)
+                            self._cors_headers()
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+                            return
+                        img_bytes = target.read_bytes()
+                        ct = "image/svg+xml" if target.suffix.lower() == ".svg" else ("image/webp" if target.suffix.lower() == ".webp" else "image/png")
+                        self.send_response(200)
+                        self._cors_headers()
+                        self.send_header("Content-Type", ct)
+                        self.send_header("Content-Length", str(len(img_bytes)))
+                        self.send_header("Cache-Control", "public, max-age=604800, immutable")
+                        self.end_headers()
+                        self.wfile.write(img_bytes)
+                        return
+
+                    if path == "/api/v1/sport/matches":
+                        st_raw = (qs.get("sport_type") or [""])[0]
+                        st_id = int(st_raw) if st_raw.isdigit() else None
+                        q = (qs.get("q") or [""])[0]
+                        live_only = (qs.get("live_only") or ["0"])[0] == "1"
+                        italy_only = (qs.get("italy_only") or ["0"])[0] == "1"
+                        force = (qs.get("force") or ["0"])[0] == "1"
+                        payload = app.sport_adapter.get_matches(
+                            sport_type=st_id, query=q, live_only=live_only, italy_only=italy_only, force=force
+                        )
+                        payload["matches"] = [app._wrap_sport_match_images(m) for m in payload.get("matches") or []]
+                        self._send_json(200, payload)
+                        return
+
+                    if path == "/api/v1/sport/match-details":
+                        mid = int((qs.get("match_id") or ["0"])[0])
+                        st_id = int((qs.get("sport_type") or ["1"])[0])
+                        det = app.sport_adapter.get_match_details(mid, sport_type=st_id)
+                        if isinstance(det.get("match"), dict):
+                            det["match"] = app._wrap_sport_match_images(det["match"])
+                        self._send_json(200, det)
+                        return
+
+                    if path == "/api/v1/sport/stream":
+                        mid = int((qs.get("match_id") or ["0"])[0])
+                        st_id = int((qs.get("sport_type") or ["1"])[0])
+                        sidx = int((qs.get("stream_index") or ["0"])[0])
+                        info = app.sport_adapter.extract_match_stream(mid, sport_type=st_id, stream_index=sidx)
+                        if isinstance(info.get("match"), dict):
+                            info["match"] = app._wrap_sport_match_images(info["match"])
+                        if info["stream_type"] == "hls":
+                            info["playback_url"] = app._build_hls_proxy_url(
+                                info["upstream_url"],
+                                referer=info.get("referer", ""),
+                                origin=info.get("origin", ""),
+                            )
+                        else:
+                            info["playback_url"] = app._build_media_proxy_url(
+                                info["upstream_url"],
+                                referer=info.get("referer", ""),
+                            )
+                        self._send_json(200, info)
+                        return
+
+                    # --- Bookmarks ---
+                    if path == "/api/v1/bookmarks":
+                        self._send_json(200, app.bookmarks.list_all())
+                        return
+
+                    # --- Proxy Immagini (stemmi squadre VAZN con Referer & cache) ---
+                    if path == "/api/v1/proxy/image":
+                        raw_target = (qs.get("url") or [""])[0]
+                        target_url = app.sport_adapter.normalize_logo_url(raw_target)
+                        ref = (qs.get("referer") or [""])[0]
+                        if not target_url.startswith(("http://", "https://")):
+                            self.send_response(400)
+                            self._cors_headers()
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+                            return
+
+                        cache_key = hashlib.sha256(target_url.encode("utf-8")).hexdigest()
+                        with app._img_lock:
+                            cached = app._img_cache.get(cache_key)
+                        if cached is not None:
+                            img_bytes, ct = cached
+                            self.send_response(200)
+                            self._cors_headers()
+                            self.send_header("Content-Type", ct)
+                            self.send_header("Content-Length", str(len(img_bytes)))
+                            self.send_header("Cache-Control", "public, max-age=86400")
+                            self.end_headers()
+                            self.wfile.write(img_bytes)
+                            return
+
+                        u_parts = urllib.parse.urlsplit(target_url)
+                        hdrs = {
+                            "Accept": "image/avif,image/webp,image/png,image/svg+xml,image/*,*/*;q=0.8",
+                            "Referer": ref or f"{u_parts.scheme}://{u_parts.netloc}/",
+                        }
+                        up = app._get_proxy_http().get(target_url, headers=hdrs, timeout=(4.0, 8.0))
+                        if up.status_code != 200 or not up.content:
+                            self.send_response(404)
+                            self._cors_headers()
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+                            return
+
+                        ct = str(up.headers.get("Content-Type") or "image/png").split(";")[0].strip()
+                        if not ct.startswith("image/"):
+                            ct = "image/svg+xml" if target_url.lower().endswith(".svg") else "image/png"
+                        img_bytes = up.content
+                        with app._img_lock:
+                            if len(app._img_cache) >= 600:
+                                app._img_cache.pop(next(iter(app._img_cache)))
+                            app._img_cache[cache_key] = (img_bytes, ct)
+
+                        self.send_response(200)
+                        self._cors_headers()
+                        self.send_header("Content-Type", ct)
+                        self.send_header("Content-Length", str(len(img_bytes)))
+                        self.send_header("Cache-Control", "public, max-age=86400")
+                        self.end_headers()
+                        self.wfile.write(img_bytes)
+                        return
+
+                    # --- Proxy HLS (riscrive m3u8 e inoltra segmenti con Referer/Origin + CORS + Low-Latency live_edge) ---
+                    if path == "/api/v1/proxy/hls":
+                        target_url = (qs.get("url") or [""])[0]
+                        ref = (qs.get("referer") or [""])[0]
+                        orig = (qs.get("origin") or [""])[0]
+                        live_edge = (qs.get("live_edge") or ["0"])[0] == "1"
+                        if not target_url.startswith(("http://", "https://")):
+                            self._send_json(400, api_error("BAD_URL", "URL proxy non valido.", retryable=False))
+                            return
+                        hdrs: Dict[str, str] = {}
+                        if ref:
+                            hdrs["Referer"] = ref
+                        if orig:
+                            hdrs["Origin"] = orig
+                        up = app._get_proxy_http().get(target_url, headers=hdrs, timeout=(4.0, 12.0), stream=True)
+                        try:
+                            ct = str(up.headers.get("Content-Type") or "application/octet-stream")
+                            is_m3u8 = (
+                                "mpegurl" in ct.lower()
+                                or ".m3u8" in target_url.lower()
+                                or "/playlist/" in target_url.lower()
+                            )
+                            if is_m3u8:
+                                text = up.text
+                                if "#EXTM3U" in text:
+                                    if live_edge:
+                                        text = _trim_live_m3u8_tail(text, keep_segments=5)
+                                    rewritten = rewrite_m3u8_for_proxy(
+                                        text, target_url, app.media_base_url(), app.secret_token, ref, orig
+                                    ).encode("utf-8")
+                                    self.send_response(up.status_code)
+                                    self._cors_headers()
+                                    self.send_header("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
+                                    self.send_header("Content-Length", str(len(rewritten)))
+                                    self.send_header("Cache-Control", "no-store")
+                                    self.end_headers()
+                                    try:
+                                        self.wfile.write(rewritten)
+                                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                                        self.close_connection = True
+                                    return
+                            cl = up.headers.get("Content-Length")
+                            self.send_response(up.status_code)
+                            self._cors_headers()
+                            self.send_header("Content-Type", ct)
+                            if cl:
+                                self.send_header("Content-Length", cl)
+                                self.send_header("Cache-Control", "no-store")
+                                self.end_headers()
+                                try:
+                                    for chunk in up.iter_content(chunk_size=65536):
+                                        if chunk:
+                                            self.wfile.write(chunk)
+                                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                                    self.close_connection = True
+                            else:
+                                data = up.content
+                                self.send_header("Content-Length", str(len(data)))
+                                self.send_header("Cache-Control", "no-store")
+                                self.end_headers()
+                                try:
+                                    self.wfile.write(data)
+                                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                                    self.close_connection = True
+                        finally:
+                            up.close()
+                        return
+
+                    # --- Proxy MP4/Media con supporto completo HTTP Range (seek istantaneo + YouTube) ---
+                    if path == "/api/v1/proxy/media":
+                        target_url = (qs.get("url") or [""])[0]
+                        ref = (qs.get("referer") or [""])[0]
+                        orig = (qs.get("origin") or [""])[0]
+                        if not target_url.startswith(("http://", "https://")):
+                            self._send_json(400, api_error("BAD_URL", "URL media non valido.", retryable=False))
+                            return
+                        hdrs = {}
+                        if ref:
+                            hdrs["Referer"] = ref
+                        if orig:
+                            hdrs["Origin"] = orig
+                        if self.headers.get("Range"):
+                            hdrs["Range"] = self.headers["Range"]
+                        self.close_connection = True
+                        up = app._get_proxy_http().get(target_url, headers=hdrs, timeout=(4.5, 16.0), stream=True)
+                        self.send_response(up.status_code)
+                        self._cors_headers()
+                        self.send_header("Connection", "close")
+                        for h_name in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
+                            if up.headers.get(h_name):
+                                self.send_header(h_name, up.headers[h_name])
+                        if not up.headers.get("Accept-Ranges"):
+                            self.send_header("Accept-Ranges", "bytes")
+                        self.end_headers()
+                        try:
+                            for chunk in up.iter_content(chunk_size=65536):
+                                if chunk:
+                                    self.wfile.write(chunk)
+                        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                            pass
+                        finally:
+                            up.close()
+                        return
+
+                    # --- WatchParty State & SSE ---
+                    if path == "/api/v1/watchparty/state":
+                        self._send_json(200, app.wp_session.get_state())
+                        return
+
+                    if path == "/api/v1/watchparty/events":
+                        self.close_connection = True
+                        try:
+                            self.connection.settimeout(None)
+                        except Exception:
+                            pass
+                        self.send_response(200)
+                        self._cors_headers()
+                        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                        self.send_header("Cache-Control", "no-cache")
+                        self.send_header("Connection", "keep-alive")
+                        self.end_headers()
+                        q = app._add_wp_sse_client()
+                        try:
+                            init_frame = (
+                                "event: state\ndata: "
+                                + json.dumps({"event": {"event": "init"}, "state": app.wp_session.get_state()}, ensure_ascii=False)
+                                + "\n\n"
+                            ).encode("utf-8")
+                            self.wfile.write(init_frame)
+                            self.wfile.flush()
+                            while True:
+                                try:
+                                    payload = q.get(timeout=15.0)
+                                    frame = (
+                                        "event: wp\ndata: "
+                                        + json.dumps(payload, ensure_ascii=False)
+                                        + "\n\n"
+                                    ).encode("utf-8")
+                                    self.wfile.write(frame)
+                                    self.wfile.flush()
+                                except queue.Empty:
+                                    self.wfile.write(b": heartbeat\n\n")
+                                    self.wfile.flush()
+                        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                            pass
+                        finally:
+                            app._remove_wp_sse_client(q)
+                        return
+
+                    # --- Global Cast (Smart TV DLNA, Firestick ADB, Kodi, LAN URL) ---
+                    if path == "/api/v1/cast/status":
+                        self._send_json(200, app.cast_manager.get_status())
+                        return
+
+                    if path == "/api/v1/cast/devices":
+                        self._send_json(200, app.cast_manager.discover_devices())
+                        return
+
+                    self._send_json(404, api_error("NOT_FOUND", f"Endpoint sconosciuto: {path}", retryable=False))
+                except DomainUnreachableError as exc:
+                    self._send_json(
+                        503,
+                        api_error(
+                            "DOMAIN_UNREACHABLE",
+                            str(exc),
+                            retryable=True,
+                            details={"domain": exc.domain or app.sc_client.domain},
+                        ),
+                    )
+                except TwitchOfflineError as exc:
+                    self._send_json(
+                        404,
+                        api_error("CHANNEL_OFFLINE", str(exc), retryable=True, details={"channel": exc.channel}),
+                    )
+                except SportOfflineError as exc:
+                    self._send_json(404, api_error("CHANNEL_OFFLINE", str(exc), retryable=True))
+                except StreamNotFoundError as exc:
+                    self._send_json(404, api_error("STREAM_NOT_FOUND", str(exc), retryable=True))
+                except AnimeUnionError as exc:
+                    self._send_json(502, api_error("ANIMEUNION_ERROR", str(exc), retryable=True))
+                except (TwitchAdapterError, SportAdapterError) as exc:
+                    self._send_json(502, api_error("SOURCE_UNAVAILABLE", str(exc), retryable=True))
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    self.close_connection = True
+                except Exception as exc:
+                    self._send_json(500, api_error("INTERNAL_ERROR", str(exc), retryable=True))
+
+            def do_POST(self) -> None:
+                parsed = urllib.parse.urlsplit(self.path)
+                path = parsed.path.rstrip("/")
+                qs = urllib.parse.parse_qs(parsed.query)
+                if not app._verify_token(self.headers, qs):
+                    self._send_json(401, api_error("UNAUTHORIZED", "Token backend mancante o non valido.", retryable=False))
+                    return
+                try:
+                    body = self._read_json()
+
+                    # --- Twitch OAuth & Favorites ---
+                    if path == "/api/v1/twitch/auth/device":
+                        self._send_json(200, app.twitch_adapter.start_device_auth())
+                        return
+
+                    if path == "/api/v1/twitch/auth/poll":
+                        res = app.twitch_adapter.poll_device_auth(str(body.get("device_code") or ""))
+                        if res.get("status") == "authorized":
+                            app.twitch_chat.reconnect_all_for_auth_change()
+                        self._send_json(200, res)
+                        return
+
+                    if path == "/api/v1/twitch/auth/token":
+                        res = app.twitch_adapter.login_with_token(str(body.get("token") or ""))
+                        app.twitch_chat.reconnect_all_for_auth_change()
+                        self._send_json(200, res)
+                        return
+
+                    if path == "/api/v1/twitch/auth/logout":
+                        res = app.twitch_adapter.logout()
+                        app.twitch_chat.reconnect_all_for_auth_change()
+                        self._send_json(200, res)
+                        return
+
+                    if path == "/api/v1/twitch/favorites/toggle":
+                        self._send_json(200, app.twitch_adapter.toggle_favorite(str(body.get("channel") or "")))
+                        return
+
+                    if path == "/api/v1/twitch/settings":
+                        self._send_json(200, app.twitch_adapter.update_twixy_settings(body))
+                        return
+
+                    if path == "/api/v1/twitch/chat/send":
+                        ch = str(body.get("channel") or "")
+                        txt = str(body.get("text") or "")
+                        self._send_json(200, app.twitch_chat.send_message(ch, txt))
+                        return
+
+                    if path == "/api/v1/twitch/clip":
+                        ch = str(body.get("channel") or "")
+                        title = str(body.get("title") or "")
+                        dur = int(body.get("duration_sec") or 30)
+                        self._send_json(200, app.twitch_adapter.create_clip(ch, title=title, duration_sec=dur))
+                        return
+
+                    # --- Settings ---
+                    if path == "/api/v1/settings":
+                        cfg = load_local_config()
+                        if "theme" in body and body["theme"] in ("dark", "black", "light"):
+                            cfg["theme"] = body["theme"]
+                        if "watch_party_nickname" in body:
+                            cfg["watch_party_nickname"] = str(body["watch_party_nickname"] or "Utente")[:32]
+                        if "watch_party_custom_broker" in body:
+                            raw_cb = body["watch_party_custom_broker"]
+                            if isinstance(raw_cb, dict):
+                                prev = parse_custom_broker(cfg.get("watch_party_custom_broker")) if cfg.get("watch_party_custom_broker") else None
+                                host = str(raw_cb.get("host") or "").strip()
+                                if not host:
+                                    cfg["watch_party_custom_broker"] = ""
+                                else:
+                                    new_pw = str(raw_cb.get("password") or "")
+                                    if raw_cb.get("clear_password"):
+                                        pw_final = ""
+                                    elif new_pw:
+                                        pw_final = new_pw
+                                    else:
+                                        pw_final = str((prev or {}).get("password") or "")
+                                    cfg["watch_party_custom_broker"] = {
+                                        "host": host,
+                                        "port": int(raw_cb.get("port") or 8883),
+                                        "mode": "tls",
+                                        "username": str(raw_cb.get("username") or "").strip(),
+                                        "password": pw_final,
+                                    }
+                            else:
+                                cfg["watch_party_custom_broker"] = str(raw_cb or "").strip()
+                        if "bookmarks_check_interval_min" in body:
+                            cfg["bookmarks_check_interval_min"] = max(5, int(body["bookmarks_check_interval_min"] or 15))
+                        save_local_config(cfg)
+                        if "streaming_community_override" in body:
+                            app.sc_client.set_domain_override(str(body["streaming_community_override"] or ""))
+                        cfg = load_local_config()
+                        self._send_json(200, {
+                            "ok": True,
+                            "settings": {
+                                "theme": cfg.get("theme", "dark"),
+                                "streaming_community_domain": app.sc_client.domain,
+                                "streaming_community_override": cfg.get("streaming_community_override", ""),
+                                "streaming_community_domain_checked_at": cfg.get("streaming_community_domain_checked_at", 0),
+                                "watch_party_nickname": cfg.get("watch_party_nickname", "Utente"),
+                                "watch_party_custom_broker": _public_custom_broker(cfg.get("watch_party_custom_broker")),
+                                "bookmarks_check_interval_min": cfg.get("bookmarks_check_interval_min", 15),
+                            },
+                        })
+                        return
+
+                    # --- Bookmarks ---
+                    if path == "/api/v1/bookmarks":
+                        self._send_json(200, app.bookmarks.upsert(body))
+                        return
+
+                    if path == "/api/v1/bookmarks/check":
+                        self._send_json(200, app.bookmarks.check_releases())
+                        return
+
+                    if path == "/api/v1/bookmarks/mark-seen":
+                        self._send_json(200, app.bookmarks.mark_seen(str(body.get("id") or "")))
+                        return
+
+                    if path == "/api/v1/bookmarks/remove":
+                        self._send_json(200, app.bookmarks.remove(str(body.get("id") or "")))
+                        return
+
+                    if path == "/api/v1/bookmarks/watched":
+                        self._send_json(
+                            200,
+                            app.bookmarks.update_watched(
+                                str(body.get("id") or ""),
+                                delta=int(body.get("delta") if body.get("delta") is not None else 1),
+                                mark_all=bool(body.get("mark_all", False)),
+                            ),
+                        )
+                        return
+
+                    # --- WatchParty ---
+                    if path == "/api/v1/watchparty/create":
+                        st = app.wp_session.create_room(nickname=str(body.get("nickname") or "Leader"))
+                        self._send_json(200, st)
+                        return
+                    if path == "/api/v1/watchparty/join":
+                        st = app.wp_session.join_room(
+                            invite_or_code=str(body.get("invite") or ""),
+                            nickname=str(body.get("nickname") or "Peer"),
+                        )
+                        self._send_json(200, st)
+                        return
+                    if path == "/api/v1/watchparty/leave":
+                        app.wp_session.leave()
+                        self._send_json(200, app.wp_session.get_state())
+                        return
+                    if path == "/api/v1/watchparty/reconnect":
+                        st = app.wp_session.reconnect()
+                        self._send_json(200, st)
+                        return
+                    if path == "/api/v1/watchparty/req-sync":
+                        app.wp_session.request_sync()
+                        self._send_json(200, app.wp_session.get_state())
+                        return
+                    if path == "/api/v1/watchparty/media":
+                        app.wp_session.send_media(
+                            source=str(body.get("source") or ""),
+                            media_id=str(body.get("media_id") or ""),
+                            title=str(body.get("title") or ""),
+                            pos_ms=int(body.get("pos_ms") or 0),
+                            paused=bool(body.get("paused", False)),
+                            extra=body.get("extra"),
+                        )
+                        self._send_json(200, app.wp_session.get_state())
+                        return
+                    if path == "/api/v1/watchparty/control":
+                        app.wp_session.send_playback_control(
+                            action=str(body.get("action") or "sync"),
+                            pos_ms=int(body.get("pos_ms") or 0),
+                            paused=bool(body.get("paused", False)),
+                        )
+                        self._send_json(200, app.wp_session.get_state())
+                        return
+                    if path == "/api/v1/watchparty/chat":
+                        txt = str(body.get("text") or "").strip()
+                        if txt and not app.wp_session.send_chat(txt):
+                            self._send_json(
+                                429,
+                                api_error("CHAT_RATE_LIMIT", "Stai scrivendo troppo in fretta", retryable=True),
+                            )
+                            return
+                        self._send_json(200, app.wp_session.get_state())
+                        return
+
+                    # --- Global Cast (POST) ---
+                    if path == "/api/v1/cast/prepare":
+                        self._send_json(200, app.cast_manager.prepare_stream(body.get("media") or body))
+                        return
+                    if path == "/api/v1/cast/start":
+                        self._send_json(
+                            200,
+                            app.cast_manager.start_cast(body.get("device") or {}, body.get("media") or {}),
+                        )
+                        return
+                    if path == "/api/v1/cast/stop":
+                        self._send_json(200, app.cast_manager.stop_cast())
+                        return
+                    if path == "/api/v1/cast/manual":
+                        self._send_json(
+                            200,
+                            app.cast_manager.add_manual_device(
+                                name=str(body.get("name") or ""),
+                                ip=str(body.get("ip") or ""),
+                                port=int(body.get("port") or 5555),
+                            ),
+                        )
+                        return
+
+                    self._send_json(404, api_error("NOT_FOUND", f"Endpoint sconosciuto: {path}", retryable=False))
+                except TwitchAdapterError as exc:
+                    self._send_json(400, api_error("TWITCH_ERROR", str(exc), retryable=True))
+                except Exception as exc:
+                    self._send_json(400, api_error("BAD_REQUEST", str(exc), retryable=True))
+
+            def do_DELETE(self) -> None:
+                parsed = urllib.parse.urlsplit(self.path)
+                path = parsed.path.rstrip("/")
+                qs = urllib.parse.parse_qs(parsed.query)
+                if not app._verify_token(self.headers, qs):
+                    self._send_json(401, api_error("UNAUTHORIZED", "Token backend mancante o non valido.", retryable=False))
+                    return
+                try:
+                    if path.startswith("/api/v1/bookmarks/"):
+                        bm_id = urllib.parse.unquote(path[len("/api/v1/bookmarks/") :])
+                        self._send_json(200, app.bookmarks.remove(bm_id))
+                        return
+                    if path.startswith("/api/v1/cast/manual/"):
+                        ip_val = urllib.parse.unquote(path[len("/api/v1/cast/manual/") :])
+                        self._send_json(200, app.cast_manager.remove_manual_device(ip_val))
+                        return
+
+                    self._send_json(404, api_error("NOT_FOUND", f"Endpoint sconosciuto: {path}", retryable=False))
+                except Exception as exc:
+                    self._send_json(400, api_error("BAD_REQUEST", str(exc), retryable=True))
+
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+        self.server = _DaemonHTTPServer((self.host, self.port), Handler)
+        self.port = int(self.server.server_address[1])
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+        # Porta dedicata al proxy HLS/Media/Immagini: isola il pool di 6 connessioni HTTP/1.1 di Chromium da API e SSE
+        self.media_server = _DaemonHTTPServer((self.host, 0), Handler)
+        self.media_port = int(self.media_server.server_address[1])
+        threading.Thread(target=self.media_server.serve_forever, daemon=True).start()
+        return self.port
+
+    def shutdown(self) -> None:
+        self.cast_manager.shutdown()
+        self.bookmarks.stop()
+        self.wp_session.leave()
+        self.twitch_chat.shutdown()
+        self.twitch_adapter.shutdown()
+        for srv_attr in ("media_server", "server"):
+            srv_obj = getattr(self, srv_attr, None)
+            if srv_obj is not None:
+                try:
+                    srv_obj.shutdown()
+                    srv_obj.server_close()
+                except Exception:
+                    pass
+                setattr(self, srv_attr, None)
+
+
+def main() -> None:
+    token = os.environ.get("SCENA_BACKEND_TOKEN", "").strip()
+    srv = ScenaBackendServer(secret_token=token, host="127.0.0.1", port=0)
+    port = srv.start()
+    print(
+        json.dumps({
+            "ok": True,
+            "host": "127.0.0.1",
+            "port": port,
+            "media_port": srv.media_port,
+            "python": srv.python_version,
+        }),
+        flush=True,
+    )
+    try:
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.shutdown()
+
+
+if __name__ == "__main__":
+    main()

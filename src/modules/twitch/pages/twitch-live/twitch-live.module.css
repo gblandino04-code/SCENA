@@ -1,0 +1,511 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+}
+
+.topHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.titleAndTabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+
+.primaryTabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  background-color: var(--card-bg-color);
+  border: 1px solid var(--border-subtle-color);
+  border-radius: 6px;
+}
+
+.primaryTabBtn {
+  height: 32px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--secondary-text-color);
+  font-size: 13px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.primaryTabBtn:hover {
+  background-color: var(--side-nav-hover-color);
+  color: var(--primary-text-color);
+}
+
+.primaryTabBtnActive {
+  background-color: var(--primary-color);
+  color: var(--primary-color-text);
+}
+
+.primaryTabBtnActive:hover {
+  background-color: var(--primary-color);
+  color: var(--primary-color-text);
+}
+
+.tabCount {
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 9px;
+  background-color: rgb(0 0 0 / 28%);
+  font-variant-numeric: tabular-nums;
+}
+
+.authArea {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.userPill {
+  height: 34px;
+  padding: 0 6px 0 8px;
+  border-radius: 6px;
+  background-color: var(--card-bg-color);
+  border: 1px solid var(--border-subtle-color);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.userAvatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.userName {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--primary-text-color);
+}
+
+.logoutBtn {
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--tertiary-text-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.logoutBtn:hover {
+  background-color: var(--side-nav-hover-color);
+  color: var(--destructive-color);
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.catSearchBox {
+  flex: 1;
+  min-width: 260px;
+  max-width: 480px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  background-color: var(--search-bar-color);
+  border: 1px solid var(--border-subtle-color);
+  border-radius: 6px;
+}
+
+.catSearchBox:focus-within {
+  border-color: var(--accent-fg);
+}
+
+.catSearchIcon {
+  color: var(--tertiary-text-color);
+  flex-shrink: 0;
+}
+
+.catSearchInput {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--primary-text-color);
+  outline: none;
+}
+
+.clearCatBtn {
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--tertiary-text-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.leftContext {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.contextHint {
+  font-size: 13px;
+  color: var(--tertiary-text-color);
+}
+
+.filterControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.filterPills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.filterChip {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--card-bg-color);
+  color: var(--secondary-text-color);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.filterChip:hover {
+  border-color: var(--accent-fg);
+  color: var(--primary-text-color);
+}
+
+.filterChipActive {
+  background-color: var(--primary-color);
+  border-color: var(--primary-color);
+  color: var(--primary-color-text);
+}
+
+.sortSelect {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--card-bg-color);
+  color: var(--primary-text-color);
+  font-size: 12px;
+}
+
+.categoriesGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 14px;
+  justify-content: center;
+}
+
+.categoryCard {
+  background-color: var(--card-bg-color);
+  border: 1px solid var(--border-subtle-color);
+  border-radius: 6px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+  transition: border-color 150ms ease;
+}
+
+.categoryCard:hover {
+  border-color: var(--accent-fg);
+}
+
+.categoryArtWrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  border-radius: 4px;
+  overflow: hidden;
+  background-color: var(--search-bar-color);
+}
+
+.categoryArt {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.categoryFallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--tertiary-text-color);
+}
+
+.categoryViewersBadge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background-color: var(--secondary-card-bg-color);
+  color: var(--on-media-text-color);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.categoryTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--primary-text-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.streamsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(275px, 1fr));
+  gap: 14px;
+  justify-content: center;
+}
+
+.streamCardWrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.streamCardWrap > article {
+  flex: 1;
+}
+
+.favStarBtn {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  z-index: 3;
+  width: 28px;
+  height: 28px;
+  border-radius: 5px;
+  border: 1px solid rgb(255 255 255 / 18%);
+  background-color: rgb(15 15 20 / 78%);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vodQuickBtn {
+  position: absolute;
+  top: 16px;
+  left: 50px;
+  z-index: 3;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid rgb(255 255 255 / 18%);
+  background-color: rgb(15 15 20 / 78%);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.vodQuickBtn:hover {
+  border-color: var(--accent-fg);
+  background-color: var(--primary-color);
+}
+
+.vodModalCard {
+  width: 100%;
+  max-width: 860px;
+  max-height: 82vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.vodModalGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
+  gap: 12px;
+}
+
+.favStarBtn:hover {
+  border-color: var(--accent-fg);
+}
+
+.favStarBtnActive {
+  background-color: var(--primary-color);
+  border-color: var(--primary-color);
+  color: var(--primary-color-text);
+}
+
+.authCallout {
+  max-width: 520px;
+  margin: 24px auto;
+  padding: 28px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+}
+
+.calloutIcon {
+  color: var(--accent-fg);
+}
+
+.authCallout p {
+  font-size: 13px;
+  color: var(--secondary-text-color);
+}
+
+.modalBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+  background-color: rgb(0 0 0 / 65%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.authModal {
+  width: 100%;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.modalHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.closeModalBtn {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--tertiary-text-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.closeModalBtn:hover {
+  background-color: var(--side-nav-hover-color);
+  color: var(--primary-text-color);
+}
+
+.modalDesc {
+  font-size: 13px;
+  color: var(--secondary-text-color);
+}
+
+.deviceBox {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.codeDisplay {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  background-color: var(--search-bar-color);
+  border: 1px solid var(--border-subtle-color);
+}
+
+.deviceCodeText {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--accent-fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.pollingHint {
+  font-size: 12px;
+  color: var(--tertiary-text-color);
+}
+
+.tokenForm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle-color);
+}
+
+.tokenLabel {
+  font-size: 12px;
+  color: var(--tertiary-text-color);
+}
+
+.tokenRow {
+  display: flex;
+  gap: 8px;
+}
+
+.tokenInput {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--search-bar-color);
+  color: var(--primary-text-color);
+}
+
+.authErrorText {
+  font-size: 12px;
+  color: var(--destructive-color);
+}

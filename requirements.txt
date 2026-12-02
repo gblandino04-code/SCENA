@@ -1,0 +1,12 @@
+# Python 3.12 pinned (required by vendor/twixy/xtra_gui_core.pyc bytecode magic)
+# python == 3.12.*
+requests>=2.32.0
+urllib3>=2.2.0
+certifi>=2024.0.0
+tzdata>=2024.1
+pillow>=10.0.0
+pycryptodomex>=3.20.0
+cryptography>=42.0.0
+customtkinter>=5.2.0
+python-vlc>=3.0.0
+pyinstaller>=6.10.0

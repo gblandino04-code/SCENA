@@ -1,0 +1,117 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""PyInstaller spec per compilare il backend Python 3.12 di SCENA con tutte le librerie."""
+
+from pathlib import Path
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
+
+ROOT = Path(SPECPATH).resolve()
+
+hiddenimports = [
+    "backend",
+    "backend.server",
+    "backend.config",
+    "backend.anime_union",
+    "backend.streaming_community",
+    "backend.twitch_adapter",
+    "backend.twitch_chat",
+    "backend.sport_adapter",
+    "backend.bookmarks",
+    "backend.cast_manager",
+    "backend.watch_party",
+    "zoneinfo",
+    "tzdata",
+    "requests",
+    "urllib3",
+    "certifi",
+    "charset_normalizer",
+    "idna",
+    "PIL",
+    "PIL.Image",
+    "PIL.ImageDraw",
+    "PIL.ImageTk",
+    "PIL.ImageFilter",
+    "tkinter",
+    "tkinter.font",
+    "tkinter.messagebox",
+    "tkinter.filedialog",
+    "customtkinter",
+    "vlc",
+    "xml.etree.ElementTree",
+    "xml.dom",
+    "xml.sax",
+    "http.server",
+    "concurrent.futures",
+    "importlib.util",
+    "difflib",
+    "dataclasses",
+    "gzip",
+    "html",
+    "ipaddress",
+    "secrets",
+    "shlex",
+    "sqlite3",
+    "unicodedata",
+    "webbrowser",
+]
+
+for pkg in ("Cryptodome", "cryptography", "requests", "urllib3", "customtkinter", "PIL"):
+    try:
+        hiddenimports += collect_submodules(pkg)
+    except Exception:
+        pass
+
+datas = []
+binaries = []
+
+for pkg in ("certifi", "tzdata", "customtkinter"):
+    try:
+        datas += collect_data_files(pkg)
+    except Exception:
+        pass
+
+for pkg in ("Cryptodome", "cryptography", "PIL"):
+    try:
+        binaries += collect_dynamic_libs(pkg)
+    except Exception:
+        pass
+
+icon_file = ROOT / "build_assets" / "logo.ico"
+
+a = Analysis(
+    [str(ROOT / "backend_entry.py")],
+    pathex=[str(ROOT)],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=sorted(set(hiddenimports)),
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=["pytest", "unittest", "matplotlib", "numpy", "scipy", "pandas"],
+    noarchive=False,
+)
+
+pyz = PYZ(a.pure, a.zipped_data)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="scena_backend",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=True,
+    icon=str(icon_file) if icon_file.is_file() else None,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="scena_backend",
+)

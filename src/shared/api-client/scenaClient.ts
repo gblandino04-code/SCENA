@@ -1,0 +1,665 @@
+import type {
+  IAnimeCalendarResponse,
+  IAnimeDetail,
+  IAnimeEpisode,
+  IAnimeFiltersResponse,
+  IAnimeRelation,
+  IAnimeItem,
+  IAnimeLatestEpisode,
+  IAnimeStreamPlayback,
+  IBackendInfo,
+  IBookmarkItem,
+  IBookmarksResponse,
+  ICastDevice,
+  ICastMediaPayload,
+  ICastPreparedUrls,
+  ICastSession,
+  IMovieTvSlider,
+  IMovieTvStreamPlayback,
+  IMovieTvTitle,
+  IMovieTvTitleDetail,
+  IScenaApiError,
+  ISettingsData,
+  ISettingsResponse,
+  ISportCategory,
+  ISportMatch,
+  ISportMatchDetails,
+  ISportStreamPlayback,
+  ITwitchAuthStatus,
+  ITwitchCategory,
+  ITwitchChatMessage,
+  ITwitchChatSseFrame,
+  ITwitchClipBufferStatus,
+  ITwitchClipResult,
+  ITwitchDeviceStart,
+  ITwitchEmoteCatalog,
+  ITwitchLiveExtras,
+  ITwitchStreamCard,
+  ITwitchStreamPlayback,
+  ITwitchVod,
+  ITwixySettings,
+  IWatchPartySseMessage,
+  IWatchPartyState,
+  IYouTubeChannelSummary,
+  IYouTubeFreeTubeSettings,
+  IYouTubePlaylist,
+  IYouTubePost,
+  IYouTubeStoreState,
+  IYouTubeStream,
+  IYouTubeVideo,
+  ScenaSource,
+  YouTubeContentTab,
+} from '@/shared/types/scena.types';
+
+export class ScenaApiException extends Error {
+  public readonly code: string;
+  public readonly retryable: boolean;
+  public readonly details?: Record<string, unknown>;
+
+  constructor(err: IScenaApiError) {
+    super(err.message || 'Errore sconosciuto');
+    this.name = 'ScenaApiException';
+    this.code = err.error_code || 'INTERNAL_ERROR';
+    this.retryable = Boolean(err.retryable);
+    this.details = err.details;
+  }
+}
+
+class ScenaApiClient {
+  private baseUrl = '';
+  private token = '';
+  private pythonVersion = '';
+
+  public configure(info: IBackendInfo): void {
+    this.baseUrl = info.baseUrl.replace(/\/+$/, '');
+    this.token = info.token;
+    this.pythonVersion = info.python;
+  }
+
+  public isConfigured(): boolean {
+    return Boolean(this.baseUrl && this.token);
+  }
+
+  public getPythonVersion(): string {
+    return this.pythonVersion;
+  }
+
+  private async request<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<T> {
+    if (!this.isConfigured()) {
+      throw new ScenaApiException({
+        ok: false,
+        error_code: 'BACKEND_NOT_READY',
+        message: 'Backend locale non ancora inizializzato.',
+        retryable: true,
+      });
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl}${path}`, {
+        method,
+        headers: {
+          'X-Scena-Token': this.token,
+          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+    } catch (err) {
+      throw new ScenaApiException({
+        ok: false,
+        error_code: 'OFFLINE',
+        message: `Connessione assente o backend locale non raggiungibile: ${err instanceof Error ? err.message : String(err)}`,
+        retryable: true,
+      });
+    }
+
+    let data: unknown;
+    try {
+      data = await response.json();
+    } catch {
+      throw new ScenaApiException({
+        ok: false,
+        error_code: 'INVALID_RESPONSE',
+        message: `Risposta HTTP ${response.status} non valida dal backend.`,
+        retryable: true,
+      });
+    }
+
+    if (!response.ok || (typeof data === 'object' && data !== null && (data as { ok?: boolean }).ok === false)) {
+      const apiErr = data as Partial<IScenaApiError>;
+      throw new ScenaApiException({
+        ok: false,
+        error_code: apiErr.error_code || `HTTP_${response.status}`,
+        message: apiErr.message || `Errore HTTP ${response.status}`,
+        retryable: apiErr.retryable ?? true,
+        details: apiErr.details,
+      });
+    }
+
+    return data as T;
+  }
+
+  /* --- Settings --- */
+  public getSettings(): Promise<ISettingsResponse> {
+    return this.request<ISettingsResponse>('GET', '/api/v1/settings');
+  }
+
+  public updateSettings(patch: Partial<ISettingsData>): Promise<ISettingsResponse> {
+    return this.request<ISettingsResponse>('POST', '/api/v1/settings', patch);
+  }
+
+  /* --- YouTube (Electron IPC — FreeTube parity) --- */
+  private requireYouTubeBridge() {
+    if (!window.scena?.youtube) {
+      throw new ScenaApiException({
+        ok: false,
+        error_code: 'IPC_UNAVAILABLE',
+        message: 'Bridge Electron YouTube non disponibile.',
+        retryable: false,
+      });
+    }
+    return window.scena.youtube;
+  }
+
+  public async getYouTubeHome(tab: YouTubeContentTab = 'videos'): Promise<{ ok: true; tab?: string; videos: IYouTubeVideo[]; posts?: IYouTubePost[] }> {
+    const res = await this.requireYouTubeBridge().getHome(tab);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async searchYouTube(
+    query: string,
+    tab: YouTubeContentTab | 'channels' = 'videos'
+  ): Promise<{ ok: true; query: string; tab?: string; videos: IYouTubeVideo[]; channels?: IYouTubeChannelSummary[]; posts?: IYouTubePost[] }> {
+    const res = await this.requireYouTubeBridge().search(query, tab);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async getYouTubeChannel(
+    channelId: string,
+    tab: YouTubeContentTab = 'videos'
+  ): Promise<{ ok: true; tab: string; channel: IYouTubeChannelSummary; videos: IYouTubeVideo[]; posts: IYouTubePost[] }> {
+    const res = await this.requireYouTubeBridge().getChannel(channelId, tab);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async getYouTubeSubscriptionsFeed(
+    tab: YouTubeContentTab = 'videos',
+    force = false
+  ): Promise<{ ok: true; tab: string; subscriptions_count: number; videos: IYouTubeVideo[]; posts: IYouTubePost[] }> {
+    const res = await this.requireYouTubeBridge().getSubscriptionsFeed(tab, force);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async getYouTubeState(): Promise<IYouTubeStoreState> {
+    const res = await this.requireYouTubeBridge().getState();
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async toggleYouTubeSubscription(
+    channel: IYouTubeChannelSummary
+  ): Promise<{ ok: true; subscribed: boolean; subscriptions: IYouTubeChannelSummary[] }> {
+    const res = await this.requireYouTubeBridge().toggleSubscription(channel);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async createYouTubePlaylist(name: string): Promise<{ ok: true; playlist: IYouTubePlaylist; playlists: IYouTubePlaylist[] }> {
+    const res = await this.requireYouTubeBridge().createPlaylist(name);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async deleteYouTubePlaylist(id: string): Promise<{ ok: true; playlists: IYouTubePlaylist[] }> {
+    const res = await this.requireYouTubeBridge().deletePlaylist(id);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async toggleYouTubePlaylistVideo(
+    playlistId: string,
+    video: IYouTubeVideo
+  ): Promise<{ ok: true; added: boolean; playlists: IYouTubePlaylist[] }> {
+    const res = await this.requireYouTubeBridge().togglePlaylistVideo(playlistId, video);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async clearYouTubeHistory(videoId = ''): Promise<{ ok: true; history: IYouTubeVideo[] }> {
+    const res = await this.requireYouTubeBridge().clearHistory(videoId);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async updateYouTubeSettings(
+    patch: Partial<IYouTubeFreeTubeSettings>
+  ): Promise<{ ok: true; settings: IYouTubeFreeTubeSettings }> {
+    const res = await this.requireYouTubeBridge().updateSettings(patch);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async importFromFreeTube(): Promise<IYouTubeStoreState & { imported: { subscriptions: number; playlists: number; history: number } }> {
+    const res = await this.requireYouTubeBridge().importFromFreeTube();
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async getYouTubeStream(videoId: string): Promise<IYouTubeStream> {
+    const res = await this.requireYouTubeBridge().getStream(videoId);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  /* --- Twitch --- */
+  public getTwitchAuthStatus(): Promise<ITwitchAuthStatus> {
+    return this.request('GET', '/api/v1/twitch/auth/status');
+  }
+
+  public startTwitchDeviceAuth(): Promise<ITwitchDeviceStart> {
+    return this.request('POST', '/api/v1/twitch/auth/device', {});
+  }
+
+  public pollTwitchDeviceAuth(deviceCode: string): Promise<{
+    ok: true;
+    status: 'pending' | 'authorized' | 'expired';
+    message?: string;
+    authenticated?: boolean;
+    user?: ITwitchAuthStatus['user'];
+  }> {
+    return this.request('POST', '/api/v1/twitch/auth/poll', { device_code: deviceCode });
+  }
+
+  public loginTwitchWithToken(token: string): Promise<ITwitchAuthStatus> {
+    return this.request('POST', '/api/v1/twitch/auth/token', { token });
+  }
+
+  public logoutTwitch(): Promise<ITwitchAuthStatus> {
+    return this.request('POST', '/api/v1/twitch/auth/logout', {});
+  }
+
+  public getTwitchFollowed(): Promise<{
+    ok: true;
+    authenticated: boolean;
+    streams: ITwitchStreamCard[];
+  }> {
+    return this.request('GET', '/api/v1/twitch/followed');
+  }
+
+  public getTwitchFavorites(): Promise<{
+    ok: true;
+    favorites: string[];
+    streams: ITwitchStreamCard[];
+  }> {
+    return this.request('GET', '/api/v1/twitch/favorites');
+  }
+
+  public toggleTwitchFavorite(channel: string): Promise<{
+    ok: true;
+    channel: string;
+    is_favorite: boolean;
+    favorites: string[];
+  }> {
+    return this.request('POST', '/api/v1/twitch/favorites/toggle', { channel });
+  }
+
+  public getTwitchCategories(query = '', limit = 60): Promise<{
+    ok: true;
+    query: string;
+    categories: ITwitchCategory[];
+  }> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (query.trim()) params.set('q', query.trim());
+    return this.request('GET', `/api/v1/twitch/categories?${params.toString()}`);
+  }
+
+  public getTwitchHome(category = '', limit = 36): Promise<{
+    ok: true;
+    active_category: string;
+    categories: ITwitchCategory[];
+    streams: ITwitchStreamCard[];
+  }> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (category) params.set('category', category);
+    return this.request('GET', `/api/v1/twitch/home?${params.toString()}`);
+  }
+
+  public searchTwitch(query: string): Promise<{ ok: true; query: string; streams: ITwitchStreamCard[] }> {
+    return this.request('GET', `/api/v1/twitch/search?q=${encodeURIComponent(query)}`);
+  }
+
+  public getTwitchVods(channel: string): Promise<{ ok: true; channel: string; vods: ITwitchVod[] }> {
+    return this.request('GET', `/api/v1/twitch/vods?channel=${encodeURIComponent(channel)}`);
+  }
+
+  public getTwitchLiveStream(channel: string, quality = ''): Promise<ITwitchStreamPlayback> {
+    const params = new URLSearchParams({ channel });
+    if (quality) params.set('quality', quality);
+    return this.request('GET', `/api/v1/twitch/stream?${params.toString()}`);
+  }
+
+  public getTwitchVodStream(vodId: string, channel = '', quality = ''): Promise<ITwitchStreamPlayback> {
+    const params = new URLSearchParams({ vod_id: vodId });
+    if (channel) params.set('channel', channel);
+    if (quality) params.set('quality', quality);
+    return this.request('GET', `/api/v1/twitch/vod-stream?${params.toString()}`);
+  }
+
+  public getTwixySettings(): Promise<{ ok: true; settings: ITwixySettings }> {
+    return this.request('GET', '/api/v1/twitch/settings');
+  }
+
+  public updateTwixySettings(patch: Partial<ITwixySettings>): Promise<{ ok: true; settings: ITwixySettings }> {
+    return this.request('POST', '/api/v1/twitch/settings', patch);
+  }
+
+  public getTwitchEmotes(channel: string): Promise<ITwitchEmoteCatalog> {
+    return this.request('GET', `/api/v1/twitch/emotes?channel=${encodeURIComponent(channel)}`);
+  }
+
+  public getTwitchLiveExtras(channel: string): Promise<ITwitchLiveExtras> {
+    return this.request('GET', `/api/v1/twitch/live-extras?channel=${encodeURIComponent(channel)}`);
+  }
+
+  public sendTwitchChatMessage(channel: string, text: string): Promise<{ ok: true; message: ITwitchChatMessage }> {
+    return this.request('POST', '/api/v1/twitch/chat/send', { channel, text });
+  }
+
+  public getTwitchClipStatus(channel: string): Promise<ITwitchClipBufferStatus> {
+    return this.request('GET', `/api/v1/twitch/clip/status?channel=${encodeURIComponent(channel)}`);
+  }
+
+  public createTwitchClip(channel: string, title = '', durationSec = 30): Promise<ITwitchClipResult> {
+    return this.request('POST', '/api/v1/twitch/clip', { channel, title, duration_sec: durationSec });
+  }
+
+  public subscribeTwitchChat(channel: string, onFrame: (frame: ITwitchChatSseFrame) => void): () => void {
+    if (!this.isConfigured() || !channel) return () => {};
+    const url = `${this.baseUrl}/api/v1/twitch/chat/events?channel=${encodeURIComponent(channel)}&token=${encodeURIComponent(this.token)}`;
+    const es = new EventSource(url);
+    const handle = (ev: MessageEvent) => {
+      try {
+        onFrame(JSON.parse(ev.data) as ITwitchChatSseFrame);
+      } catch {}
+    };
+    es.addEventListener('chat', handle);
+    return () => es.close();
+  }
+
+  /* --- Sport --- */
+  public getSportMatches(opts: { sportType?: number; italyOnly?: boolean; query?: string; liveOnly?: boolean; force?: boolean } = {}): Promise<{
+    ok: true;
+    counts: Record<string, number>;
+    italian_count?: number;
+    all_count?: number;
+    sports: ISportCategory[];
+    matches: ISportMatch[];
+    total: number;
+  }> {
+    const params = new URLSearchParams();
+    if (opts.sportType) params.set('sport_type', String(opts.sportType));
+    if (opts.italyOnly) params.set('italy_only', '1');
+    if (opts.query) params.set('q', opts.query);
+    if (opts.liveOnly) params.set('live_only', '1');
+    if (opts.force) params.set('force', '1');
+    const qs = params.toString();
+    return this.request('GET', `/api/v1/sport/matches${qs ? `?${qs}` : ''}`);
+  }
+
+  public getSportMatchDetails(matchId: number, sportType = 1): Promise<ISportMatchDetails> {
+    const params = new URLSearchParams({ match_id: String(matchId), sport_type: String(sportType) });
+    return this.request('GET', `/api/v1/sport/match-details?${params.toString()}`);
+  }
+
+  public getSportStream(matchId: number, sportType = 1, streamIndex = 0): Promise<ISportStreamPlayback> {
+    const params = new URLSearchParams({
+      match_id: String(matchId),
+      sport_type: String(sportType),
+      stream_index: String(streamIndex),
+    });
+    return this.request('GET', `/api/v1/sport/stream?${params.toString()}`);
+  }
+
+  /* --- Anime --- */
+  public getAnimeHome(page = 1): Promise<{
+    ok: true;
+    page?: number;
+    latest_has_more?: boolean;
+    recent_has_more?: boolean;
+    latest_episodes: IAnimeLatestEpisode[];
+    recently_added: IAnimeItem[];
+    popular?: IAnimeItem[];
+    ongoing?: IAnimeItem[];
+  }> {
+    return this.request('GET', `/api/v1/anime/home?page=${page}`);
+  }
+
+  public getAnimeGenres(): Promise<{ ok: true; genres: string[] }> {
+    return this.request('GET', '/api/v1/anime/genres');
+  }
+
+  public getAnimeFilters(force = false): Promise<IAnimeFiltersResponse> {
+    return this.request('GET', `/api/v1/anime/filters${force ? '?force=1' : ''}`);
+  }
+
+  public getAnimeArchive(filters: {
+    query?: string;
+    status?: string;
+    genre?: string;
+    studio?: string;
+    letter?: string;
+    format?: string;
+    season?: string;
+    year?: string;
+    lang?: string;
+    sort?: string;
+    page?: number;
+  }): Promise<{ ok: true; page: number; total?: number; has_more?: boolean; results: IAnimeItem[] }> {
+    const params = new URLSearchParams();
+    if (filters.query) params.set('q', filters.query);
+    if (filters.status) params.set('status', filters.status);
+    if (filters.genre) params.set('genre', filters.genre);
+    if (filters.studio) params.set('studio', filters.studio);
+    if (filters.letter) params.set('letter', filters.letter);
+    if (filters.format) params.set('format', filters.format);
+    if (filters.season) params.set('season', filters.season);
+    if (filters.year) params.set('year', filters.year);
+    if (filters.lang) params.set('lang', filters.lang);
+    if (filters.sort) params.set('sort', filters.sort);
+    if (filters.page) params.set('page', String(filters.page));
+    return this.request('GET', `/api/v1/anime/archive?${params.toString()}`);
+  }
+
+  public getAnimeCalendar(weekOffset = 0): Promise<IAnimeCalendarResponse> {
+    return this.request('GET', `/api/v1/anime/calendar?week_offset=${encodeURIComponent(String(weekOffset))}`);
+  }
+
+  public searchAnime(query: string): Promise<{ ok: true; query: string; results: IAnimeItem[] }> {
+    return this.request('GET', `/api/v1/anime/search?q=${encodeURIComponent(query)}`);
+  }
+
+  public getAnimeDetail(slug: string): Promise<{
+    ok: true;
+    anime: IAnimeDetail;
+    relations: IAnimeRelation[];
+    debug_keys: string[];
+  }> {
+    return this.request('GET', `/api/v1/anime/detail?slug=${encodeURIComponent(slug)}`);
+  }
+
+  public getAnimeEpisodes(slug: string): Promise<{ ok: true; slug: string; episodes: IAnimeEpisode[] }> {
+    return this.request('GET', `/api/v1/anime/episodes?slug=${encodeURIComponent(slug)}`);
+  }
+
+  public getAnimeStream(slug: string, episode: number, lang = 'SUB_ITA'): Promise<IAnimeStreamPlayback> {
+    const params = new URLSearchParams({
+      slug,
+      episode: String(episode),
+      lang,
+    });
+    return this.request('GET', `/api/v1/anime/stream?${params.toString()}`);
+  }
+
+  /* --- Film & Serie TV (StreamingCommunity) --- */
+  public resolveScDomain(force = true): Promise<{ ok: true; domain: string; candidates: string[] }> {
+    return this.request('GET', `/api/v1/sc/domain?force=${force ? '1' : '0'}`);
+  }
+
+  public getScHome(): Promise<{ ok: true; domain: string; sliders: IMovieTvSlider[] }> {
+    return this.request('GET', '/api/v1/sc/home');
+  }
+
+  public getScUpcoming(): Promise<{ ok: true; domain: string; titles: IMovieTvTitle[] }> {
+    return this.request('GET', '/api/v1/sc/upcoming');
+  }
+
+  public searchSc(query: string): Promise<{ ok: true; domain: string; query: string; total: number; titles: IMovieTvTitle[] }> {
+    return this.request('GET', `/api/v1/sc/search?q=${encodeURIComponent(query)}`);
+  }
+
+  public getScTitleDetail(titleId: number, slug: string, season?: number): Promise<{
+    ok: true;
+    domain: string;
+    title: IMovieTvTitleDetail;
+  }> {
+    const params = new URLSearchParams({ title_id: String(titleId), slug });
+    if (season !== undefined) params.set('season', String(season));
+    return this.request('GET', `/api/v1/sc/title?${params.toString()}`);
+  }
+
+  public getScStream(titleId: number, episodeId?: number): Promise<IMovieTvStreamPlayback> {
+    const params = new URLSearchParams({ title_id: String(titleId) });
+    if (episodeId !== undefined) params.set('episode_id', String(episodeId));
+    return this.request('GET', `/api/v1/sc/stream?${params.toString()}`);
+  }
+
+  /* --- Bookmarks --- */
+  public getBookmarks(): Promise<IBookmarksResponse> {
+    return this.request('GET', '/api/v1/bookmarks');
+  }
+
+  public upsertBookmark(payload: Partial<IBookmarkItem> & { source: ScenaSource; media_id: string }): Promise<{ ok: true; item: IBookmarkItem }> {
+    return this.request('POST', '/api/v1/bookmarks', payload);
+  }
+
+  public deleteBookmark(id: string): Promise<IBookmarksResponse & { removed: boolean; id: string }> {
+    return this.request('POST', '/api/v1/bookmarks/remove', { id });
+  }
+
+  public checkBookmarksNow(): Promise<IBookmarksResponse> {
+    return this.request('POST', '/api/v1/bookmarks/check', {});
+  }
+
+  public markBookmarkSeen(id: string): Promise<IBookmarksResponse> {
+    return this.request('POST', '/api/v1/bookmarks/mark-seen', { id });
+  }
+
+  public updateBookmarkWatched(id: string, delta = 1, markAll = false): Promise<IBookmarksResponse> {
+    return this.request('POST', '/api/v1/bookmarks/watched', { id, delta, mark_all: markAll });
+  }
+
+  /* --- WatchParty --- */
+  public getWatchPartyState(): Promise<IWatchPartyState> {
+    return this.request('GET', '/api/v1/watchparty/state');
+  }
+
+  public createWatchPartyRoom(nickname: string): Promise<IWatchPartyState> {
+    return this.request('POST', '/api/v1/watchparty/create', { nickname });
+  }
+
+  public joinWatchPartyRoom(invite: string, nickname: string): Promise<IWatchPartyState> {
+    return this.request('POST', '/api/v1/watchparty/join', { invite, nickname });
+  }
+
+  public leaveWatchPartyRoom(): Promise<IWatchPartyState> {
+    return this.request('POST', '/api/v1/watchparty/leave', {});
+  }
+
+  public reconnectWatchParty(): Promise<IWatchPartyState> {
+    return this.request('POST', '/api/v1/watchparty/reconnect', {});
+  }
+
+  public requestWatchPartySync(): Promise<IWatchPartyState> {
+    return this.request('POST', '/api/v1/watchparty/req-sync', {});
+  }
+
+  public sendWatchPartyMedia(payload: {
+    source: ScenaSource;
+    media_id: string;
+    title: string;
+    pos_ms: number;
+    paused: boolean;
+    extra?: Record<string, unknown>;
+  }): Promise<IWatchPartyState> {
+    return this.request('POST', '/api/v1/watchparty/media', payload);
+  }
+
+  public sendWatchPartyControl(payload: {
+    action: 'play' | 'pause' | 'seek' | 'sync';
+    pos_ms: number;
+    paused: boolean;
+  }): Promise<IWatchPartyState> {
+    return this.request('POST', '/api/v1/watchparty/control', payload);
+  }
+
+  public sendWatchPartyChat(text: string): Promise<IWatchPartyState> {
+    return this.request('POST', '/api/v1/watchparty/chat', { text });
+  }
+
+  public subscribeWatchPartyEvents(onMessage: (msg: IWatchPartySseMessage) => void): () => void {
+    if (!this.isConfigured()) return () => {};
+    const url = `${this.baseUrl}/api/v1/watchparty/events?token=${encodeURIComponent(this.token)}`;
+    const es = new EventSource(url);
+
+    const handle = (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(ev.data) as IWatchPartySseMessage;
+        onMessage(parsed);
+      } catch {
+        // Ignora frame SSE non JSON
+      }
+    };
+
+    es.addEventListener('state', handle);
+    es.addEventListener('wp', handle);
+
+    return () => {
+      es.close();
+    };
+  }
+
+  /* --- Global Cast --- */
+  public getCastStatus(): Promise<{ ok: true; lan_ip: string; relay_port: number; session: ICastSession | null; prepared: boolean }> {
+    return this.request('GET', '/api/v1/cast/status');
+  }
+
+  public discoverCastDevices(): Promise<{ ok: true; lan_ip: string; devices: ICastDevice[]; active_session: ICastSession | null }> {
+    return this.request('GET', '/api/v1/cast/devices');
+  }
+
+  public prepareCastStream(media: ICastMediaPayload): Promise<ICastPreparedUrls> {
+    return this.request('POST', '/api/v1/cast/prepare', { media });
+  }
+
+  public startCast(device: ICastDevice, media: ICastMediaPayload): Promise<{ ok: true; session: ICastSession }> {
+    return this.request('POST', '/api/v1/cast/start', { device, media });
+  }
+
+  public stopCast(): Promise<{ ok: true; session: null }> {
+    return this.request('POST', '/api/v1/cast/stop', {});
+  }
+
+  public addManualCastDevice(name: string, ip: string, port = 5555): Promise<{ ok: true; device: ICastDevice; devices: ICastDevice[] }> {
+    return this.request('POST', '/api/v1/cast/manual', { name, ip, port });
+  }
+
+  public removeManualCastDevice(ip: string): Promise<{ ok: true; devices: ICastDevice[] }> {
+    return this.request('DELETE', `/api/v1/cast/manual/${encodeURIComponent(ip)}`);
+  }
+}
+
+export const scenaClient = new ScenaApiClient();

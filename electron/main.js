@@ -1,0 +1,387 @@
+/**
+ * SCENA Electron Main Process
+ * - Avvia il backend Python 3.12 su 127.0.0.1:0 con token segreto 256-bit
+ * - Sblocca autoplay audio Chromium per stream Twitch/HLS
+ * - Instrada i flussi YouTube (HLS, MP4 e split adaptive) tramite proxy locale con supporto Range
+ */
+
+const { app, BrowserWindow, clipboard, ipcMain, nativeTheme, session, shell } = require('electron');
+const { spawn } = require('child_process');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const youtubeService = require('./youtube_service');
+
+const PROJECT_ROOT = path.resolve(__dirname, '..');
+const BACKEND_TOKEN = crypto.randomBytes(32).toString('hex');
+
+function getRuntimePaths() {
+  const isPackaged = Boolean(app.isPackaged);
+  const resourcesDir = isPackaged ? process.resourcesPath : PROJECT_ROOT;
+  const userBase = isPackaged ? app.getPath('userData') : PROJECT_ROOT;
+  const dataDir = path.join(userBase, 'data');
+  const configPath = path.join(userBase, 'config.local.json');
+  const bundledExeCandidates = [
+    path.join(resourcesDir, 'backend', 'scena_backend', 'scena_backend.exe'),
+    path.join(resourcesDir, 'backend', 'scena_backend.exe'),
+  ];
+  const backendExe = bundledExeCandidates.find((p) => fs.existsSync(p)) || '';
+  const binDir = path.join(resourcesDir, 'bin');
+  return { isPackaged, resourcesDir, dataDir, configPath, backendExe, binDir };
+}
+
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
+let mainWindow = null;
+let pyProc = null;
+let backendReadyPromise = null;
+let backendInfo = null;
+let pendingDeepLinkUrl = null;
+
+function extractWatchPartyDeepLink(argv) {
+  if (!Array.isArray(argv)) return null;
+  const hit = argv.find((arg) => typeof arg === 'string' && arg.toLowerCase().startsWith('scena://wp/'));
+  return hit ? hit.trim() : null;
+}
+
+function registerDeepLinkProtocol() {
+  if (process.defaultApp && process.argv.length >= 2) {
+    app.setAsDefaultProtocolClient('scena', process.execPath, [path.resolve(process.argv[1])]);
+  } else {
+    app.setAsDefaultProtocolClient('scena');
+  }
+}
+
+function dispatchDeepLink(rawUrl) {
+  if (!rawUrl) return;
+  pendingDeepLinkUrl = rawUrl;
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
+    mainWindow.webContents.send('scena:deep-link', rawUrl);
+  }
+}
+
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+  app.quit();
+} else {
+  pendingDeepLinkUrl = extractWatchPartyDeepLink(process.argv);
+  app.on('second-instance', (_event, commandLine) => {
+    const url = extractWatchPartyDeepLink(commandLine);
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+    if (url) dispatchDeepLink(url);
+  });
+}
+
+function emitStartupStatus(message, progress) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('scena:startup-status', { message, progress });
+  }
+}
+
+function wrapBackendMediaProxy(rawUrl, kind = 'media') {
+  if (!rawUrl || !backendInfo || typeof rawUrl !== 'string') return rawUrl;
+  const mediaBase = backendInfo.mediaBaseUrl || backendInfo.baseUrl;
+  if (rawUrl.startsWith(backendInfo.baseUrl) || rawUrl.startsWith(mediaBase)) return rawUrl;
+  if (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) return rawUrl;
+
+  const endpoint = kind === 'hls' ? '/api/v1/proxy/hls' : '/api/v1/proxy/media';
+  const params = new URLSearchParams({
+    url: rawUrl,
+    referer: 'https://www.youtube.com/',
+    origin: 'https://www.youtube.com',
+    token: backendInfo.token,
+  });
+  return `${mediaBase}${endpoint}?${params.toString()}`;
+}
+
+function startBackend() {
+  if (backendReadyPromise) return backendReadyPromise;
+
+  backendReadyPromise = new Promise((resolve, reject) => {
+    const rp = getRuntimePaths();
+    process.env.SCENA_DATA_DIR = rp.dataDir;
+    emitStartupStatus('Avvio backend SCENA locale…', 25);
+
+    const pathSep = process.platform === 'win32' ? ';' : ':';
+    const nextPath = fs.existsSync(rp.binDir)
+      ? `${rp.binDir}${pathSep}${process.env.PATH || ''}`
+      : process.env.PATH || '';
+
+    const env = {
+      ...process.env,
+      PATH: nextPath,
+      SCENA_BACKEND_TOKEN: BACKEND_TOKEN,
+      SCENA_DATA_DIR: rp.dataDir,
+      SCENA_CONFIG_PATH: rp.configPath,
+      SCENA_RESOURCES_DIR: rp.resourcesDir,
+      PYTHONUNBUFFERED: '1',
+    };
+
+    const useBundledExe = Boolean(rp.backendExe && (rp.isPackaged || process.env.SCENA_USE_BUNDLED_BACKEND === '1'));
+    const spawnCmd = useBundledExe ? rp.backendExe : 'python';
+    const spawnArgs = useBundledExe ? [] : ['-m', 'backend.server'];
+    const spawnCwd = useBundledExe ? path.dirname(rp.backendExe) : PROJECT_ROOT;
+
+    pyProc = spawn(spawnCmd, spawnArgs, {
+      cwd: spawnCwd,
+      env,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    let stdoutBuf = '';
+    let stderrBuf = '';
+    let settled = false;
+
+    const timeoutMs = useBundledExe ? 28000 : 18000;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error(`Timeout avvio backend (${Math.round(timeoutMs / 1000)}s). ${stderrBuf.trim()}`));
+      }
+    }, timeoutMs);
+
+    pyProc.stdout.on('data', (chunk) => {
+      if (settled) return;
+      stdoutBuf += chunk.toString('utf-8');
+      const nl = stdoutBuf.indexOf('\n');
+      if (nl >= 0) {
+        clearTimeout(timer);
+        const line = stdoutBuf.slice(0, nl).trim();
+        try {
+          const hs = JSON.parse(line);
+          const host = hs.host || '127.0.0.1';
+          backendInfo = {
+            baseUrl: `http://${host}:${hs.port}`,
+            mediaBaseUrl: `http://${host}:${hs.media_port || hs.port}`,
+            port: hs.port,
+            mediaPort: hs.media_port || hs.port,
+            token: BACKEND_TOKEN,
+            python: hs.python || '3.12',
+          };
+          settled = true;
+          emitStartupStatus('Connessione ai servizi locali…', 85);
+          resolve(backendInfo);
+        } catch (err) {
+          settled = true;
+          reject(new Error(`Handshake backend non valido: ${line}`));
+        }
+      }
+    });
+
+    pyProc.stderr.on('data', (chunk) => {
+      stderrBuf += chunk.toString('utf-8');
+    });
+
+    pyProc.on('error', (err) => {
+      if (!settled) {
+        clearTimeout(timer);
+        settled = true;
+        reject(new Error(`Impossibile avviare python: ${err.message}`));
+      }
+    });
+
+    pyProc.on('exit', (code) => {
+      if (!settled) {
+        clearTimeout(timer);
+        settled = true;
+        reject(new Error(`Backend Python terminato (codice ${code}): ${stderrBuf.trim()}`));
+      }
+    });
+  });
+
+  return backendReadyPromise;
+}
+
+function stopBackend() {
+  if (pyProc && !pyProc.killed) {
+    try {
+      pyProc.kill();
+    } catch (_) {}
+  }
+  pyProc = null;
+}
+
+function createMainWindow() {
+  const rp = getRuntimePaths();
+  process.env.SCENA_DATA_DIR = rp.dataDir;
+  const iconCandidates = [
+    path.join(rp.resourcesDir, 'logo.ico'),
+    path.join(rp.resourcesDir, 'logo.png'),
+    path.join(PROJECT_ROOT, 'logo.ico'),
+    path.join(PROJECT_ROOT, 'logo.png'),
+  ];
+  const iconPath = iconCandidates.find((p) => fs.existsSync(p));
+  mainWindow = new BrowserWindow({
+    width: 1360,
+    height: 860,
+    minWidth: 960,
+    minHeight: 620,
+    title: 'SCENA',
+    backgroundColor: '#212121',
+    autoHideMenuBar: true,
+    icon: iconPath,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://') || url.startsWith('http://')) {
+      shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  const devUrl = process.env.SCENA_DEV_URL;
+  if (devUrl) {
+    mainWindow.loadURL(devUrl);
+  } else {
+    mainWindow.loadFile(path.join(PROJECT_ROOT, 'dist', 'index.html'));
+  }
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+function registerIpc() {
+  ipcMain.handle('scena:get-backend-info', async () => {
+    try {
+      const info = await startBackend();
+      emitStartupStatus('SCENA pronto', 100);
+      return { ok: true, ...info };
+    } catch (err) {
+      return {
+        ok: false,
+        error_code: 'BACKEND_INIT_FAILED',
+        message: err?.message || String(err),
+        retryable: true,
+      };
+    }
+  });
+
+  ipcMain.handle('scena:yt-home', async (_ev, tab) => youtubeService.getHome(tab));
+  ipcMain.handle('scena:yt-search', async (_ev, query, tab) => youtubeService.search(query, tab));
+  ipcMain.handle('scena:yt-channel', async (_ev, channelId, tab) => youtubeService.getChannel(channelId, tab));
+  ipcMain.handle('scena:yt-subs-feed', async (_ev, tab, force) => youtubeService.getSubscriptionsFeed(tab, force));
+  ipcMain.handle('scena:yt-state', async () => youtubeService.getState());
+  ipcMain.handle('scena:yt-toggle-sub', async (_ev, channel) => youtubeService.toggleSubscription(channel));
+  ipcMain.handle('scena:yt-create-playlist', async (_ev, name) => youtubeService.createPlaylist(name));
+  ipcMain.handle('scena:yt-delete-playlist', async (_ev, id) => youtubeService.deletePlaylist(id));
+  ipcMain.handle('scena:yt-toggle-playlist-video', async (_ev, playlistId, video) =>
+    youtubeService.togglePlaylistVideo(playlistId, video)
+  );
+  ipcMain.handle('scena:yt-clear-history', async (_ev, videoId) => youtubeService.clearHistory(videoId));
+  ipcMain.handle('scena:yt-update-settings', async (_ev, patch) => youtubeService.updateSettings(patch));
+  ipcMain.handle('scena:yt-import-freetube', async () => youtubeService.importFromFreeTube());
+  ipcMain.handle('scena:yt-stream', async (_ev, videoId) => {
+    const res = await youtubeService.getVideoStream(videoId);
+    if (res.ok && backendInfo && res.stream_type !== 'embed') {
+      const kind = res.stream_type === 'hls' ? 'hls' : 'media';
+      res.playback_url = wrapBackendMediaProxy(res.playback_url, kind);
+      if (res.audio_url) {
+        res.audio_url = wrapBackendMediaProxy(res.audio_url, 'media');
+      }
+      if (Array.isArray(res.qualities)) {
+        res.qualities = res.qualities.map((q) => ({
+          ...q,
+          url: wrapBackendMediaProxy(q.url, kind),
+        }));
+      }
+    }
+    return res;
+  });
+
+  ipcMain.handle('scena:copy-text', (_ev, text) => {
+    clipboard.writeText(String(text || ''));
+    return true;
+  });
+
+  ipcMain.handle('scena:open-external', (_ev, url) => {
+    const clean = String(url || '').trim();
+    if (clean.startsWith('https://') || clean.startsWith('http://')) {
+      shell.openExternal(clean);
+      return true;
+    }
+    return false;
+  });
+
+  ipcMain.handle('scena:show-item-in-folder', (_ev, filePath) => {
+    const clean = String(filePath || '').trim();
+    if (!clean) return false;
+    shell.showItemInFolder(clean);
+    return true;
+  });
+
+  ipcMain.handle('scena:open-path', async (_ev, filePath) => {
+    const clean = String(filePath || '').trim();
+    if (!clean) return false;
+    const err = await shell.openPath(clean);
+    return !err;
+  });
+
+  ipcMain.handle('scena:set-theme', (_ev, theme) => {
+    nativeTheme.themeSource = theme === 'light' ? 'light' : 'dark';
+    return true;
+  });
+
+  ipcMain.handle('scena:consume-deep-link', () => {
+    const url = pendingDeepLinkUrl;
+    pendingDeepLinkUrl = null;
+    return url;
+  });
+}
+
+function setupYouTubeEmbedReferer() {
+  // Con loadFile() il renderer ha origine file:// e non invia Referer: l'embed
+  // YouTube risponde "Errore 153". Forziamo un Referer https valido sulle richieste embed.
+  const filter = {
+    urls: [
+      'https://www.youtube-nocookie.com/*',
+      'https://www.youtube.com/*',
+      'https://youtube.com/*',
+    ],
+  };
+  session.defaultSession.webRequest.onBeforeSendHeaders(filter, (details, callback) => {
+    const headers = details.requestHeaders;
+    if (details.resourceType === 'subFrame' || /\/embed\//.test(details.url)) {
+      headers['Referer'] = 'https://scena.app/';
+    }
+    callback({ requestHeaders: headers });
+  });
+}
+
+if (gotTheLock) {
+  app.whenReady().then(() => {
+    registerDeepLinkProtocol();
+    setupYouTubeEmbedReferer();
+    registerIpc();
+    startBackend().catch(() => {});
+    createMainWindow();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createMainWindow();
+      }
+    });
+  });
+}
+
+app.on('before-quit', () => {
+  stopBackend();
+});
+
+app.on('window-all-closed', () => {
+  stopBackend();
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});

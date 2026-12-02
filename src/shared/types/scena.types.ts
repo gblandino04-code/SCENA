@@ -1,0 +1,808 @@
+export type ScenaTheme = 'dark' | 'black' | 'light';
+
+export type ScenaSource = 'youtube' | 'twitch' | 'sport' | 'anime' | 'movies_tv';
+
+export type BookmarkCategory = 'tv' | 'upcoming_movie' | 'anime' | 'saved';
+
+export interface IScenaApiError {
+  ok: false;
+  error_code: string;
+  message: string;
+  retryable: boolean;
+  details?: Record<string, unknown>;
+}
+
+export interface IBackendInfo {
+  ok: true;
+  baseUrl: string;
+  port: number;
+  token: string;
+  python: string;
+}
+
+export interface IStartupStatus {
+  message: string;
+  progress: number;
+}
+
+/* --- YouTube (FreeTube parity) --- */
+export type YouTubeContentTab = 'videos' | 'shorts' | 'live' | 'posts';
+export type YouTubeSidebarSection = 'trending' | 'subscriptions' | 'playlists' | 'history' | 'settings';
+
+export interface IYouTubeVideo {
+  source: 'youtube';
+  id: string;
+  title: string;
+  author: string;
+  author_id: string;
+  thumbnail_url: string;
+  duration_sec: number;
+  duration_text: string;
+  views_text: string;
+  published_text: string;
+  is_live: boolean;
+  is_short?: boolean;
+  watched_at?: number;
+  progress_sec?: number;
+}
+
+export interface IYouTubeChannelSummary {
+  id: string;
+  name: string;
+  handle?: string;
+  avatar_url?: string;
+  banner_url?: string;
+  subscribers_text?: string;
+  video_count_text?: string;
+  description?: string;
+  added_at?: number;
+}
+
+export interface IYouTubePost {
+  id: string;
+  author: string;
+  author_id: string;
+  avatar_url: string;
+  text: string;
+  published_text: string;
+  likes_text: string;
+  image_url: string;
+}
+
+export interface IYouTubePlaylist {
+  id: string;
+  name: string;
+  videos: IYouTubeVideo[];
+  created_at: number;
+}
+
+export interface IYouTubeFreeTubeSettings {
+  region: string;
+  lang: string;
+  defaultQuality: string;
+  autoplay: boolean;
+  rememberHistory: boolean;
+  hideShorts: boolean;
+  hideLive: boolean;
+  hidePosts: boolean;
+  useEmbedFallback: boolean;
+}
+
+export interface IYouTubeStoreState {
+  ok: true;
+  subscriptions: IYouTubeChannelSummary[];
+  playlists: IYouTubePlaylist[];
+  history: IYouTubeVideo[];
+  settings: IYouTubeFreeTubeSettings;
+}
+
+export interface IYouTubeStream {
+  ok: true;
+  source: 'youtube';
+  video_id: string;
+  title: string;
+  author: string;
+  channel_id: string;
+  description: string;
+  duration_sec: number;
+  view_count: number;
+  is_live: boolean;
+  thumbnail_url: string;
+  stream_type: 'hls' | 'mp4' | 'split' | 'embed';
+  playback_url: string;
+  embed_url?: string;
+  audio_url?: string;
+  qualities: Array<{ label: string; url: string; mime_type: string }>;
+}
+
+/* --- Twitch --- */
+export interface ITwitchAuthUser {
+  id: string;
+  login: string;
+  display_name: string;
+  avatar_url: string;
+}
+
+export interface ITwitchAuthStatus {
+  ok: true;
+  authenticated: boolean;
+  user: ITwitchAuthUser | null;
+}
+
+export interface ITwitchDeviceStart {
+  ok: true;
+  device_code: string;
+  user_code: string;
+  verification_uri: string;
+  expires_in: number;
+  interval: number;
+}
+
+export interface ITwitchCategory {
+  id: string;
+  name: string;
+  display_name: string;
+  box_art_url: string;
+  viewers: number;
+}
+
+export interface ITwitchStreamCard {
+  source: 'twitch';
+  login: string;
+  display_name: string;
+  title: string;
+  game: string;
+  viewers: number;
+  is_live: boolean;
+  has_vods: boolean;
+  avatar_url: string;
+  thumbnail_url: string;
+  tags: string[];
+}
+
+export interface ITwitchVod {
+  id: string;
+  channel: string;
+  display_name: string;
+  title: string;
+  duration: number;
+  views: number;
+  created_at: string;
+  game: string;
+  thumbnail_url: string;
+  avatar_url: string;
+  sub_only: boolean;
+}
+
+export interface ITwitchClipResult {
+  ok: true;
+  mode?: 'local' | 'twitch' | string;
+  channel: string;
+  display_name: string;
+  slug: string;
+  clip_url: string;
+  edit_url: string;
+  file_path?: string;
+  file_name?: string;
+  folder_path?: string;
+  duration_sec?: number;
+  buffered_sec?: number;
+  size_bytes?: number;
+  used_ffmpeg?: boolean;
+  title: string;
+}
+
+export interface ITwitchClipBufferStatus {
+  ok: true;
+  channel: string;
+  buffered_sec: number;
+  segments_count: number;
+  has_ffmpeg: boolean;
+  clips_dir: string;
+}
+
+export interface ITwitchStreamPlayback {
+  ok: true;
+  source: 'twitch';
+  channel: string;
+  vod_id?: string;
+  display_name?: string;
+  title?: string;
+  game?: string;
+  viewers?: number;
+  stream_type: 'hls';
+  is_live: boolean;
+  quality: string;
+  qualities: string[];
+  mode_label?: string;
+  playback_url: string;
+  backup_playback_url?: string;
+}
+
+export interface ITwixySettings {
+  stream_mode: 'proxy_first' | 'direct_embed' | 'xtra_direct';
+  default_quality: string;
+  ad_stripper_enabled: boolean;
+  chat_show_timestamps: boolean;
+  chat_show_badges: boolean;
+  chat_enable_third_party_emotes: boolean;
+  chat_font_size: number;
+}
+
+export interface ITwitchChatSegment {
+  type: 'text' | 'emote';
+  text: string;
+  url?: string;
+  source?: string;
+}
+
+export interface ITwitchChatBadge {
+  id: string;
+  version: string;
+  url: string;
+  title: string;
+}
+
+export interface ITwitchChatMessage {
+  id: string;
+  user: string;
+  login: string;
+  color: string;
+  text: string;
+  segments: ITwitchChatSegment[];
+  badges: ITwitchChatBadge[];
+  is_action: boolean;
+  is_first_msg: boolean;
+  is_mod: boolean;
+  is_sub: boolean;
+  reply_to_user?: string;
+  reply_to_text?: string;
+  ts: number;
+  is_system: boolean;
+  is_self?: boolean;
+}
+
+export type ITwitchChatSseFrame =
+  | {
+      type: 'init';
+      status?: { channel: string; connected: boolean; authenticated: boolean; username: string };
+      history?: ITwitchChatMessage[];
+    }
+  | {
+      type: 'status';
+      data: { channel: string; connected: boolean; authenticated: boolean; username: string };
+    }
+  | {
+      type: 'message';
+      data: ITwitchChatMessage;
+    };
+
+export interface ITwitchEmoteItem {
+  name: string;
+  url: string;
+  source: string;
+}
+
+export interface ITwitchEmoteCatalog {
+  ok: true;
+  channel: string;
+  channel_emotes: ITwitchEmoteItem[];
+  global_emotes: ITwitchEmoteItem[];
+  emojis: string[];
+}
+
+export interface ITwitchHypeTrain {
+  id: string;
+  kind: 'normal' | 'treasure' | 'golden';
+  level: number;
+  progression: number;
+  goal: number;
+  total: number;
+  pct: number;
+  remaining_seconds: number;
+  expires_at?: string;
+  all_time_high_level: number;
+  conductor: { name: string; avatar_url: string; source: string } | null;
+  reward_emote_urls: string[];
+}
+
+export interface ITwitchPinnedMessage {
+  id: string;
+  type: string;
+  sender_name: string;
+  sender_color: string;
+  pinned_by: string;
+  text: string;
+  fragments: Array<{ text: string; emote_url?: string }>;
+}
+
+export interface ITwitchPoll {
+  id: string;
+  title: string;
+  status: string;
+  total_voters: number;
+  remaining_seconds: number;
+  choices: Array<{ id: string; title: string; votes: number; pct: number }>;
+}
+
+export interface ITwitchPrediction {
+  id: string;
+  title: string;
+  status: string;
+  winning_outcome_id: string;
+  total_points: number;
+  outcomes: Array<{ id: string; title: string; color: string; users: number; points: number; pct: number }>;
+}
+
+export interface ITwitchLiveExtras {
+  ok: true;
+  channel: string;
+  hype_train: ITwitchHypeTrain | null;
+  pinned_messages: ITwitchPinnedMessage[];
+  active_poll: ITwitchPoll | null;
+  active_prediction: ITwitchPrediction | null;
+}
+
+/* --- Sport --- */
+export interface ISportCategory {
+  sport_type: number;
+  name: string;
+}
+
+export interface ISportMatch {
+  source: 'sport';
+  match_id: number;
+  sport_type: number;
+  sport_name: string;
+  league_name: string;
+  league_logo: string;
+  country_name: string;
+  country_flag?: string;
+  event_title: string;
+  home_name: string;
+  home_logo: string;
+  home_flag?: string;
+  home_score: number | string | null;
+  away_name: string;
+  away_logo: string;
+  away_flag?: string;
+  away_score: number | string | null;
+  is_live: boolean;
+  is_finished: boolean;
+  minute_str: string;
+  time_str: string;
+  date_str: string;
+  match_date_ms: number;
+  has_stream: boolean;
+  streams_count: number;
+  hot: boolean;
+  is_italian?: boolean;
+}
+
+export interface ISportMatchDetails {
+  ok: true;
+  match: ISportMatch | null;
+  streams_count: number;
+  events: Array<Record<string, unknown>>;
+  stats: Array<Record<string, unknown>>;
+  lineups: Record<string, unknown>;
+}
+
+export interface ISportStreamPlayback {
+  ok: true;
+  source: 'sport';
+  match: ISportMatch;
+  stream_type: 'hls' | 'mp4';
+  playback_url: string;
+  stream_index: number;
+  available_streams: Array<{ index: number; label: string; stream_id: number }>;
+}
+
+/* --- Anime --- */
+export interface IAnimeItem {
+  source: 'anime';
+  id: string;
+  slug: string;
+  title: string;
+  title_orig: string;
+  synopsis: string;
+  cover_url: string;
+  episode_count: number;
+  status: string;
+  status_raw?: string;
+  format?: string;
+  season?: string;
+  score?: number | string | null;
+  duration?: number | string | null;
+  genres?: string[];
+  studios?: string[];
+  languages: string[];
+  year?: number | string | null;
+}
+
+export interface IAnimeFilterFacet {
+  id: string;
+  slug: string;
+  name: string;
+  label: string;
+  count: number;
+}
+
+export interface IAnimeFiltersResponse {
+  ok: true;
+  total_anime: number;
+  genres: IAnimeFilterFacet[];
+  studios: IAnimeFilterFacet[];
+  years: number[];
+  types: string[];
+}
+
+export interface IAnimeCalendarEntry {
+  day: string;
+  date_iso?: string;
+  air_time: string;
+  next_episode: number;
+  language?: string;
+  hiatus_note?: string;
+  anime: IAnimeItem;
+}
+
+export interface IAnimeCalendarDay {
+  day: string;
+  day_short?: string;
+  day_num?: number;
+  month_short?: string;
+  date_iso?: string;
+  is_today?: boolean;
+  items: IAnimeCalendarEntry[];
+}
+
+export interface IAnimeCalendarResponse {
+  ok: true;
+  week_offset?: number;
+  week_start?: string;
+  week_end?: string;
+  week_label?: string;
+  source?: string;
+  today?: string;
+  days: IAnimeCalendarDay[];
+}
+
+export interface IAnimeNextAiring {
+  episode: number;
+  airing_at: string;
+  airing_ts: number;
+  date_iso: string;
+  date_it: string;
+  air_time: string;
+  is_today: boolean;
+  hiatus_note?: string;
+}
+
+export interface IAnimeDetail extends IAnimeItem {
+  banner_url: string;
+  genres: string[];
+  studios: string[];
+  score?: number | string | null;
+  format: string;
+  season: string;
+  duration?: number | string | null;
+  trailer_url: string;
+  alt_titles: string[];
+  next_airing?: IAnimeNextAiring | null;
+}
+
+export interface IAnimeRelation {
+  label: string;
+  anime: IAnimeItem;
+}
+
+export interface IAnimeLatestEpisode {
+  source: 'anime';
+  episode_id: string;
+  episode_number: number;
+  language: string;
+  languages: string[];
+  created_at: string;
+  anime: IAnimeItem;
+}
+
+export interface IAnimeEpisode {
+  id: string;
+  number: number;
+  title: string;
+  is_filler: boolean;
+  air_date: string;
+}
+
+export interface IAnimeStreamPlayback {
+  ok: true;
+  source: 'anime';
+  slug: string;
+  title: string;
+  episode_number: number;
+  episode_title: string;
+  stream_type: 'mp4' | 'hls';
+  playback_url: string;
+  language: string;
+  quality: string;
+  available_streams: Array<{ url: string; language: string; quality: string; server: string }>;
+}
+
+/* --- Film & Serie TV (StreamingCommunity) --- */
+export interface IMovieTvTitle {
+  source: 'movies_tv';
+  id: number;
+  slug: string;
+  name: string;
+  type: 'movie' | 'tv' | string;
+  score?: number | string | null;
+  sub_ita: boolean;
+  seasons_count: number;
+  last_air_date: string;
+  poster_url: string;
+  backdrop_url: string;
+}
+
+export interface IMovieTvSlider {
+  name: string;
+  label: string;
+  titles: IMovieTvTitle[];
+}
+
+export interface IMovieTvSeason {
+  id: number;
+  number: number;
+  name: string;
+  episodes_count: number;
+}
+
+export interface IMovieTvEpisode {
+  id: number;
+  number: number;
+  name: string;
+  plot: string;
+  duration?: number | null;
+  thumbnail_url: string;
+}
+
+export interface IMovieTvTitleDetail extends IMovieTvTitle {
+  plot: string;
+  status: string;
+  quality: string;
+  seasons: IMovieTvSeason[];
+  current_season: number;
+  episodes: IMovieTvEpisode[];
+}
+
+export interface IMovieTvStreamPlayback {
+  ok: true;
+  source: 'movies_tv';
+  title_id: number;
+  episode_id: number | null;
+  stream_type: 'hls';
+  playback_url: string;
+  can_play_fhd: boolean;
+}
+
+/* --- Bookmarks --- */
+export interface IBookmarkItem {
+  id: string;
+  source: ScenaSource;
+  media_id: string;
+  slug: string;
+  title: string;
+  category: BookmarkCategory;
+  aspect: '16:9' | '2:3';
+  cover_url: string;
+  progress_label: string;
+  progress_sec: number;
+  duration_sec: number;
+  known_episodes: number;
+  watched_episodes?: number;
+  unseen_episodes?: number;
+  known_seasons: number;
+  track_releases?: boolean;
+  is_upcoming: boolean;
+  has_new_release: boolean;
+  release_badge: string;
+  extra: Record<string, unknown>;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface IBookmarksResponse {
+  ok: true;
+  items: IBookmarkItem[];
+  new_releases_count: number;
+  last_check_ts: number;
+  checking: boolean;
+}
+
+/* --- WatchParty --- */
+export interface IWatchPartyPeer {
+  nick: string;
+  is_leader: boolean;
+  last_seen: number;
+}
+
+export interface IWatchPartyMedia {
+  source?: ScenaSource | '';
+  media_id?: string;
+  title?: string;
+  pos_ms?: number;
+  paused?: boolean;
+  extra?: Record<string, unknown>;
+}
+
+export interface IWatchPartyChatMessage {
+  id: string;
+  sender_id: string;
+  nick: string;
+  is_leader: boolean;
+  text: string;
+  ts: number;
+  is_self?: boolean;
+}
+
+export interface IWatchPartyState {
+  ok: true;
+  status: 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | string;
+  connected: boolean;
+  is_leader: boolean;
+  room_code: string;
+  invite_token: string;
+  topic: string;
+  broker: string;
+  transport: string;
+  peers: IWatchPartyPeer[];
+  current_media: IWatchPartyMedia;
+  chat_messages?: IWatchPartyChatMessage[];
+  clock_offset_sec: number;
+  clock_skew_warning?: boolean;
+  leader_disconnected?: boolean;
+  last_error: string;
+}
+
+export interface IWatchPartySseMessage {
+  event: {
+    event: string;
+    sender_id?: string;
+    nick?: string;
+    packet?: Record<string, unknown>;
+    error?: string;
+  };
+  state: IWatchPartyState;
+}
+
+/* --- Global Cast (Chromecast, Smart TV DLNA, Firestick/Android TV, Kodi, LAN URL) --- */
+export interface ICastDevice {
+  id: string;
+  name: string;
+  model: string;
+  kind: 'chromecast' | 'dlna' | 'firestick' | string;
+  ip: string;
+  port: number;
+  control_url?: string;
+  adb_ready?: boolean;
+  kodi_ready?: boolean;
+  video_capable?: boolean;
+  manual?: boolean;
+}
+
+export interface ICastMediaPayload {
+  source: ScenaSource;
+  title: string;
+  stream_type: 'hls' | 'mp4' | 'split' | 'embed';
+  playback_url: string;
+  audio_url?: string;
+  embed_url?: string;
+  is_live?: boolean;
+}
+
+export interface ICastSession {
+  active: boolean;
+  kind: 'chromecast' | 'dlna' | 'firestick' | string;
+  mode: string;
+  device_name: string;
+  ip: string;
+  port: number;
+  player_label: string;
+  title: string;
+  source: string;
+  stream_url: string;
+  player_page_url: string;
+}
+
+export interface ICastPreparedUrls {
+  ok: true;
+  sid: string;
+  lan_ip: string;
+  relay_port: number;
+  stream_url: string;
+  player_page_url: string;
+  stream_type: string;
+}
+
+/* --- Settings --- */
+export interface ISettingsData {
+  theme: ScenaTheme;
+  streaming_community_domain: string;
+  streaming_community_override: string;
+  streaming_community_domain_checked_at: number;
+  watch_party_nickname: string;
+  watch_party_custom_broker?: {
+    host: string;
+    port: number;
+    username: string;
+    has_password?: boolean;
+    password?: string;
+    clear_password?: boolean;
+  };
+  bookmarks_check_interval_min: number;
+}
+
+export interface ISourceHealth {
+  ok: boolean;
+  engine: string;
+  error?: string;
+}
+
+export interface ISettingsResponse {
+  ok: true;
+  settings: ISettingsData;
+  sources?: Record<string, ISourceHealth>;
+}
+
+/* --- Player target --- */
+export interface IPlayerTarget {
+  source: ScenaSource;
+  mediaId: string;
+  title: string;
+  subtitle?: string;
+  coverUrl?: string;
+  slug?: string;
+  mediaType?: string;
+  seasonNumber?: number;
+  episodeId?: number;
+  episodeNumber?: number;
+  lang?: string;
+  sportType?: number;
+  vodId?: string;
+  startPosSec?: number;
+  startPaused?: boolean;
+}
+
+/* --- Electron preload bridge --- */
+export interface IScenaElectronBridge {
+  getBackendInfo: () => Promise<IBackendInfo | IScenaApiError>;
+  onStartupStatus: (cb: (payload: IStartupStatus) => void) => () => void;
+  youtube: {
+    getHome: (tab?: YouTubeContentTab) => Promise<{ ok: true; tab?: string; videos: IYouTubeVideo[]; posts?: IYouTubePost[] } | IScenaApiError>;
+    search: (query: string, tab?: YouTubeContentTab | 'channels') => Promise<{ ok: true; query: string; tab?: string; videos: IYouTubeVideo[]; channels?: IYouTubeChannelSummary[]; posts?: IYouTubePost[] } | IScenaApiError>;
+    getChannel: (channelId: string, tab?: YouTubeContentTab) => Promise<{ ok: true; tab: string; channel: IYouTubeChannelSummary; videos: IYouTubeVideo[]; posts: IYouTubePost[] } | IScenaApiError>;
+    getSubscriptionsFeed: (tab?: YouTubeContentTab, force?: boolean) => Promise<{ ok: true; tab: string; subscriptions_count: number; videos: IYouTubeVideo[]; posts: IYouTubePost[] } | IScenaApiError>;
+    getState: () => Promise<IYouTubeStoreState | IScenaApiError>;
+    toggleSubscription: (channel: IYouTubeChannelSummary) => Promise<{ ok: true; subscribed: boolean; subscriptions: IYouTubeChannelSummary[] } | IScenaApiError>;
+    createPlaylist: (name: string) => Promise<{ ok: true; playlist: IYouTubePlaylist; playlists: IYouTubePlaylist[] } | IScenaApiError>;
+    deletePlaylist: (id: string) => Promise<{ ok: true; playlists: IYouTubePlaylist[] } | IScenaApiError>;
+    togglePlaylistVideo: (playlistId: string, video: IYouTubeVideo) => Promise<{ ok: true; added: boolean; playlists: IYouTubePlaylist[] } | IScenaApiError>;
+    clearHistory: (videoId?: string) => Promise<{ ok: true; history: IYouTubeVideo[] } | IScenaApiError>;
+    updateSettings: (patch: Partial<IYouTubeFreeTubeSettings>) => Promise<{ ok: true; settings: IYouTubeFreeTubeSettings } | IScenaApiError>;
+    importFromFreeTube: () => Promise<(IYouTubeStoreState & { imported: { subscriptions: number; playlists: number; history: number } }) | IScenaApiError>;
+    getStream: (videoId: string) => Promise<IYouTubeStream | IScenaApiError>;
+  };
+  copyText: (text: string) => Promise<boolean>;
+  openExternal?: (url: string) => Promise<boolean>;
+  showItemInFolder?: (filePath: string) => Promise<boolean>;
+  openPath?: (filePath: string) => Promise<boolean>;
+  setNativeTheme: (theme: ScenaTheme) => Promise<boolean>;
+  consumeDeepLink?: () => Promise<string | null>;
+  onDeepLink?: (cb: (url: string) => void) => () => void;
+}
+
+declare global {
+  interface Window {
+    scena?: IScenaElectronBridge;
+  }
+}
