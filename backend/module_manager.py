@@ -36,7 +36,7 @@ from .config import (
 # Chiave pubblica Ed25519 (base64, 32 byte raw) del catalogo ufficiale SCENA.
 # Generabile e aggiornabile via `scripts/release_tools.py keygen`; la chiave privata NON sta mai nel repo.
 CATALOG_PUBLIC_KEY_B64 = os.environ.get("SCENA_CATALOG_PUBKEY_B64", "").strip() or (
-    "0000000000000000000000000000000000000000000="
+    "KUrYGF08dyOcDU0s5/S83Y8NJOaKl1d0N3yq3LUi7Uk="
 )
 
 _RE_MOD_ID = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
