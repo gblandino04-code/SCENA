@@ -1,0 +1,36 @@
+# SCENA — Store & Moduli — PROGRESS
+
+- **Branch:** `store-modules` (tag baseline: `pre-store`)
+- **Fase corrente:** Fase 0 — Preparazione & Inventario (completata)
+
+## Inventario del codice per sorgente (Fase 0)
+
+| Sorgente | File backend / main | File frontend (core UI) | Dipendenze Python / npm | Risorse pesanti | Note / Parti condivise |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Core** | `backend/server.py`, `backend/config.py`, `backend/bookmarks.py`, `backend/cast_manager.py`, `backend/watch_party.py`, `electron/main.js`, `electron/preload.js` | `src/App.tsx`, `src/routes/`, `src/shared/`, `src/modules/home`, `src/modules/bookmarks`, `src/modules/watch-party`, `src/modules/settings`, `src/modules/player` | Python: `requests`, `urllib3`, `certifi`, `tzdata`, `cryptography`, `pycryptodomex`, `pillow` · npm: `react`, `react-router-dom`, `hls.js`, `zustand`, `@tanstack/react-query`, `lucide-react`, `electron` | Electron runtime (~192 MB) | `watch_party.py` importava `vendor/twixy/twixy_ui/watch_party.py` (trascina `tkinter`/`customtkinter`) — da staccare in Fase 1 |
+| **YouTube** (`youtube`) | `electron/youtube_service.js` | `src/modules/youtube/` | npm: `youtubei.js` (usato dal main Electron) | Nessuna (~2 MB JS) | Proxy media locale in `backend/server.py` (`/api/v1/proxy/media`, `/api/v1/proxy/hls`); fallback iframe non sincronizzato nel Watch Party (fix Fase 3) |
+| **Twitch** (`twitch`) | `backend/twitch_adapter.py`, `backend/twitch_chat.py`, `vendor/twixy/xtra_gui_core.pyc`, `vendor/twixy/emote_engine.py`, `vendor/twixy/twixy_ui/irc_chat.py` | `src/modules/twitch/` | Python: `requests`, `pycryptodomex`, `vlc` (solo import legacy in `xtra_gui_core.pyc`, NON usato da SCENA) | `ffmpeg.exe` (217 MB full → solo per Clip Studio remux; essentials ~80 MB) | Bug noto: `libvlc.dll` mancante su PC senza VLC (fix Fase 5) |
+| **Sport** (`sport`) | `backend/sport_adapter.py`, `vendor/vazn/vazn_gui.py`, `vendor/vazn/match_ranking.py`, `vendor/vazn/sports_data/` | `src/modules/sport/` | Python: `requests`, `difflib`, `tzdata`, `zoneinfo` | `logos_clean` (12.599 PNG, 72,85 MB → da impacchettare in `logos_clean.zip` `ZIP_STORED` dentro il modulo sport) | `vazn_gui.py` ha import top-level `vlc`/`tkinter`/`customtkinter` da isolare/stubbare |
+| **Anime** (`anime`) | `backend/anime_union.py` | `src/modules/anime/` | Python: `requests`, `zoneinfo`, `tzdata` | Nessuna | Solo HTTP/API + proxy HLS del core |
+| **Film & Serie TV** (`movies_tv`) | `backend/streaming_community.py` | `src/modules/movies-tv/` | Python: `requests` | Nessuna | `rewrite_m3u8_for_proxy` è condivisa col proxy HLS del core; schermo nero su 2° PC da diagnosticare (Fase 5) |
+
+## Stato fasi
+- [x] **Fase 0** — Tag `pre-store`, branch `store-modules`, inventario, 5 icone app in `public/app-icons/`, `PROGRESS.md`
+- [ ] **Fase 1** — Staccare Watch Party dal vendor (`backend/wp_proto.py`), rimuovere `tkinter`/`customtkinter`/`vlc`/`Cryptodome.SelfTest` da `scena_backend.spec`
+- [ ] **Fase 2** — Contratto moduli (`manifest.json`), loader backend (`backend/module_manager.py`), `docs/MODULE_TEMPLATE`
+- [ ] **Fase 3** — Modulo pilota YouTube + sync iframe `enablejsapi=1` + pannello diagnostico player
+- [ ] **Fase 4** — Store, catalogo remoto firmato Ed25519, Home vuota launcher, restyling viola 3 temi + 5 card icone
+- [ ] **Fase 5** — Migrazione moduli Twitch (`libvlc` fix + FFmpeg check), Anime, Film/Serie TV (diagnostica), Sport (`logos_clean.zip` + sync `selectedSportStreamIndex`)
+- [ ] **Fase 6** — Watch Party integrato con versioni moduli (`Installa il modulo X` / `Aggiorna SCENA`)
+- [ ] **Fase 7** — Link HTTPS cliccabile (`docs/join.html` GitHub Pages) + protocollo NSIS + validazione whitelist & cambio stanza
+- [ ] **Fase 8** — Auto-updater del Core (`electron-updater` + GitHub Releases, mai durante Watch Party attivo)
+- [ ] **Fase 9** — Strumenti di rilascio (`scripts/release_tools.py`) + `RELEASE.md`
+- [ ] **Fase 10** — Build installer Core leggero (<150 MB, <2000 file), audit sicurezza (`npm audit`, `pip-audit`, no segreti), verifica finale
+
+## Test eseguiti
+- Fase 0: `npm run typecheck` (PASS), `py -3.12 tests/test_watchparty_security.py` (`ALL_SECURITY_TESTS_PASSED`)
+
+## Problemi aperti
+- Twitch `libvlc.dll` su PC senza VLC (Fase 5)
+- Film & Serie TV schermo nero su 2° PC (diagnostica Fase 5)
+- YouTube leader sync in modalità iframe (Fase 3)
