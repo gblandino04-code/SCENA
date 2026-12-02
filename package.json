@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.4",
+    "electron-updater": "^6.8.11",
     "hls.js": "^1.5.20",
     "lucide-react": "^1.85.0",
     "react": "^19.3.1",
@@ -47,13 +48,27 @@
     "productName": "SCENA",
     "copyright": "SCENA",
     "compression": "normal",
-    "electronLanguages": ["it", "en-US"],
+    "electronLanguages": [
+      "it",
+      "en-US"
+    ],
     "asar": true,
-    "asarUnpack": ["**/*.node"],
+    "asarUnpack": [
+      "**/*.node"
+    ],
     "protocols": [
       {
         "name": "SCENA WatchParty",
-        "schemes": ["scena"]
+        "schemes": [
+          "scena"
+        ]
+      }
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "gblandino04-code",
+        "repo": "SCENA"
       }
     ],
     "directories": {
@@ -69,27 +84,43 @@
       {
         "from": "build_assets/backend/scena_backend",
         "to": "backend/scena_backend",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       },
       {
         "from": "build_assets/logos_clean",
         "to": "logos_clean",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       },
       {
         "from": "build_assets/bin",
         "to": "bin",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       },
       {
         "from": "vendor/twixy",
         "to": "vendor/twixy",
-        "filter": ["**/*", "!**/__pycache__/**", "!**/*.log"]
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!**/*.log"
+        ]
       },
       {
         "from": "vendor/vazn",
         "to": "vendor/vazn",
-        "filter": ["**/*", "!**/__pycache__/**", "!logos_clean/**", "!.sports_cache/**", "!**/*.log"]
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!logos_clean/**",
+          "!.sports_cache/**",
+          "!**/*.log"
+        ]
       },
       {
         "from": "build_assets/logo.ico",
@@ -105,11 +136,15 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         },
         {
           "target": "dir",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ]
     },

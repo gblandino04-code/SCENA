@@ -36,6 +36,15 @@ contextBridge.exposeInMainWorld('scena', {
   },
   reloadElectronModules: () => ipcRenderer.invoke('scena:reload-electron-modules'),
   pickModuleZip: () => ipcRenderer.invoke('scena:pick-module-zip'),
+  setWatchPartyActive: (active) => ipcRenderer.invoke('scena:set-watchparty-active', Boolean(active)),
+  getCoreUpdateStatus: () => ipcRenderer.invoke('scena:get-core-update-status'),
+  checkCoreUpdate: () => ipcRenderer.invoke('scena:check-core-update'),
+  installCoreUpdate: () => ipcRenderer.invoke('scena:install-core-update'),
+  onCoreUpdateStatus: (callback) => {
+    const listener = (_ev, payload) => callback(payload);
+    ipcRenderer.on('scena:core-update-status', listener);
+    return () => ipcRenderer.removeListener('scena:core-update-status', listener);
+  },
 });
 
 contextBridge.exposeInMainWorld('scenaSpike', {

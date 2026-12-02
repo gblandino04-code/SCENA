@@ -9,7 +9,15 @@ const { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, session, sh
 const { spawn } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
+
+let autoUpdater = null;
+try {
+  ({ autoUpdater } = require('electron-updater'));
+} catch (_) {
+  autoUpdater = null;
+}
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const BACKEND_TOKEN = crypto.randomBytes(32).toString('hex');
@@ -98,6 +106,129 @@ let pyProc = null;
 let backendReadyPromise = null;
 let backendInfo = null;
 let pendingDeepLinkUrl = null;
+let watchPartyActive = false;
+let coreUpdateTimer = null;
+let coreUpdateState = {
+  status: 'idle',
+  currentVersion: app.getVersion() || '0.1.0',
+  availableVersion: '',
+  progress: 0,
+  message: '',
+};
+
+function broadcastCoreUpdateState(patch) {
+  coreUpdateState = {
+    ...coreUpdateState,
+    currentVersion: app.getVersion() || '0.1.0',
+    ...patch,
+  };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('scena:core-update-status', coreUpdateState);
+  }
+}
+
+function isWatchPartyActiveAsync() {
+  if (watchPartyActive) return Promise.resolve(true);
+  if (!backendInfo || !backendInfo.port || !backendInfo.token) {
+    return Promise.resolve(false);
+  }
+  return new Promise((resolve) => {
+    const req = http.get(
+      {
+        hostname: '127.0.0.1',
+        port: backendInfo.port,
+        path: '/api/v1/watchparty/state',
+        headers: { 'X-Scena-Token': backendInfo.token },
+        timeout: 1500,
+      },
+      (res) => {
+        let body = '';
+        res.on('data', (chunk) => {
+          body += chunk.toString('utf-8');
+        });
+        res.on('end', () => {
+          try {
+            const parsed = JSON.parse(body);
+            resolve(Boolean(parsed && parsed.room_code && parsed.status && parsed.status !== 'disconnected'));
+          } catch (_) {
+            resolve(false);
+          }
+        });
+      }
+    );
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
+
+function setupCoreAutoUpdater() {
+  if (!app.isPackaged || !autoUpdater) {
+    broadcastCoreUpdateState({
+      status: 'dev',
+      message: 'Auto-updater attivo solo nella build installata (.exe).',
+    });
+    return;
+  }
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.allowPrerelease = false;
+
+  autoUpdater.on('checking-for-update', () => {
+    broadcastCoreUpdateState({ status: 'checking', message: 'Controllo aggiornamenti SCENA…' });
+  });
+  autoUpdater.on('update-available', (info) => {
+    const ver = String(info?.version || '');
+    broadcastCoreUpdateState({
+      status: 'available',
+      availableVersion: ver,
+      progress: 0,
+      message: ver ? `Nuova versione SCENA ${ver} trovata. Download in corso…` : 'Aggiornamento trovato…',
+    });
+  });
+  autoUpdater.on('download-progress', (prog) => {
+    const pct = Math.max(0, Math.min(100, Math.round(Number(prog?.percent || 0))));
+    broadcastCoreUpdateState({
+      status: 'downloading',
+      progress: pct,
+      message: `Download aggiornamento SCENA (${pct}%)…`,
+    });
+  });
+  autoUpdater.on('update-downloaded', (info) => {
+    const ver = String(info?.version || coreUpdateState.availableVersion || '');
+    broadcastCoreUpdateState({
+      status: 'downloaded',
+      availableVersion: ver,
+      progress: 100,
+      message: ver
+        ? `SCENA ${ver} scaricato. Riavvia quando vuoi (mai forzato durante un Watch Party).`
+        : 'Aggiornamento scaricato. Pronto al riavvio.',
+    });
+  });
+  autoUpdater.on('update-not-available', () => {
+    broadcastCoreUpdateState({
+      status: 'not-available',
+      availableVersion: '',
+      progress: 0,
+      message: 'SCENA è già aggiornato all’ultima versione.',
+    });
+  });
+  autoUpdater.on('error', (err) => {
+    broadcastCoreUpdateState({
+      status: 'error',
+      message: err?.message ? `Controllo aggiornamenti non riuscito: ${err.message}` : 'Errore controllo aggiornamenti.',
+    });
+  });
+
+  setTimeout(() => {
+    autoUpdater.checkForUpdates().catch(() => {});
+  }, 12_000);
+  coreUpdateTimer = setInterval(() => {
+    autoUpdater.checkForUpdates().catch(() => {});
+  }, 6 * 60 * 60 * 1000);
+}
 
 function extractWatchPartyDeepLink(argv) {
   if (!Array.isArray(argv)) return null;
@@ -424,6 +555,56 @@ function registerIpc() {
     pendingDeepLinkUrl = null;
     return url;
   });
+
+  ipcMain.handle('scena:set-watchparty-active', (_ev, active) => {
+    watchPartyActive = Boolean(active);
+    return true;
+  });
+
+  ipcMain.handle('scena:get-core-update-status', () => coreUpdateState);
+
+  ipcMain.handle('scena:check-core-update', async () => {
+    if (!app.isPackaged || !autoUpdater) {
+      broadcastCoreUpdateState({
+        status: 'dev',
+        message: 'Auto-updater attivo solo nella build installata (.exe).',
+      });
+      return { ok: true, state: coreUpdateState };
+    }
+    try {
+      await autoUpdater.checkForUpdates();
+      return { ok: true, state: coreUpdateState };
+    } catch (err) {
+      broadcastCoreUpdateState({
+        status: 'error',
+        message: err?.message || String(err),
+      });
+      return { ok: false, state: coreUpdateState, message: coreUpdateState.message };
+    }
+  });
+
+  ipcMain.handle('scena:install-core-update', async () => {
+    const wpBusy = await isWatchPartyActiveAsync();
+    if (wpBusy) {
+      return {
+        ok: false,
+        blockedByWatchParty: true,
+        message: 'Aggiornamento rimandato: non è possibile riavviare SCENA mentre sei in una stanza Watch Party.',
+      };
+    }
+    if (!app.isPackaged || !autoUpdater || coreUpdateState.status !== 'downloaded') {
+      return {
+        ok: false,
+        blockedByWatchParty: false,
+        message: 'Nessun aggiornamento scaricato pronto per l’installazione.',
+      };
+    }
+    stopBackend();
+    setImmediate(() => {
+      autoUpdater.quitAndInstall(false, true);
+    });
+    return { ok: true };
+  });
 }
 
 function setupYouTubeEmbedReferer() {
@@ -450,6 +631,7 @@ if (gotTheLock) {
     registerDeepLinkProtocol();
     setupYouTubeEmbedReferer();
     registerIpc();
+    setupCoreAutoUpdater();
     startBackend().catch(() => {});
     createMainWindow();
 
@@ -462,6 +644,10 @@ if (gotTheLock) {
 }
 
 app.on('before-quit', () => {
+  if (coreUpdateTimer) {
+    clearInterval(coreUpdateTimer);
+    coreUpdateTimer = null;
+  }
   stopBackend();
 });
 

@@ -1,7 +1,8 @@
 import { type FormEvent, useEffect, useState } from 'react';
-import { RefreshCw, Save } from 'lucide-react';
+import { Download, RefreshCw, Save } from 'lucide-react';
+import { useWatchPartyState } from '@/modules/watch-party';
 import { useAppShellStore } from '@/shared/store/appShell.store';
-import type { ScenaTheme } from '@/shared/types/scena.types';
+import type { ICoreUpdateStatus, ScenaTheme } from '@/shared/types/scena.types';
 import { useSettings, useSettingsMutations } from '../../hooks/useSettings';
 import { useSettingsUiStore } from '../../stores/settings.store';
 import styles from './settings-main.module.css';
@@ -30,6 +31,7 @@ export function SettingsPage() {
   const setStatusMessage = useSettingsUiStore((s) => s.setStatusMessage);
 
   const { data } = useSettings();
+  const { data: wpState } = useWatchPartyState();
   const { updateSettings, refreshDomainFromTelegram } = useSettingsMutations();
   const [brokerHost, setBrokerHost] = useState('');
   const [brokerPort, setBrokerPort] = useState('8883');
@@ -39,6 +41,35 @@ export function SettingsPage() {
   const [wpLinkBase, setWpLinkBase] = useState('');
   const [catalogUrl, setCatalogUrl] = useState('');
   const [linksNotice, setLinksNotice] = useState('');
+  const [coreUpdate, setCoreUpdate] = useState<ICoreUpdateStatus | null>(null);
+  const [coreUpdateBusy, setCoreUpdateBusy] = useState(false);
+  const [coreUpdateFeedback, setCoreUpdateFeedback] = useState('');
+  const isInActiveWatchParty = Boolean(wpState && wpState.room_code && wpState.status !== 'disconnected');
+
+  useEffect(() => {
+    window.scena?.getCoreUpdateStatus?.().then((st) => setCoreUpdate(st)).catch(() => {});
+    return window.scena?.onCoreUpdateStatus?.((st) => setCoreUpdate(st));
+  }, []);
+
+  const handleCheckCoreUpdate = async () => {
+    setCoreUpdateBusy(true);
+    setCoreUpdateFeedback('');
+    try {
+      const res = await window.scena?.checkCoreUpdate?.();
+      if (res?.state) setCoreUpdate(res.state);
+      if (res && !res.ok && res.message) setCoreUpdateFeedback(res.message);
+    } finally {
+      setCoreUpdateBusy(false);
+    }
+  };
+
+  const handleInstallCoreUpdate = async () => {
+    setCoreUpdateFeedback('');
+    const res = await window.scena?.installCoreUpdate?.();
+    if (res && !res.ok && res.message) {
+      setCoreUpdateFeedback(res.message);
+    }
+  };
 
   useEffect(() => {
     if (data?.settings) {
@@ -299,6 +330,45 @@ export function SettingsPage() {
           </div>
         </form>
         {linksNotice ? <p className={styles.notice}>{linksNotice}</p> : null}
+      </section>
+
+      <section className={`ft-card ${styles.section}`}>
+        <h2>Aggiornamenti Core SCENA</h2>
+        <p className={styles.helper}>
+          Controlla gli aggiornamenti dell&apos;applicazione principale da GitHub Releases. Un aggiornamento non interrompe mai una sessione Watch Party attiva.
+        </p>
+        <div className={styles.row} style={{ flexWrap: 'wrap' }}>
+          <span className={styles.domainBadge}>
+            Versione Core: v{coreUpdate?.currentVersion || '0.1.0'}
+          </span>
+          <button
+            type="button"
+            className="sc-btn-secondary"
+            onClick={handleCheckCoreUpdate}
+            disabled={coreUpdateBusy || coreUpdate?.status === 'checking' || coreUpdate?.status === 'downloading'}
+          >
+            <RefreshCw size={15} />
+            {coreUpdateBusy || coreUpdate?.status === 'checking'
+              ? 'Controllo…'
+              : coreUpdate?.status === 'downloading'
+                ? `Download ${coreUpdate.progress}%…`
+                : 'Controlla aggiornamenti SCENA'}
+          </button>
+          {coreUpdate?.status === 'downloaded' ? (
+            <button
+              type="button"
+              className="sc-btn-primary"
+              disabled={isInActiveWatchParty}
+              title={isInActiveWatchParty ? 'Esci dalla stanza Watch Party per riavviare' : undefined}
+              onClick={handleInstallCoreUpdate}
+            >
+              <Download size={15} />
+              Riavvia e aggiorna {coreUpdate.availableVersion ? `a v${coreUpdate.availableVersion}` : ''}
+            </button>
+          ) : null}
+        </div>
+        {coreUpdate?.message ? <p className={styles.notice}>{coreUpdate.message}</p> : null}
+        {coreUpdateFeedback ? <p className={styles.notice}>{coreUpdateFeedback}</p> : null}
       </section>
 
       <section className={`ft-card ${styles.section}`}>

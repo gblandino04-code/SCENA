@@ -833,6 +833,14 @@ export interface IPlayerTarget {
   startPaused?: boolean;
 }
 
+export interface ICoreUpdateStatus {
+  status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'not-available' | 'error' | 'dev' | string;
+  currentVersion: string;
+  availableVersion: string;
+  progress: number;
+  message: string;
+}
+
 /* --- Electron preload bridge --- */
 export interface IScenaElectronBridge {
   getBackendInfo: () => Promise<IBackendInfo | IScenaApiError>;
@@ -861,6 +869,11 @@ export interface IScenaElectronBridge {
   onDeepLink?: (cb: (url: string) => void) => () => void;
   reloadElectronModules?: () => Promise<{ ok: boolean; youtubeLoaded?: boolean }>;
   pickModuleZip?: () => Promise<{ ok: boolean; filePath?: string; canceled?: boolean }>;
+  setWatchPartyActive?: (active: boolean) => Promise<boolean>;
+  getCoreUpdateStatus?: () => Promise<ICoreUpdateStatus>;
+  checkCoreUpdate?: () => Promise<{ ok: boolean; state?: ICoreUpdateStatus; message?: string }>;
+  installCoreUpdate?: () => Promise<{ ok: boolean; blockedByWatchParty?: boolean; message?: string }>;
+  onCoreUpdateStatus?: (cb: (status: ICoreUpdateStatus) => void) => () => void;
 }
 
 declare global {

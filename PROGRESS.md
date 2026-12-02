@@ -1,7 +1,7 @@
 # SCENA — Store & Moduli — PROGRESS
 
 - **Branch:** `store-modules` (tag baseline: `pre-store`)
-- **Fase corrente:** Fase 7 — Link HTTPS cliccabile Watch Party e validazione whitelist (completata) -> avvio Fase 8
+- **Fase corrente:** Fase 8 — Auto-updater del Core (`electron-updater` + GitHub Releases) (completata) -> avvio Fase 9
 
 ## Inventario del codice per sorgente (Fase 0)
 
@@ -23,7 +23,7 @@
 - [x] **Fase 5** — Migrazione moduli Twitch (`libvlc` fix + FFmpeg check), Anime, Film/Serie TV (diagnostica), Sport (`logos_clean.zip` + sync `selectedSportStreamIndex`)
 - [x] **Fase 6** — Watch Party integrato con versioni moduli (`Installa il modulo X` / `Aggiorna SCENA`)
 - [x] **Fase 7** — Link HTTPS cliccabile (`docs/join.html` GitHub Pages) + protocollo NSIS + validazione whitelist & cambio stanza
-- [ ] **Fase 8** — Auto-updater del Core (`electron-updater` + GitHub Releases, mai durante Watch Party attivo)
+- [x] **Fase 8** — Auto-updater del Core (`electron-updater` + GitHub Releases, mai durante Watch Party attivo)
 - [ ] **Fase 9** — Strumenti di rilascio (`scripts/release_tools.py`) + `RELEASE.md`
 - [ ] **Fase 10** — Build installer Core leggero (<150 MB, <2000 file), audit sicurezza (`npm audit`, `pip-audit`, no segreti), verifica finale
 
@@ -36,6 +36,7 @@
 - Fase 5: `py -3.12 tests/test_modules_phase5.py` (`ALL_PHASE5_MODULE_TESTS_PASSED` — verificato Twitch & Sport senza `libvlc.dll`/`tkinter`/`customtkinter`, Core vuoto con 0 moduli, lettura `logos_clean.zip` `ZIP_STORED`), `test_module_manager.py` (PASS), `test_watchparty_security.py` (PASS), `npm run typecheck` (PASS)
 - Fase 6: `py -3.12 tests/test_watchparty_security.py` (`ALL_SECURITY_TESTS_PASSED` incluso `module_version`/`watchparty_protocol` e sorgenti dinamiche validate), `test_module_manager.py` (PASS), `test_modules_phase5.py` (PASS), `npm run typecheck` (PASS)
 - Fase 7: `node -c electron/main.js`, `py -3.12 tests/test_watchparty_security.py` (`ALL_SECURITY_TESTS_PASSED` inclusi deep-link whitelist, frammento HTTPS `#`, `Marco & Co.`, verifica `docs/join.html` `no-referrer`/`noindex`/no `innerHTML`), `test_module_manager.py` (PASS), `test_modules_phase5.py` (PASS), `npm run typecheck` (PASS)
+- Fase 8: `node -c electron/main.js`, `node -c electron/preload.js`, `npm run typecheck` (PASS), `test_watchparty_security.py` (PASS), `test_module_manager.py` (PASS), `test_modules_phase5.py` (PASS)
 
 ## Problemi aperti
 - Twitch `libvlc.dll` su PC senza VLC (Fase 5)

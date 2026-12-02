@@ -18,7 +18,7 @@ import { scenaClient } from '@/shared/api-client/scenaClient';
 import { AppShell } from '@/shared/components/AppShell';
 import { StartupScreen } from '@/shared/components/StartupScreen';
 import { applyThemeToDocument, useAppShellStore } from '@/shared/store/appShell.store';
-import type { IWatchPartyMedia, ScenaSource, ScenaTheme } from '@/shared/types/scena.types';
+import type { ICoreUpdateStatus, IWatchPartyMedia, ScenaSource, ScenaTheme } from '@/shared/types/scena.types';
 import { AppRoutes } from '@/routes/AppRoutes';
 
 const queryClient = new QueryClient({
@@ -98,12 +98,24 @@ function ScenaWorkspace() {
   const { joinRoom, leaveRoom } = useWatchPartyActions();
   const [pendingDeepLink, setPendingDeepLink] = useState<ParsedWatchPartyDeepLink | null>(null);
   const [wpModulePrompt, setWpModulePrompt] = useState<WatchPartyMediaCheck | null>(null);
+  const [coreUpdate, setCoreUpdate] = useState<ICoreUpdateStatus | null>(null);
+  const [coreUpdateDismissed, setCoreUpdateDismissed] = useState(false);
   const isInActiveRoom = Boolean(wpState && wpState.room_code && wpState.status !== 'disconnected');
   const [wpInstallError, setWpInstallError] = useState<string | null>(null);
   const storeOverviewRef = useRef(storeOverview);
   useEffect(() => {
     storeOverviewRef.current = storeOverview;
   }, [storeOverview]);
+  useEffect(() => {
+    window.scena?.setWatchPartyActive?.(isInActiveRoom).catch(() => {});
+  }, [isInActiveRoom]);
+  useEffect(() => {
+    window.scena?.getCoreUpdateStatus?.().then((st) => setCoreUpdate(st)).catch(() => {});
+    return window.scena?.onCoreUpdateStatus?.((st) => {
+      setCoreUpdate(st);
+      if (st.status === 'downloaded') setCoreUpdateDismissed(false);
+    });
+  }, []);
   useWatchPartySseBridge(backendReady);
 
   useEffect(() => {
@@ -222,6 +234,45 @@ function ScenaWorkspace() {
       storeOverview={storeOverview}
       onThemeChange={handleThemeChange}
     >
+      {coreUpdate?.status === 'downloaded' && !coreUpdateDismissed ? (
+        <div
+          role="status"
+          className="ft-card"
+          style={{
+            margin: '0 0 14px',
+            padding: '12px 16px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+            borderColor: 'var(--accent)',
+          }}
+        >
+          <span style={{ fontSize: 13.5 }}>
+            <strong>Aggiornamento SCENA {coreUpdate.availableVersion ? `v${coreUpdate.availableVersion}` : ''} pronto.</strong>{' '}
+            {isInActiveRoom
+              ? 'Sei in un Watch Party attivo: il riavvio è sospeso finché non esci dalla stanza.'
+              : 'Puoi riavviare ora o applicarlo alla chiusura.'}
+          </span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="sc-btn-secondary" onClick={() => setCoreUpdateDismissed(true)}>
+              Più tardi
+            </button>
+            <button
+              type="button"
+              className="sc-btn-primary"
+              disabled={isInActiveRoom}
+              title={isInActiveRoom ? 'Esci prima dal Watch Party per riavviare e aggiornare' : undefined}
+              onClick={() => {
+                window.scena?.installCoreUpdate?.().catch(() => {});
+              }}
+            >
+              Riavvia e aggiorna
+            </button>
+          </div>
+        </div>
+      ) : null}
       <AppRoutes />
       {pendingDeepLink ? (
         <div
