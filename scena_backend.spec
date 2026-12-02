@@ -10,14 +10,10 @@ hiddenimports = [
     "backend",
     "backend.server",
     "backend.config",
-    "backend.anime_union",
-    "backend.streaming_community",
-    "backend.twitch_adapter",
-    "backend.twitch_chat",
-    "backend.sport_adapter",
     "backend.bookmarks",
     "backend.cast_manager",
     "backend.watch_party",
+    "backend.wp_proto",
     "zoneinfo",
     "tzdata",
     "requests",
@@ -28,14 +24,7 @@ hiddenimports = [
     "PIL",
     "PIL.Image",
     "PIL.ImageDraw",
-    "PIL.ImageTk",
     "PIL.ImageFilter",
-    "tkinter",
-    "tkinter.font",
-    "tkinter.messagebox",
-    "tkinter.filedialog",
-    "customtkinter",
-    "vlc",
     "xml.etree.ElementTree",
     "xml.dom",
     "xml.sax",
@@ -52,18 +41,22 @@ hiddenimports = [
     "sqlite3",
     "unicodedata",
     "webbrowser",
+    "zipfile",
 ]
 
-for pkg in ("Cryptodome", "cryptography", "requests", "urllib3", "customtkinter", "PIL"):
+for pkg in ("Cryptodome", "cryptography", "requests", "urllib3", "PIL"):
     try:
-        hiddenimports += collect_submodules(pkg)
+        subs = collect_submodules(pkg)
+        if pkg == "Cryptodome":
+            subs = [m for m in subs if not m.startswith("Cryptodome.SelfTest")]
+        hiddenimports += subs
     except Exception:
         pass
 
 datas = []
 binaries = []
 
-for pkg in ("certifi", "tzdata", "customtkinter"):
+for pkg in ("certifi", "tzdata"):
     try:
         datas += collect_data_files(pkg)
     except Exception:
@@ -86,7 +79,19 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["pytest", "unittest", "matplotlib", "numpy", "scipy", "pandas"],
+    excludes=[
+        "pytest",
+        "unittest",
+        "matplotlib",
+        "numpy",
+        "scipy",
+        "pandas",
+        "tkinter",
+        "_tkinter",
+        "customtkinter",
+        "vlc",
+        "Cryptodome.SelfTest",
+    ],
     noarchive=False,
 )
 

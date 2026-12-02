@@ -22,13 +22,11 @@ import urllib.parse
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from .config import ensure_vendor_paths, load_local_config
+from .config import load_local_config
 
-ensure_vendor_paths()
-
-# Import crittografia (HKDF, AEAD Encrypt-then-MAC, Ed25519) e framing MQTT dal vendor locale
-from twixy_ui import watch_party as _tw_wp  # type: ignore  # noqa: E402
-from twixy_ui.irc_chat import _connect_tcp_prefer_ipv4  # type: ignore  # noqa: E402
+# Primitive crittografiche (HKDF, Encrypt-then-MAC, Ed25519) e framing MQTT/WSS core (zero dipendenze UI)
+from . import wp_proto as _tw_wp
+from .wp_proto import _connect_tcp_prefer_ipv4
 
 SCENA_HKDF_SALT = b"scena-watch-party-hkdf-salt-v1"
 ALLOWED_SOURCES = frozenset(("youtube", "twitch", "sport", "anime", "movies_tv"))
