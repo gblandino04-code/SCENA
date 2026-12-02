@@ -147,3 +147,61 @@
   font-size: 11px;
   font-weight: 500;
 }
+
+.historyRowControls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.switchWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 44px;
+  height: 24px;
+  cursor: pointer;
+}
+
+.switchInput {
+  opacity: 0;
+  width: 0;
+  height: 0;
+  position: absolute;
+}
+
+.switchSlider {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.35);
+  border: 1px solid var(--border-subtle-color);
+  transition: background 160ms ease, border-color 160ms ease;
+}
+
+.switchSlider::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  transition: transform 160ms ease;
+}
+
+.switchInput:checked + .switchSlider {
+  background: linear-gradient(135deg, #7c3aed, #a855f7);
+  border-color: var(--purple-outline-hover);
+}
+
+.switchInput:checked + .switchSlider::before {
+  transform: translateX(20px);
+}
+
+.switchInput:focus-visible + .switchSlider {
+  box-shadow: 0 0 0 2px var(--accent-fg);
+}

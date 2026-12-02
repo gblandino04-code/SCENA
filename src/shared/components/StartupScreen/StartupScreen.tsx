@@ -1,3 +1,4 @@
+import { useAppShellStore } from '@/shared/store/appShell.store';
 import styles from './StartupScreen.module.css';
 
 interface IStartupScreenProps {
@@ -8,11 +9,13 @@ interface IStartupScreenProps {
 }
 
 export function StartupScreen({ message, progress, error, onRetry }: IStartupScreenProps) {
+  const theme = useAppShellStore((s) => s.theme);
+  const wordmarkSrc = theme === 'light' ? './scritta_SCENA_black.png' : './scritta_SCENA.webp';
   return (
     <div className={styles.overlay} role="status" aria-live="polite">
       <div className={styles.brandRow}>
         <img className={styles.logo} src="./logo.png" alt="Logo SCENA" width={64} height={64} />
-        <img className={styles.wordmark} src="./scritta_SCENA.webp" alt="SCENA" height={28} />
+        <img className={styles.wordmark} src={wordmarkSrc} alt="SCENA" height={28} />
       </div>
 
       {!error ? (

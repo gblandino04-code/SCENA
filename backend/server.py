@@ -30,6 +30,7 @@ from .config import (
 )
 from .hls_utils import rewrite_m3u8_for_proxy
 from .module_manager import ModuleError, ModuleManager
+from .watch_history import WatchHistoryManager
 from .watch_party import ScenaWatchPartySession, parse_custom_broker
 
 
@@ -138,6 +139,7 @@ class ScenaBackendServer:
         self._proxy_tls = threading.local()
 
         self.module_manager = ModuleManager()
+        self.watch_history = WatchHistoryManager()
         self.bookmarks = BookmarkManager(
             lambda: self.module_manager.get_adapter("movies_tv"),
             lambda: self.module_manager.get_adapter("anime"),
@@ -418,6 +420,7 @@ class ScenaBackendServer:
                                 "store_catalog_url": cfg.get("store_catalog_url", ""),
                                 "store_channel": cfg.get("store_channel", "stable"),
                                 "bookmarks_check_interval_min": cfg.get("bookmarks_check_interval_min", 15),
+                                "history_enabled": app.watch_history.get_enabled_map(),
                             },
                             "sources": {
                                 "youtube": app._safe_source_health("youtube", "YouTube"),
@@ -1007,6 +1010,12 @@ class ScenaBackendServer:
                                 return
 
                     # --- Global Cast (Smart TV DLNA, Firestick ADB, Kodi, LAN URL) ---
+                    if path == "/api/v1/history":
+                        src = (qs.get("source") or [""])[0].strip().lower()
+                        limit = int((qs.get("limit") or ["250"])[0] or 250)
+                        self._send_json(200, app.watch_history.list_items(source=src, limit=limit))
+                        return
+
                     if path == "/api/v1/cast/status":
                         self._send_json(200, app.cast_manager.get_status())
                         return
@@ -1143,6 +1152,11 @@ class ScenaBackendServer:
                                 cfg["watch_party_custom_broker"] = str(raw_cb or "").strip()
                         if "bookmarks_check_interval_min" in body:
                             cfg["bookmarks_check_interval_min"] = max(5, int(body["bookmarks_check_interval_min"] or 15))
+                        if "history_enabled" in body and isinstance(body["history_enabled"], dict):
+                            cur_he = dict(app.watch_history.get_enabled_map())
+                            for k, v in body["history_enabled"].items():
+                                cur_he[str(k).strip().lower()] = bool(v)
+                            cfg["history_enabled"] = cur_he
                         save_local_config(cfg)
                         if "streaming_community_override" in body:
                             sc_ad = app.module_manager.get_adapter("movies_tv")
@@ -1165,8 +1179,18 @@ class ScenaBackendServer:
                                 "store_catalog_url": cfg.get("store_catalog_url", ""),
                                 "store_channel": cfg.get("store_channel", "stable"),
                                 "bookmarks_check_interval_min": cfg.get("bookmarks_check_interval_min", 15),
+                                "history_enabled": app.watch_history.get_enabled_map(),
                             },
                         })
+                        return
+
+                    # --- Cronologia visualizzazioni ---
+                    if path == "/api/v1/history/record":
+                        self._send_json(200, app.watch_history.record(body))
+                        return
+
+                    if path == "/api/v1/history/clear":
+                        self._send_json(200, app.watch_history.clear(str(body.get("source") or "")))
                         return
 
                     # --- Bookmarks ---
@@ -1345,6 +1369,10 @@ class ScenaBackendServer:
                     if path.startswith("/api/v1/bookmarks/"):
                         bm_id = urllib.parse.unquote(path[len("/api/v1/bookmarks/") :])
                         self._send_json(200, app.bookmarks.remove(bm_id))
+                        return
+                    if path.startswith("/api/v1/history/"):
+                        hid = urllib.parse.unquote(path[len("/api/v1/history/") :])
+                        self._send_json(200, app.watch_history.remove(hid))
                         return
                     if path.startswith("/api/v1/cast/manual/"):
                         ip_val = urllib.parse.unquote(path[len("/api/v1/cast/manual/") :])

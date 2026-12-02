@@ -53,10 +53,18 @@ elif IS_FROZEN:
 else:
     MODULES_DIR = DATA_DIR / "modules"
 
-CORE_VERSION = os.environ.get("SCENA_CORE_VERSION", "").strip() or "0.1.0"
+CORE_VERSION = os.environ.get("SCENA_CORE_VERSION", "").strip() or "0.1.1"
 WATCHPARTY_PROTOCOL = 1
 DEFAULT_CATALOG_URL = "https://github.com/gblandino04-code/SCENA/releases/latest/download/index.json"
 DEFAULT_WP_LINK_BASE_URL = "https://gblandino04-code.github.io/SCENA/join.html"
+
+DEFAULT_HISTORY_ENABLED: Dict[str, bool] = {
+    "youtube": True,
+    "twitch": True,
+    "anime": True,
+    "movies_tv": True,
+    "sport": True,
+}
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "theme": "dark",
@@ -69,6 +77,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "store_catalog_url": "",
     "store_channel": "stable",
     "store_seen_apps": [],
+    "history_enabled": dict(DEFAULT_HISTORY_ENABLED),
     "twitch_oauth_token": "",
     "twitch_refresh_token": "",
     "twitch_client_id": "",
@@ -122,6 +131,12 @@ def load_local_config() -> Dict[str, Any]:
             pass
     if not isinstance(cfg.get("twitch_favorites"), list):
         cfg["twitch_favorites"] = []
+    raw_he = cfg.get("history_enabled")
+    merged_he = dict(DEFAULT_HISTORY_ENABLED)
+    if isinstance(raw_he, dict):
+        for k, v in raw_he.items():
+            merged_he[str(k).strip().lower()] = bool(v)
+    cfg["history_enabled"] = merged_he
     if not cfg.get("twitch_stream_mode_user_set") and cfg.get("twitch_stream_mode") == "proxy_first":
         cfg["twitch_stream_mode"] = "direct_embed"
     return cfg

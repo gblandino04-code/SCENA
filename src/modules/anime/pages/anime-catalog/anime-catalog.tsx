@@ -19,6 +19,8 @@ import { scenaClient } from '@/shared/api-client/scenaClient';
 import { ErrorCard } from '@/shared/components/ErrorCard';
 import { PosterCard } from '@/shared/components/PosterCard';
 import { SkeletonGrid } from '@/shared/components/SkeletonGrid';
+import { WatchHistorySection } from '@/shared/components/WatchHistorySection';
+import { useWatchHistory } from '@/shared/hooks/useWatchHistory';
 import { useAppShellStore } from '@/shared/store/appShell.store';
 import type { IAnimeFilterFacet, IAnimeItem, IAnimeLatestEpisode } from '@/shared/types/scena.types';
 import { animeKeys } from '../../hooks/animeKeys';
@@ -32,7 +34,7 @@ import {
 import styles from './anime-catalog.module.css';
 
 type AnimeLangFilter = 'all' | 'SUB_ITA' | 'DUB_ITA';
-type AnimeTab = 'home' | 'latest' | 'ongoing' | 'popular' | 'archive' | 'calendar';
+type AnimeTab = 'home' | 'latest' | 'ongoing' | 'popular' | 'archive' | 'calendar' | 'history';
 
 // Fallback offline esatto dei 39 generi AnimeUnion (usato SOLO se /api/v1/anime/filters non è ancora pronto)
 const FALLBACK_GENRES_39: IAnimeFilterFacet[] = [
@@ -173,7 +175,7 @@ export function AnimePage() {
     isSearching ||
     activeTab === 'archive' ||
     activeTab === 'ongoing' ||
-    (hasExplicitArchiveFilters && activeTab !== 'calendar');
+    (hasExplicitArchiveFilters && activeTab !== 'calendar' && activeTab !== 'history');
 
   const effectiveFilters = useMemo<IAnimeArchiveFilters>(() => {
     const status =
@@ -239,9 +241,10 @@ export function AnimePage() {
     );
   }, [availableStudios, studioSearch]);
 
-  const homeQuery = useAnimeHomeInfinite(!useCatalogArchiveMode && activeTab !== 'calendar');
+  const homeQuery = useAnimeHomeInfinite(!useCatalogArchiveMode && activeTab !== 'calendar' && activeTab !== 'history');
   const archiveQuery = useAnimeArchiveInfinite(effectiveFilters, useCatalogArchiveMode);
   const calendarQuery = useAnimeCalendar(!isSearching && activeTab === 'calendar', calendarWeekOffset);
+  const { data: animeHistoryData } = useWatchHistory('anime');
 
   const { data: bookmarksData } = useBookmarks();
   const { upsert, remove } = useBookmarkMutations();
@@ -507,6 +510,7 @@ export function AnimePage() {
                   ['popular', 'Più visti oggi'],
                   ['archive', 'Lista Anime'],
                   ['calendar', 'Calendario'],
+                  ['history', 'Cronologia'],
                 ] as Array<[AnimeTab, string]>
               ).map(([tab, label]) => (
                 <button
@@ -518,9 +522,13 @@ export function AnimePage() {
                   onClick={() => {
                     setActiveTab(tab);
                     if (tab === 'archive') setFiltersOpen(true);
+                    else if (tab === 'history') setFiltersOpen(false);
                   }}
                 >
                   {label}
+                  {tab === 'history' && (animeHistoryData?.items?.length || 0) > 0
+                    ? ` (${animeHistoryData?.items?.length})`
+                    : ''}
                 </button>
               ))}
             </div>
@@ -869,7 +877,14 @@ export function AnimePage() {
         </section>
       ) : null}
 
-      {activeQuery.error ? (
+      {!isSearching && activeTab === 'history' ? (
+        <WatchHistorySection
+          source="anime"
+          title="Cronologia episodi Anime"
+          aspect="2:3"
+          emptyDetail="Ogni episodio anime che guarderai verrà salvato qui così potrai riprenderlo dal punto esatto."
+        />
+      ) : activeQuery.error ? (
         <ErrorCard
           variant="domain_unreachable"
           title="AnimeUnion non raggiungibile"

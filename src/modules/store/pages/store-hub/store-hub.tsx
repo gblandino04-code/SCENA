@@ -3,6 +3,7 @@ import {
   Download,
   ExternalLink,
   FolderArchive,
+  HardDrive,
   RefreshCw,
   Sparkles,
   Trash2,
@@ -16,8 +17,9 @@ import {
 } from '../../hooks/useStore';
 import styles from './store-hub.module.css';
 
-function formatBytes(bytes: number): string {
-  if (!bytes || bytes <= 0) return '';
+function formatBytes(bytes: number | undefined): string {
+  if (!bytes || bytes <= 0) return '—';
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
@@ -166,7 +168,13 @@ export function StorePage() {
                         v{app.installed_version} → v{app.version}
                       </span>
                     </div>
-                    <span className={styles.metaText}>{formatBytes(app.size)}</span>
+                    <div className={styles.metaRow}>
+                      <span className={styles.metaText}>{app.category}</span>
+                      <span className={styles.sizeBadge} title="Dimensione download pacchetto">
+                        <Download size={11} />
+                        {formatBytes(app.size)}
+                      </span>
+                    </div>
                   </div>
                 </div>
                 <p className={styles.cardDesc}>{app.changelog || app.description}</p>
@@ -197,6 +205,12 @@ export function StorePage() {
       <section className={styles.section} aria-label="App installate">
         <div className={styles.sectionHeader}>
           <h2>App installate ({installed.length})</h2>
+          {installed.length > 0 && overview?.total_installed_size ? (
+            <span className={styles.sizeBadge}>
+              <HardDrive size={12} />
+              Totale su disco: {formatBytes(overview.total_installed_size)}
+            </span>
+          ) : null}
         </div>
 
         {installed.length === 0 ? (
@@ -216,7 +230,13 @@ export function StorePage() {
                       <span className={styles.cardTitle}>{mod.name}</span>
                       <span className={styles.verBadge}>v{mod.version}</span>
                     </div>
-                    <span className={styles.metaText}>{mod.category}</span>
+                    <div className={styles.metaRow}>
+                      <span className={styles.metaText}>{mod.category}</span>
+                      <span className={styles.sizeBadge} title="Spazio occupato sul disco">
+                        <HardDrive size={11} />
+                        {formatBytes(mod.size)}
+                      </span>
+                    </div>
                   </div>
                 </div>
                 <p className={styles.cardDesc}>{mod.description}</p>
@@ -275,9 +295,13 @@ export function StorePage() {
                       {app.is_new ? <span className={styles.newBadge}>Nuovo</span> : null}
                       <span className={styles.verBadge}>v{app.version}</span>
                     </div>
-                    <span className={styles.metaText}>
-                      {app.category}{app.size ? ` · ${formatBytes(app.size)}` : ''}
-                    </span>
+                    <div className={styles.metaRow}>
+                      <span className={styles.metaText}>{app.category}</span>
+                      <span className={styles.sizeBadge} title="Dimensione download pacchetto">
+                        <HardDrive size={11} />
+                        {formatBytes(app.size)}
+                      </span>
+                    </div>
                   </div>
                 </div>
                 <p className={styles.cardDesc}>{app.description}</p>

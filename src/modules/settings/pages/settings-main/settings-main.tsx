@@ -1,11 +1,21 @@
 import { type FormEvent, useEffect, useState } from 'react';
-import { Download, RefreshCw, Save } from 'lucide-react';
+import { Download, RefreshCw, Save, Trash2 } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useWatchPartyState } from '@/modules/watch-party';
+import { useWatchHistory, useWatchHistoryMutations, watchHistoryKeys } from '@/shared/hooks/useWatchHistory';
 import { useAppShellStore } from '@/shared/store/appShell.store';
 import type { ICoreUpdateStatus, ScenaTheme } from '@/shared/types/scena.types';
 import { useSettings, useSettingsMutations } from '../../hooks/useSettings';
 import { useSettingsUiStore } from '../../stores/settings.store';
 import styles from './settings-main.module.css';
+
+const HISTORY_APPS: Array<{ id: string; label: string; desc: string }> = [
+  { id: 'youtube', label: 'YouTube', desc: 'Cronologia video guardati su YouTube' },
+  { id: 'twitch', label: 'Twitch', desc: 'Cronologia dirette Live e VOD guardati' },
+  { id: 'anime', label: 'Anime', desc: 'Cronologia episodio per episodio' },
+  { id: 'movies_tv', label: 'Film & Serie TV', desc: 'Cronologia film ed episodi di serie TV' },
+  { id: 'sport', label: 'Sport', desc: 'Cronologia dirette sportive guardate' },
+];
 
 const THEMES: Array<{ value: ScenaTheme; label: string; desc: string }> = [
   { value: 'dark', label: 'Scuro', desc: 'Charcoal Matte (FreeTube Dark)' },
@@ -30,8 +40,11 @@ export function SettingsPage() {
   const setOverrideDraft = useSettingsUiStore((s) => s.setOverrideDraft);
   const setStatusMessage = useSettingsUiStore((s) => s.setStatusMessage);
 
+  const queryClient = useQueryClient();
   const { data } = useSettings();
   const { data: wpState } = useWatchPartyState();
+  const { data: historyData } = useWatchHistory('');
+  const { clear: clearHistory } = useWatchHistoryMutations();
   const { updateSettings, refreshDomainFromTelegram } = useSettingsMutations();
   const [brokerHost, setBrokerHost] = useState('');
   const [brokerPort, setBrokerPort] = useState('8883');
@@ -41,10 +54,89 @@ export function SettingsPage() {
   const [wpLinkBase, setWpLinkBase] = useState('');
   const [catalogUrl, setCatalogUrl] = useState('');
   const [linksNotice, setLinksNotice] = useState('');
+  const [historyNotice, setHistoryNotice] = useState('');
+  const [ytHistoryCount, setYtHistoryCount] = useState<number>(0);
   const [coreUpdate, setCoreUpdate] = useState<ICoreUpdateStatus | null>(null);
   const [coreUpdateBusy, setCoreUpdateBusy] = useState(false);
   const [coreUpdateFeedback, setCoreUpdateFeedback] = useState('');
   const isInActiveWatchParty = Boolean(wpState && wpState.room_code && wpState.status !== 'disconnected');
+
+  useEffect(() => {
+    window.scena?.youtube
+      ?.getState?.()
+      .then((res) => {
+        if (res && res.ok) {
+          setYtHistoryCount(res.history?.length || 0);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const historyEnabledMap: Record<string, boolean> = {
+    youtube: true,
+    twitch: true,
+    anime: true,
+    movies_tv: true,
+    sport: true,
+    ...(data?.settings?.history_enabled || {}),
+  };
+
+  const handleToggleAppHistory = async (appId: string, nextEnabled: boolean) => {
+    setHistoryNotice('');
+    updateSettings.mutate(
+      { history_enabled: { ...historyEnabledMap, [appId]: nextEnabled } },
+      {
+        onSuccess: () => {
+          queryClient.invalidateQueries({ queryKey: watchHistoryKeys.all });
+          const appName = HISTORY_APPS.find((a) => a.id === appId)?.label || appId;
+          setHistoryNotice(
+            nextEnabled
+              ? `Cronologia attivata per ${appName}.`
+              : `Cronologia disattivata per ${appName}.`
+          );
+        },
+      }
+    );
+    if (appId === 'youtube') {
+      try {
+        await window.scena?.youtube?.updateSettings?.({ rememberHistory: nextEnabled });
+      } catch {
+        // ignora se il modulo YouTube non è installato
+      }
+    }
+  };
+
+  const handleClearAppHistory = async (appId: string, label: string) => {
+    setHistoryNotice('');
+    if (appId === 'youtube') {
+      try {
+        await window.scena?.youtube?.clearHistory?.();
+        setYtHistoryCount(0);
+      } catch {
+        // modulo YouTube non installato
+      }
+      setHistoryNotice(`Cronologia di ${label} svuotata.`);
+      return;
+    }
+    clearHistory.mutate(appId, {
+      onSuccess: () => setHistoryNotice(`Cronologia di ${label} svuotata.`),
+      onError: () => setHistoryNotice(`Impossibile svuotare la cronologia di ${label}.`),
+    });
+  };
+
+  const handleClearAllHistory = async () => {
+    setHistoryNotice('');
+    try {
+      await window.scena?.youtube?.clearHistory?.();
+      setYtHistoryCount(0);
+    } catch {
+      // ignora se YouTube non è installato
+    }
+    clearHistory.mutate('', {
+      onSuccess: () => setHistoryNotice('Tutta la cronologia e la cache visualizzazioni sono state cancellate.'),
+      onError: () => setHistoryNotice('Errore durante la cancellazione della cronologia.'),
+    });
+  };
 
   useEffect(() => {
     window.scena?.getCoreUpdateStatus?.().then((st) => setCoreUpdate(st)).catch(() => {});
@@ -190,6 +282,74 @@ export function SettingsPage() {
             </button>
           ))}
         </div>
+      </section>
+
+      <section className={`ft-card ${styles.section}`}>
+        <div className={styles.row} style={{ justifyContent: 'space-between' }}>
+          <div>
+            <h2>Cronologia e cache visualizzazioni</h2>
+            <p className={styles.helper}>
+              Attiva o disattiva il registro cronologia per ogni singola app, oppure cancella i dati salvati.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="sc-btn-secondary"
+            disabled={clearHistory.isPending}
+            onClick={() => void handleClearAllHistory()}
+          >
+            <Trash2 size={14} />
+            Cancella tutta la cronologia
+          </button>
+        </div>
+
+        <ul className={styles.sourcesList}>
+          {HISTORY_APPS.map((app) => {
+            const enabled = historyEnabledMap[app.id] !== false;
+            const count =
+              app.id === 'youtube'
+                ? ytHistoryCount
+                : historyData?.counts?.[app.id] || 0;
+            return (
+              <li key={app.id} className={styles.sourceRow}>
+                <div className={styles.sourceInfo}>
+                  <span className={styles.sourceName}>{app.label}</span>
+                  <span className={styles.sourceEngine}>
+                    {app.desc} · {enabled ? `${count} elementi in cronologia` : 'Registrazione disattivata'}
+                  </span>
+                </div>
+                <div className={styles.historyRowControls}>
+                  <button
+                    type="button"
+                    className="sc-btn-secondary"
+                    style={{ height: 30, padding: '0 10px', fontSize: 12 }}
+                    disabled={count === 0 || clearHistory.isPending}
+                    onClick={() => void handleClearAppHistory(app.id, app.label)}
+                    title={`Svuota cronologia di ${app.label}`}
+                  >
+                    <Trash2 size={12} />
+                    Svuota
+                  </button>
+                  <label
+                    className={styles.switchWrap}
+                    title={enabled ? `Disattiva cronologia ${app.label}` : `Attiva cronologia ${app.label}`}
+                  >
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      className={styles.switchInput}
+                      checked={enabled}
+                      aria-label={`Cronologia ${app.label}`}
+                      onChange={(e) => void handleToggleAppHistory(app.id, e.target.checked)}
+                    />
+                    <span className={styles.switchSlider} />
+                  </label>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+        {historyNotice ? <p className={styles.notice}>{historyNotice}</p> : null}
       </section>
 
       <section className={`ft-card ${styles.section}`}>

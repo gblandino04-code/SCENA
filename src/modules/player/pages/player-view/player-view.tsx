@@ -1,4 +1,5 @@
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import Hls from 'hls.js';
 import {
   Bell,
@@ -39,6 +40,7 @@ import {
 import { ScenaApiException, scenaClient } from '@/shared/api-client/scenaClient';
 import { ErrorCard } from '@/shared/components/ErrorCard';
 import { MediaCard } from '@/shared/components/MediaCard';
+import { watchHistoryKeys } from '@/shared/hooks/useWatchHistory';
 import type {
   ICastMediaPayload,
   ICastSession,
@@ -143,6 +145,7 @@ export function PlayerPage() {
   sendControlRef.current = sendControl;
   const { data: bookmarksData } = useBookmarks();
   const { upsert: upsertBookmark, remove: removeBookmark } = useBookmarkMutations();
+  const queryClient = useQueryClient();
 
   const streamQuery = usePlayerStream(target, preferredTwitchQuality, selectedSportStreamIndex);
   const scDetailQuery = useScTitleDetailForPlayer(target);
@@ -154,6 +157,136 @@ export function PlayerPage() {
     target?.source === 'twitch' ? target.mediaId : '',
     target?.source === 'twitch' && ((isTwitchOffline && showTwitchVodsFallback) || showTwitchVodsDrawer)
   );
+
+  // Registra automaticamente nella cronologia per-app (Twitch Live/VOD, Anime per episodio, Film & Serie TV per episodio, Sport)
+  useEffect(() => {
+    if (!target || target.source === 'youtube') return;
+    if (target.source === 'movies_tv' && scDetailQuery.data?.title?.type === 'tv' && !target.episodeId) {
+      return;
+    }
+
+    const buildPayload = (progSec: number, durSec: number) => {
+      const isTv =
+        target.source === 'movies_tv' &&
+        (target.mediaType === 'tv' ||
+          scDetailQuery.data?.title?.type === 'tv' ||
+          Boolean(target.episodeId || target.episodeNumber));
+      const cleanId =
+        target.source === 'movies_tv' ? target.mediaId.split(':')[0] : target.mediaId;
+      const scSeason = target.seasonNumber || scDetailQuery.data?.title?.current_season || 1;
+      const scEpObj =
+        isTv && target.episodeId
+          ? scDetailQuery.data?.title?.episodes?.find((e) => e.id === target.episodeId)
+          : undefined;
+      const computedTitle =
+        target.source === 'movies_tv'
+          ? scDetailQuery.data?.title?.name || target.title
+          : streamQuery.data?.title || target.title;
+      const computedSubtitle =
+        target.source === 'anime'
+          ? target.episodeNumber
+            ? `Episodio ${target.episodeNumber}${target.lang ? ` · ${target.lang}` : ''}`
+            : target.subtitle || 'Anime'
+          : isTv
+            ? `S${String(scSeason).padStart(2, '0')} E${String(target.episodeNumber || scEpObj?.number || 1).padStart(2, '0')}${scEpObj?.name ? ` · ${scEpObj.name}` : ''}`
+            : target.source === 'movies_tv'
+              ? 'Film'
+              : target.source === 'twitch' && target.vodId
+                ? target.subtitle || `${target.mediaId} · VOD Twitch`
+                : streamQuery.data?.subtitle || target.subtitle || target.mediaId;
+
+      return {
+        source: target.source,
+        kind:
+          target.source === 'twitch'
+            ? target.vodId
+              ? 'vod'
+              : 'live'
+            : target.source === 'anime'
+              ? 'episode'
+              : isTv
+                ? 'episode'
+                : target.source === 'movies_tv'
+                  ? 'movie'
+                  : 'video',
+        media_id: cleanId,
+        title: computedTitle,
+        subtitle: computedSubtitle,
+        cover_url:
+          target.coverUrl ||
+          scDetailQuery.data?.title?.poster_url ||
+          '',
+        slug: target.slug || scDetailQuery.data?.title?.slug || '',
+        media_type: target.source === 'movies_tv' ? (isTv ? 'tv' : 'movie') : target.mediaType || '',
+        season_number: isTv ? scSeason : null,
+        episode_id: isTv ? (target.episodeId ?? null) : null,
+        episode_number:
+          target.source === 'anime' || isTv ? (target.episodeNumber ?? scEpObj?.number ?? null) : null,
+        lang: target.lang || '',
+        vod_id: target.vodId || '',
+        channel: target.source === 'twitch' ? target.mediaId : '',
+        progress_sec: Math.max(0, Math.floor(progSec)),
+        duration_sec: Math.max(0, Math.floor(durSec)),
+        extra: {
+          sportType: target.sportType,
+          sportStreamIndex: target.sportStreamIndex,
+        },
+      };
+    };
+
+    const pushProgress = () => {
+      const videoEl = videoRef.current;
+      const isLive = Boolean(streamQuery.data?.isLive || (target.source === 'twitch' && !target.vodId));
+      const cur = !isLive && videoEl && Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0;
+      const dur = !isLive && videoEl && Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
+      scenaClient
+        .recordWatchHistory(buildPayload(cur, dur))
+        .then((res) => {
+          if (res.recorded) {
+            queryClient.invalidateQueries({ queryKey: watchHistoryKeys.all });
+          }
+        })
+        .catch(() => {});
+    };
+
+    pushProgress();
+    const isLive = Boolean(streamQuery.data?.isLive || (target.source === 'twitch' && !target.vodId));
+    const timer = isLive ? null : window.setInterval(pushProgress, 12_000);
+
+    return () => {
+      if (timer !== null) window.clearInterval(timer);
+      const videoEl = videoRef.current;
+      if (!isLive && videoEl && Number.isFinite(videoEl.currentTime) && videoEl.currentTime > 2) {
+        const dur = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
+        scenaClient
+          .recordWatchHistory(buildPayload(videoEl.currentTime, dur))
+          .then(() => {
+            queryClient.invalidateQueries({ queryKey: watchHistoryKeys.all });
+          })
+          .catch(() => {});
+      }
+    };
+  }, [
+    target?.source,
+    target?.mediaId,
+    target?.slug,
+    target?.mediaType,
+    target?.seasonNumber,
+    target?.episodeId,
+    target?.episodeNumber,
+    target?.lang,
+    target?.vodId,
+    target?.title,
+    target?.subtitle,
+    target?.coverUrl,
+    streamQuery.data?.title,
+    streamQuery.data?.subtitle,
+    streamQuery.data?.isLive,
+    scDetailQuery.data?.title?.name,
+    scDetailQuery.data?.title?.type,
+    scDetailQuery.data?.title?.poster_url,
+    queryClient,
+  ]);
 
   // Controlla se esiste già una sessione Cast attiva
   useEffect(() => {
@@ -1056,7 +1189,10 @@ export function PlayerPage() {
       ? `anime:${target.slug || target.mediaId.split(':')[0]}`
       : target.source === 'movies_tv'
         ? `movies_tv:${target.mediaId.split(':')[0]}`
-        : `${target.source}:${target.mediaId}`;
+        : target.source === 'twitch' && target.vodId
+          ? `twitch:vod:${target.vodId}`
+          : `${target.source}:${target.mediaId}`;
+  const savedBookmarkIds = new Set((bookmarksData?.items || []).map((b) => b.id));
   const existingBookmark = bookmarksData?.items.find((b) => b.id === bookmarkId);
   const isBookmarked = Boolean(existingBookmark);
   const isTrackingReleases = Boolean(existingBookmark?.track_releases);
@@ -1134,6 +1270,9 @@ export function PlayerPage() {
         episodeNumber: target.episodeNumber,
         lang: target.lang,
         sportType: target.sportType,
+        vodId: target.vodId,
+        channel: target.source === 'twitch' ? target.mediaId : undefined,
+        kind: target.source === 'twitch' && target.vodId ? 'vod' : undefined,
       },
     });
   };
@@ -1801,7 +1940,13 @@ export function PlayerPage() {
                   onClick={handleToggleBookmark}
                 >
                   <Bookmark size={14} fill={isBookmarked ? 'currentColor' : 'none'} />
-                  {isBookmarked ? 'Salvato' : 'Salva in Bookmark'}
+                  {isTwitchVod
+                    ? isBookmarked
+                      ? 'VOD salvato'
+                      : 'Salva VOD'
+                    : isBookmarked
+                      ? 'Salvato'
+                      : 'Salva in Bookmark'}
                 </button>
 
                 <button
@@ -2005,28 +2150,58 @@ export function PlayerPage() {
             <p className={styles.sourceMeta}>Nessun VOD pubblico trovato per questo canale.</p>
           ) : (
             <div className={styles.vodGrid}>
-              {twitchVodsQuery.data?.vods.map((vod) => (
-                <MediaCard
-                  key={vod.id}
-                  title={vod.title}
-                  subtitle={vod.game || vod.display_name}
-                  meta={vod.created_at}
-                  thumbnailUrl={vod.thumbnail_url}
-                  badgeText={formatDuration(vod.duration)}
-                  onOpen={() => {
-                    setShowTwitchVodsDrawer(false);
-                    navigate(
-                      buildPlayerUrl({
-                        source: 'twitch',
-                        mediaId: target.mediaId,
-                        vodId: vod.id,
-                        title: vod.title,
-                        coverUrl: vod.thumbnail_url,
-                      })
-                    );
-                  }}
-                />
-              ))}
+              {twitchVodsQuery.data?.vods.map((vod) => {
+                const vodBmId = `twitch:vod:${vod.id}`;
+                const vodSaved = savedBookmarkIds.has(vodBmId);
+                return (
+                  <MediaCard
+                    key={vod.id}
+                    title={vod.title}
+                    subtitle={vod.game || vod.display_name}
+                    meta={vod.created_at}
+                    thumbnailUrl={vod.thumbnail_url}
+                    badgeText={formatDuration(vod.duration)}
+                    isBookmarked={vodSaved}
+                    onToggleBookmark={() => {
+                      if (vodSaved) {
+                        removeBookmark.mutate(vodBmId);
+                      } else {
+                        upsertBookmark.mutate({
+                          id: vodBmId,
+                          source: 'twitch',
+                          media_id: target.mediaId,
+                          title: vod.title,
+                          aspect: '16:9',
+                          cover_url: vod.thumbnail_url,
+                          duration_sec: vod.duration,
+                          category: 'saved',
+                          extra: {
+                            vodId: vod.id,
+                            channel: target.mediaId,
+                            displayName: vod.display_name,
+                            game: vod.game,
+                            createdAt: vod.created_at,
+                            kind: 'vod',
+                          },
+                        });
+                      }
+                    }}
+                    onOpen={() => {
+                      setShowTwitchVodsDrawer(false);
+                      navigate(
+                        buildPlayerUrl({
+                          source: 'twitch',
+                          mediaId: target.mediaId,
+                          vodId: vod.id,
+                          title: vod.title,
+                          subtitle: `${vod.display_name || target.mediaId} · VOD Twitch`,
+                          coverUrl: vod.thumbnail_url,
+                        })
+                      );
+                    }}
+                  />
+                );
+              })}
             </div>
           )}
         </section>

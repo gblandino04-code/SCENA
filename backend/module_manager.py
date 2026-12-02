@@ -430,14 +430,32 @@ class ModuleManager:
         with self._lock:
             return module_id in self._manifests
 
+    @staticmethod
+    def _dir_size_bytes(root: Path) -> int:
+        if not root.is_dir():
+            return 0
+        total = 0
+        try:
+            for fp in root.rglob("*"):
+                if fp.is_file():
+                    try:
+                        total += fp.stat().st_size
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        return total
+
     def list_installed(self) -> List[Dict[str, Any]]:
         with self._lock:
             out: List[Dict[str, Any]] = []
             for mid, mf in sorted(self._manifests.items()):
                 meta = self._read_active_meta(mid)
+                active_dir = self.get_active_dir(mid)
                 item = dict(mf)
                 item["installed"] = True
-                item["active_dir"] = str(self.get_active_dir(mid) or "")
+                item["active_dir"] = str(active_dir or "")
+                item["size"] = self._dir_size_bytes(self.modules_dir / mid)
                 item["previous_versions"] = list(meta.get("previous") or [])
                 item["load_error"] = self._errors.get(mid, "")
                 out.append(item)
@@ -711,6 +729,7 @@ class ModuleManager:
                 save_local_config(cfg)
 
         unread_new_count = sum(1 for c in discover if c.get("is_new"))
+        total_installed_size = sum(int(m.get("size") or 0) for m in installed_list)
         return {
             "ok": True,
             "core_version": self.core_version,
@@ -719,6 +738,7 @@ class ModuleManager:
             "catalog_error": str(cat_res.get("error") or ""),
             "checked_at": int(self._catalog_checked_at),
             "installed": installed_list,
+            "total_installed_size": total_installed_size,
             "updates": updates,
             "discover": discover,
             "badge_count": len(updates) + unread_new_count,

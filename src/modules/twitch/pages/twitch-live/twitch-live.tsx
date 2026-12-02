@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
+  Bookmark,
   Check,
+  Clock,
   Copy,
   ExternalLink,
   Film,
@@ -25,8 +27,16 @@ import { scenaClient } from '@/shared/api-client/scenaClient';
 import { ErrorCard } from '@/shared/components/ErrorCard';
 import { MediaCard } from '@/shared/components/MediaCard';
 import { SkeletonGrid } from '@/shared/components/SkeletonGrid';
+import { WatchHistorySection } from '@/shared/components/WatchHistorySection';
+import { useWatchHistory } from '@/shared/hooks/useWatchHistory';
 import { useAppShellStore } from '@/shared/store/appShell.store';
-import type { ITwitchCategory, ITwitchDeviceStart, ITwitchStreamCard, ITwitchVod } from '@/shared/types/scena.types';
+import type {
+  ITwitchCategory,
+  ITwitchDeviceStart,
+  ITwitchStreamCard,
+  ITwitchVod,
+  IWatchHistoryItem,
+} from '@/shared/types/scena.types';
 import { formatDuration, formatViewers } from '@/shared/utils/format';
 import { twitchKeys } from '../../hooks/twitchKeys';
 import {
@@ -45,6 +55,8 @@ const PRIMARY_TABS: Array<{ id: TwitchPrimaryTab; label: string }> = [
   { id: 'followed', label: 'Seguiti' },
   { id: 'favorites', label: 'Preferiti' },
   { id: 'categories', label: 'Categorie' },
+  { id: 'saved_vods', label: 'VOD salvati' },
+  { id: 'history', label: 'Cronologia' },
 ];
 
 export function TwitchPage() {
@@ -97,10 +109,18 @@ export function TwitchPage() {
 
   const { toggleFavorite, logout, loginWithToken } = useTwitchMutations();
   const { data: bookmarksData } = useBookmarks();
+  const { data: twitchHistoryData } = useWatchHistory('twitch');
   const { upsert, remove } = useBookmarkMutations();
 
   const savedBookmarkIds = useMemo(
     () => new Set((bookmarksData?.items || []).map((b) => b.id)),
+    [bookmarksData?.items]
+  );
+  const savedTwitchVods = useMemo(
+    () =>
+      (bookmarksData?.items || []).filter(
+        (b) => b.source === 'twitch' && Boolean(b.extra?.vodId)
+      ),
     [bookmarksData?.items]
   );
   const favoriteLogins = useMemo(
@@ -221,6 +241,59 @@ export function TwitchPage() {
     }
   };
 
+  const handleToggleVodBookmark = (vod: ITwitchVod, channelLogin: string) => {
+    const id = `twitch:vod:${vod.id}`;
+    if (savedBookmarkIds.has(id)) {
+      remove.mutate(id);
+    } else {
+      upsert.mutate({
+        id,
+        source: 'twitch',
+        media_id: channelLogin,
+        title: vod.title,
+        aspect: '16:9',
+        cover_url: vod.thumbnail_url,
+        duration_sec: vod.duration,
+        category: 'saved',
+        extra: {
+          vodId: vod.id,
+          channel: channelLogin,
+          displayName: vod.display_name,
+          game: vod.game,
+          createdAt: vod.created_at,
+          subOnly: vod.sub_only,
+          kind: 'vod',
+        },
+      });
+    }
+  };
+
+  const handleToggleHistoryVodBookmark = (item: IWatchHistoryItem) => {
+    if (!item.vod_id) return;
+    const id = `twitch:vod:${item.vod_id}`;
+    if (savedBookmarkIds.has(id)) {
+      remove.mutate(id);
+    } else {
+      upsert.mutate({
+        id,
+        source: 'twitch',
+        media_id: item.media_id,
+        title: item.title,
+        aspect: '16:9',
+        cover_url: item.cover_url,
+        progress_sec: item.progress_sec,
+        duration_sec: item.duration_sec,
+        category: 'saved',
+        extra: {
+          vodId: item.vod_id,
+          channel: item.channel || item.media_id,
+          displayName: item.subtitle || item.media_id,
+          kind: 'vod',
+        },
+      });
+    }
+  };
+
   const applyStreamFilters = (rawList: ITwitchStreamCard[]): ITwitchStreamCard[] => {
     let list = [...rawList];
     if (statusFilter === 'live') {
@@ -331,7 +404,11 @@ export function TwitchPage() {
                     ? followedQuery.data.streams.length
                     : tab.id === 'favorites' && favoritesQuery.data?.favorites
                       ? favoritesQuery.data.favorites.length
-                      : null;
+                      : tab.id === 'saved_vods'
+                        ? savedTwitchVods.length
+                        : tab.id === 'history'
+                          ? twitchHistoryData?.items?.length || 0
+                          : null;
                 return (
                   <button
                     key={tab.id}
@@ -344,6 +421,8 @@ export function TwitchPage() {
                     {tab.id === 'followed' ? <Heart size={14} /> : null}
                     {tab.id === 'favorites' ? <Star size={14} /> : null}
                     {tab.id === 'categories' ? <Tv size={14} /> : null}
+                    {tab.id === 'saved_vods' ? <Bookmark size={14} /> : null}
+                    {tab.id === 'history' ? <Clock size={14} /> : null}
                     <span>{tab.label}</span>
                     {count !== null && count > 0 ? <span className={styles.tabCount}>{count}</span> : null}
                   </button>
@@ -389,7 +468,7 @@ export function TwitchPage() {
       </div>
 
       {/* Barra Filtri & Ricerca Categorie */}
-      {!isGlobalChannelSearching ? (
+      {!isGlobalChannelSearching && primaryTab !== 'saved_vods' && primaryTab !== 'history' ? (
         <div className={styles.toolbar}>
           {primaryTab === 'categories' && !selectedCategory ? (
             <div className={styles.catSearchBox}>
@@ -540,6 +619,63 @@ export function TwitchPage() {
         ) : (
           renderStreamGrid(activeStreams)
         )
+      ) : primaryTab === 'saved_vods' ? (
+        savedTwitchVods.length === 0 ? (
+          <ErrorCard
+            variant="empty"
+            title="Nessun VOD salvato"
+            detail="Apri i VOD di qualsiasi canale Twitch e clicca sull'icona segnalibro per salvarli qui e riprenderli quando vuoi."
+            primaryLabel="Torna ai canali"
+            onPrimary={() => setPrimaryTab('followed')}
+          />
+        ) : (
+          <div className={styles.streamsGrid}>
+            {savedTwitchVods.map((bm) => {
+              const vodId = String(bm.extra?.vodId || '');
+              const channel = String(bm.extra?.channel || bm.media_id || '');
+              const displayName = String(bm.extra?.displayName || channel);
+              const game = String(bm.extra?.game || '');
+              return (
+                <MediaCard
+                  key={bm.id}
+                  title={bm.title}
+                  subtitle={game ? `${displayName} · ${game}` : displayName}
+                  meta={
+                    bm.progress_sec > 5
+                      ? `Riprendi da ${formatDuration(bm.progress_sec)}${bm.duration_sec > 0 ? ` / ${formatDuration(bm.duration_sec)}` : ''}`
+                      : String(bm.extra?.createdAt || 'VOD salvato')
+                  }
+                  thumbnailUrl={bm.cover_url}
+                  badgeText={bm.duration_sec > 0 ? `VOD · ${formatDuration(bm.duration_sec)}` : 'VOD'}
+                  isBookmarked
+                  onToggleBookmark={() => remove.mutate(bm.id)}
+                  onOpen={() =>
+                    navigate(
+                      buildPlayerUrl({
+                        source: 'twitch',
+                        mediaId: channel,
+                        vodId,
+                        title: bm.title,
+                        subtitle: `${displayName} · VOD Twitch`,
+                        coverUrl: bm.cover_url,
+                        startPosSec: bm.progress_sec > 5 ? bm.progress_sec : undefined,
+                      })
+                    )
+                  }
+                />
+              );
+            })}
+          </div>
+        )
+      ) : primaryTab === 'history' ? (
+        <WatchHistorySection
+          source="twitch"
+          title="Cronologia Twitch (Live e VOD)"
+          aspect="16:9"
+          emptyDetail="Le dirette e i VOD Twitch che guarderai appariranno qui automaticamente."
+          savedVodIds={savedBookmarkIds}
+          onToggleSaveVod={handleToggleHistoryVodBookmark}
+        />
       ) : primaryTab === 'favorites' ? (
         favoritesQuery.isLoading ? (
           <SkeletonGrid variant="video" count={8} />
@@ -737,6 +873,8 @@ export function TwitchPage() {
                     meta={`${vod.created_at}${vod.sub_only ? ' · Solo abbonati' : ''}`}
                     thumbnailUrl={vod.thumbnail_url}
                     badgeText={formatDuration(vod.duration)}
+                    isBookmarked={savedBookmarkIds.has(`twitch:vod:${vod.id}`)}
+                    onToggleBookmark={() => handleToggleVodBookmark(vod, vodModalChannel.login)}
                     onOpen={() => {
                       const ch = vodModalChannel.login;
                       setVodModalChannel(null);

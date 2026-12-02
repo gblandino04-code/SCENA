@@ -111,6 +111,7 @@ export function BookmarksPage() {
     if (extra.episodeNumber) params.set('episodeNumber', String(extra.episodeNumber));
     if (extra.lang) params.set('lang', String(extra.lang));
     if (extra.sportType) params.set('sportType', String(extra.sportType));
+    if (extra.vodId) params.set('vodId', String(extra.vodId));
     navigate(`/player?${params.toString()}`);
   };
 

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-export type TwitchPrimaryTab = 'followed' | 'favorites' | 'categories';
+export type TwitchPrimaryTab = 'followed' | 'favorites' | 'categories' | 'saved_vods' | 'history';
 export type TwitchStatusFilter = 'all' | 'live';
 export type TwitchSortBy = 'viewers' | 'name';
 

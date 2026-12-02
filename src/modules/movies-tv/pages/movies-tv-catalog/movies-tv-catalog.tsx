@@ -6,6 +6,8 @@ import { ScenaApiException } from '@/shared/api-client/scenaClient';
 import { ErrorCard } from '@/shared/components/ErrorCard';
 import { PosterCard } from '@/shared/components/PosterCard';
 import { SkeletonGrid } from '@/shared/components/SkeletonGrid';
+import { WatchHistorySection } from '@/shared/components/WatchHistorySection';
+import { useWatchHistory } from '@/shared/hooks/useWatchHistory';
 import { useAppShellStore } from '@/shared/store/appShell.store';
 import type { IMovieTvTitle } from '@/shared/types/scena.types';
 import { useResolveScDomain, useScHome, useScSearch, useScUpcoming } from '../../hooks/useMoviesTv';
@@ -30,6 +32,7 @@ export function MoviesTvPage() {
   const upcomingQuery = useScUpcoming(!isSearching && activeTab === 'upcoming');
   const searchQuery = useScSearch(committedSearch);
   const resolveDomain = useResolveScDomain();
+  const { data: moviesHistoryData } = useWatchHistory('movies_tv');
 
   const { data: bookmarksData } = useBookmarks();
   const { upsert, remove } = useBookmarkMutations();
@@ -182,12 +185,31 @@ export function MoviesTvPage() {
               >
                 In uscita
               </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'history'}
+                className={`${styles.tabBtn} ${activeTab === 'history' ? styles.tabBtnActive : ''}`}
+                onClick={() => setActiveTab('history')}
+              >
+                Cronologia
+                {(moviesHistoryData?.items?.length || 0) > 0
+                  ? ` (${moviesHistoryData?.items?.length})`
+                  : ''}
+              </button>
             </div>
           )}
         </div>
       </div>
 
-      {activeQuery.error ? (
+      {!isSearching && activeTab === 'history' ? (
+        <WatchHistorySection
+          source="movies_tv"
+          title="Cronologia Film & Serie TV"
+          aspect="2:3"
+          emptyDetail="Ogni film ed episodio di serie TV che guarderai verrà salvato qui con stagione, episodio e minutaggio."
+        />
+      ) : activeQuery.error ? (
         apiErr?.code === 'DOMAIN_UNREACHABLE' ? (
           <ErrorCard
             variant="domain_unreachable"

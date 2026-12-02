@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-export type MoviesTvTab = 'catalog' | 'upcoming';
+export type MoviesTvTab = 'catalog' | 'upcoming' | 'history';
 
 export interface IMoviesTvUiState {
   activeTab: MoviesTvTab;

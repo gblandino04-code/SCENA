@@ -39,6 +39,8 @@ import type {
   ITwitchStreamPlayback,
   ITwitchVod,
   ITwixySettings,
+  IWatchHistoryItem,
+  IWatchHistoryResponse,
   IWatchPartySseMessage,
   IWatchPartyState,
   IYouTubeChannelSummary,
@@ -631,6 +633,32 @@ class ScenaApiClient {
     return () => {
       es.close();
     };
+  }
+
+  /* --- Cronologia visualizzazioni per app --- */
+  public getWatchHistory(source = '', limit = 250): Promise<IWatchHistoryResponse> {
+    const params = new URLSearchParams();
+    if (source) params.set('source', source);
+    if (limit) params.set('limit', String(limit));
+    const qs = params.toString();
+    return this.request('GET', `/api/v1/history${qs ? `?${qs}` : ''}`);
+  }
+
+  public recordWatchHistory(payload: Partial<IWatchHistoryItem> & { source: ScenaSource; media_id: string }): Promise<{
+    ok: true;
+    recorded: boolean;
+    disabled?: boolean;
+    item?: IWatchHistoryItem;
+  }> {
+    return this.request('POST', '/api/v1/history/record', payload);
+  }
+
+  public removeWatchHistoryItem(entryId: string): Promise<{ ok: true; removed: boolean; counts: Record<string, number> }> {
+    return this.request('DELETE', `/api/v1/history/${encodeURIComponent(entryId)}`);
+  }
+
+  public clearWatchHistory(source = ''): Promise<{ ok: true; cleared: number; source: string; counts: Record<string, number> }> {
+    return this.request('POST', '/api/v1/history/clear', { source });
   }
 
   /* --- Global Cast --- */

@@ -729,6 +729,36 @@ export interface ICastPreparedUrls {
   stream_type: string;
 }
 
+/* --- Cronologia visualizzazioni per app --- */
+export interface IWatchHistoryItem {
+  id: string;
+  source: ScenaSource;
+  kind: 'live' | 'vod' | 'episode' | 'movie' | 'video' | string;
+  media_id: string;
+  title: string;
+  subtitle: string;
+  cover_url: string;
+  slug?: string;
+  media_type?: string;
+  season_number?: number | null;
+  episode_id?: number | null;
+  episode_number?: number | null;
+  lang?: string;
+  vod_id?: string;
+  channel?: string;
+  progress_sec: number;
+  duration_sec: number;
+  watched_at: number;
+  extra?: Record<string, unknown>;
+}
+
+export interface IWatchHistoryResponse {
+  ok: true;
+  items: IWatchHistoryItem[];
+  counts: Record<string, number>;
+  history_enabled: Record<string, boolean>;
+}
+
 /* --- Settings --- */
 export interface ISettingsData {
   theme: ScenaTheme;
@@ -748,6 +778,7 @@ export interface ISettingsData {
   store_catalog_url?: string;
   store_channel?: 'stable' | 'beta';
   bookmarks_check_interval_min: number;
+  history_enabled?: Record<string, boolean>;
 }
 
 /* --- Store & Moduli --- */
@@ -765,6 +796,7 @@ export interface IInstalledModule {
   dependencies: string[];
   changelog: string;
   installed: true;
+  size?: number;
   previous_versions: string[];
   load_error?: string;
 }
@@ -794,6 +826,7 @@ export interface IStoreOverview {
   catalog_error: string;
   checked_at: number;
   installed: IInstalledModule[];
+  total_installed_size?: number;
   updates: ICatalogAppCard[];
   discover: ICatalogAppCard[];
   badge_count: number;
