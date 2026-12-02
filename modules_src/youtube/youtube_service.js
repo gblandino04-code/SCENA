@@ -47,6 +47,9 @@ let ytBrowseCreatedAt = 0;
 let ytPlayerPromise = null;
 let ytPlayerKey = '';
 let ytPlayerCreatedAt = 0;
+let ytFastStreamPromise = null;
+let ytFastStreamKey = '';
+let ytFastStreamCreatedAt = 0;
 const YT_INSTANCE_TTL_MS = 35 * 60 * 1000;
 const subFeedCache = new Map();
 
@@ -55,6 +58,8 @@ function resetInnertube() {
   ytBrowseCreatedAt = 0;
   ytPlayerPromise = null;
   ytPlayerCreatedAt = 0;
+  ytFastStreamPromise = null;
+  ytFastStreamCreatedAt = 0;
 }
 
 /**
@@ -63,42 +68,59 @@ function resetInnertube() {
  * e se fallisce a livello di rete/DNS/proxy fa fallback automatico allo stack Chromium nativo di Electron (`net.fetch`).
  */
 async function scenaFetch(input, init) {
+  // youtubei.js v13 crea oggetti Request con il proprio `undici` (diverso da globalThis.Request):
+  // normalizziamo sempre URL, headers e body prima di chiamare globalThis.fetch o electron.net.fetch!
+  const isReqObj = Boolean(input && typeof input === 'object' && !(input instanceof URL) && typeof input.url === 'string');
+  const url =
+    typeof input === 'string'
+      ? input
+      : input instanceof URL
+        ? input.toString()
+        : isReqObj
+          ? String(input.url)
+          : String(input || '');
+  const method = String(init?.method || (isReqObj ? input.method : '') || 'GET').toUpperCase();
+  const hdrs = {};
+  const collectHeaders = (rawHeaders) => {
+    if (!rawHeaders) return;
+    if (typeof rawHeaders.forEach === 'function') {
+      rawHeaders.forEach((v, k) => {
+        hdrs[k] = v;
+      });
+    } else if (Array.isArray(rawHeaders)) {
+      for (const [k, v] of rawHeaders) {
+        hdrs[k] = v;
+      }
+    } else if (typeof rawHeaders === 'object') {
+      Object.assign(hdrs, rawHeaders);
+    }
+  };
+  if (isReqObj && input.headers) collectHeaders(input.headers);
+  if (init?.headers) collectHeaders(init.headers);
+
+  let body = init?.body;
+  if (body === undefined && isReqObj && method !== 'GET' && method !== 'HEAD' && input.body !== null && input.body !== undefined) {
+    try {
+      body = Buffer.from(await input.clone().arrayBuffer());
+    } catch (_) {
+      body = undefined;
+    }
+  }
+  const redirect = init?.redirect || (isReqObj ? input.redirect : undefined) || 'follow';
+  const reqInit = { method, headers: hdrs, redirect };
+  if (body !== undefined && method !== 'GET' && method !== 'HEAD') {
+    reqInit.body = body;
+  }
+
   const ctrl = new AbortController();
   const tmr = setTimeout(() => ctrl.abort(), 18_000);
   try {
-    return await globalThis.fetch(input, { ...(init || {}), signal: ctrl.signal });
+    return await globalThis.fetch(url, { ...reqInit, signal: ctrl.signal });
   } catch (nodeErr) {
     // Fallback allo stack rete Chromium nativo di Electron (proxy di sistema, IPv4/IPv6 happy-eyeballs)
     try {
       const electron = require('electron');
       if (electron?.net && typeof electron.net.fetch === 'function' && (!electron.app || electron.app.isReady())) {
-        const url =
-          typeof input === 'string'
-            ? input
-            : input instanceof URL
-              ? input.toString()
-              : String(input?.url || '');
-        const method = (init?.method || (typeof input === 'object' && input?.method) || 'GET').toUpperCase();
-        const hdrs = {};
-        const rawHeaders = init?.headers || (typeof input === 'object' && input?.headers);
-        if (rawHeaders) {
-          if (typeof rawHeaders.forEach === 'function') {
-            rawHeaders.forEach((v, k) => {
-              hdrs[k] = v;
-            });
-          } else if (Array.isArray(rawHeaders)) {
-            for (const [k, v] of rawHeaders) {
-              hdrs[k] = v;
-            }
-          } else if (typeof rawHeaders === 'object') {
-            Object.assign(hdrs, rawHeaders);
-          }
-        }
-        const redirect = init?.redirect || (typeof input === 'object' && input?.redirect) || 'follow';
-        const reqInit = { method, headers: hdrs, redirect };
-        if (init?.body !== undefined && method !== 'GET' && method !== 'HEAD') {
-          reqInit.body = init.body;
-        }
         const ctrl2 = new AbortController();
         const tmr2 = setTimeout(() => ctrl2.abort(), 18_000);
         try {
@@ -234,6 +256,44 @@ async function getInnertube({ withPlayer = false } = {}) {
     });
   }
   return ytBrowsePromise;
+}
+
+/**
+ * Istanza InnerTube ultra-rapida per l'estrazione stream (IOS HLS / TV):
+ * non scarica `sw.js_data` né `base.js` (evitando UND_ERR_HEADERS_OVERFLOW e 4-8s di attesa).
+ */
+async function getFastStreamInnertube() {
+  const store = loadStore();
+  const lang = String(store.settings?.lang || 'it').trim() || 'it';
+  const region = String(store.settings?.region || 'IT').trim().toUpperCase() || 'IT';
+  const key = `${lang}:${region}`;
+  const expired = ytFastStreamCreatedAt > 0 && Date.now() - ytFastStreamCreatedAt > YT_INSTANCE_TTL_MS;
+  if (!ytFastStreamPromise || ytFastStreamKey !== key || expired) {
+    ytFastStreamKey = key;
+    ytFastStreamCreatedAt = Date.now();
+    ytFastStreamPromise = (async () => {
+      const mod = await loadYoutubeiLib();
+      ytLibCache = mod;
+      const { Innertube, Log } = mod;
+      if (Log && Log.Level) {
+        Log.setLevel(Log.Level.NONE);
+      }
+      return Innertube.create({
+        lang,
+        location: region,
+        generate_session_locally: true,
+        retrieve_innertube_config: false,
+        enable_session_cache: false,
+        retrieve_player: false,
+        fetch: scenaFetch,
+      });
+    })().catch((err) => {
+      ytFastStreamPromise = null;
+      ytFastStreamCreatedAt = 0;
+      throw err;
+    });
+  }
+  return ytFastStreamPromise;
 }
 
 function readText(node) {
@@ -1537,40 +1597,98 @@ async function getVideoStream(videoId, _retry = false) {
   try {
     const store = loadStore();
     const prefQ = String(store.settings?.defaultQuality || '1080');
-    const yt = await getInnertube({ withPlayer: true });
+    let yt = null;
     let info = null;
 
-    for (const client of ['IOS', 'ANDROID', 'WEB', 'MWEB']) {
+    // 1) Percorso rapido (~300ms): client IOS con manifest HLS nativo (HTTP 200 multi-qualità, zero base.js!)
+    if (!store.settings?.useEmbedFallback) {
       try {
-        const candidate = await yt.getBasicInfo(vid, client);
-        const sd = candidate?.streaming_data;
-        if (
-          sd &&
-          (sd.hls_manifest_url ||
-            (Array.isArray(sd.formats) && sd.formats.length > 0) ||
-            (Array.isArray(sd.adaptive_formats) && sd.adaptive_formats.length > 0))
-        ) {
-          info = candidate;
-          break;
+        const fastYt = await getFastStreamInnertube();
+        for (const fastClient of ['IOS', 'TV']) {
+          try {
+            const candidate = await fastYt.getBasicInfo(vid, fastClient);
+            const sd = candidate?.streaming_data;
+            const hasPlayableHls = Boolean(sd?.hls_manifest_url);
+            const hasDirectFmt =
+              (Array.isArray(sd?.formats) && sd.formats.some((f) => f && f.url)) ||
+              (Array.isArray(sd?.adaptive_formats) && sd.adaptive_formats.some((f) => f && f.url));
+            if (hasPlayableHls || hasDirectFmt) {
+              info = candidate;
+              yt = fastYt;
+              break;
+            }
+            if (!info && candidate?.basic_info?.title) {
+              info = candidate;
+              yt = fastYt;
+            }
+          } catch (_) {
+            continue;
+          }
         }
-        if (!info) info = candidate;
       } catch (_) {
-        continue;
+        // Procedi al percorso completo con player JS
+      }
+    }
+
+    // 2) Fallback completo InnerTube (solo se il percorso rapido non ha trovato HLS/URL diretti)
+    const hasFastStream = Boolean(
+      info?.streaming_data?.hls_manifest_url ||
+        (Array.isArray(info?.streaming_data?.formats) && info.streaming_data.formats.some((f) => f && f.url)) ||
+        (Array.isArray(info?.streaming_data?.adaptive_formats) && info.streaming_data.adaptive_formats.some((f) => f && f.url))
+    );
+    if (!hasFastStream) {
+      try {
+        const fullYt = await getInnertube({ withPlayer: !store.settings?.useEmbedFallback });
+        yt = fullYt;
+        for (const client of ['IOS', 'ANDROID', 'WEB', 'MWEB']) {
+          try {
+            const candidate = await fullYt.getBasicInfo(vid, client);
+            const sd = candidate?.streaming_data;
+            if (
+              sd &&
+              (sd.hls_manifest_url ||
+                (Array.isArray(sd.formats) && sd.formats.length > 0) ||
+                (Array.isArray(sd.adaptive_formats) && sd.adaptive_formats.length > 0))
+            ) {
+              info = candidate;
+              break;
+            }
+            if (!info) info = candidate;
+          } catch (_) {
+            continue;
+          }
+        }
+      } catch (_) {
+        // Se fallisce tutto ma abbiamo almeno metadata o vid, usiamo embed fallback
       }
     }
 
     if (!info) {
+      const embedUrl = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(vid)}?autoplay=${store.settings?.autoplay ? 1 : 0}&rel=0`;
       return {
-        ok: false,
-        error_code: 'STREAM_NOT_FOUND',
-        message: 'Impossibile recuperare le informazioni del video YouTube.',
-        retryable: true,
+        ok: true,
+        source: 'youtube',
+        video_id: vid,
+        title: vid,
+        author: '',
+        channel_id: '',
+        description: '',
+        duration_sec: 0,
+        view_count: 0,
+        is_live: false,
+        thumbnail_url: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+        stream_type: 'embed',
+        fallback_reason: 'Fallback embed diretto (InnerTube non disponibile)',
+        playback_url: embedUrl,
+        embed_url: embedUrl,
+        audio_url: '',
+        qualities: [],
       };
     }
 
     const bi = info.basic_info || {};
     const sd = info.streaming_data || {};
-    const player = yt.session?.player;
+    const player = yt?.session?.player;
     const qualities = [];
 
     let streamType = 'mp4';

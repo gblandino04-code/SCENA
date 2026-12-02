@@ -158,10 +158,14 @@ class BookmarkManager:
             prev = self._items.get(bm_id) or {}
             category = str(data.get("category") or prev.get("category") or self._infer_category(source, data))
             known_ep_val = int(data.get("known_episodes") if data.get("known_episodes") is not None else prev.get("known_episodes", 0))
+            is_episodic = category in ("tv", "anime") or source == "anime" or (source == "movies_tv" and known_ep_val > 0)
             if "watched_episodes" in data and data.get("watched_episodes") is not None:
                 watched_ep_val = max(0, int(data.get("watched_episodes") or 0))
             elif "watched_episodes" in prev and prev.get("watched_episodes") is not None:
                 watched_ep_val = max(0, int(prev.get("watched_episodes") or 0))
+            elif is_episodic:
+                # Nuovi bookmark Serie TV / Anime partono sempre da 0 episodi visti
+                watched_ep_val = 0
             else:
                 watched_ep_val = known_ep_val
 
@@ -192,6 +196,7 @@ class BookmarkManager:
                 "created_at": int(prev.get("created_at") or now),
                 "updated_at": now,
             }
+            self._ensure_episode_fields(item)
             self._items[bm_id] = item
             self._save()
         return {"ok": True, "item": item}
@@ -248,8 +253,14 @@ class BookmarkManager:
                 self._save()
         return self.list_all()
 
-    def update_watched(self, bm_id: str, delta: int = 1, mark_all: bool = False) -> Dict[str, Any]:
-        """Aggiorna gli episodi visti (+1 / -1 / tutti visti) ricalcolando lo stato nuovi episodi fino a 0."""
+    def update_watched(
+        self,
+        bm_id: str,
+        delta: int = 1,
+        mark_all: bool = False,
+        reset: bool = False,
+    ) -> Dict[str, Any]:
+        """Aggiorna gli episodi visti (+1 / -1 / tutti visti / inizio=0) ricalcolando lo stato nuovi episodi."""
         target = str(bm_id or "").strip()
         with self._lock:
             item = self._items.get(target)
@@ -257,7 +268,9 @@ class BookmarkManager:
                 self._ensure_episode_fields(item)
                 known = int(item.get("known_episodes") or 0)
                 cur_watched = int(item.get("watched_episodes") or 0)
-                if mark_all:
+                if reset:
+                    new_watched = 0
+                elif mark_all:
                     new_watched = known
                 else:
                     new_watched = max(0, cur_watched + int(delta or 0))
@@ -315,8 +328,8 @@ class BookmarkManager:
                                         cur["release_badge"] = f"+{ep_count} nuovo ep." if ep_count == 1 else f"+{ep_count} nuovi ep."
                                         cur["updated_at"] = int(time.time())
                                     elif "watched_episodes" not in cur or cur["watched_episodes"] is None:
-                                        cur["watched_episodes"] = ep_count
-                                        cur["unseen_episodes"] = 0
+                                        cur["watched_episodes"] = 0
+                                        cur["unseen_episodes"] = ep_count
                         elif ep_count > known:
                             new_found += 1
                             with self._lock:
@@ -366,8 +379,8 @@ class BookmarkManager:
                                         cur["known_episodes"] = total_eps
                                         cur["known_seasons"] = len(seasons)
                                         if "watched_episodes" not in cur or cur["watched_episodes"] is None:
-                                            cur["watched_episodes"] = total_eps
-                                            cur["unseen_episodes"] = 0
+                                            cur["watched_episodes"] = 0
+                                            cur["unseen_episodes"] = total_eps
                             elif total_eps > known_eps or len(seasons) > known_seasons:
                                 new_found += 1
                                 with self._lock:

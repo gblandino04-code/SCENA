@@ -873,6 +873,9 @@ export interface ICoreUpdateStatus {
   availableVersion: string;
   progress: number;
   message: string;
+  releaseNotes?: string;
+  releaseName?: string;
+  releaseDate?: string;
 }
 
 /* --- Electron preload bridge --- */

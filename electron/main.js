@@ -114,7 +114,40 @@ let coreUpdateState = {
   availableVersion: '',
   progress: 0,
   message: '',
+  releaseNotes: '',
+  releaseName: '',
+  releaseDate: '',
 };
+
+function formatReleaseNotes(raw) {
+  if (!raw) return '';
+  let text = '';
+  if (typeof raw === 'string') {
+    text = raw;
+  } else if (Array.isArray(raw)) {
+    text = raw
+      .map((entry) => {
+        if (!entry) return '';
+        if (typeof entry === 'string') return entry;
+        const ver = entry.version ? `v${entry.version}\n` : '';
+        return `${ver}${String(entry.note || '')}`;
+      })
+      .filter(Boolean)
+      .join('\n\n');
+  }
+  return text
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
+    .replace(/<li[^>]*>/gi, '• ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
 
 function broadcastCoreUpdateState(patch) {
   coreUpdateState = {
@@ -181,10 +214,14 @@ function setupCoreAutoUpdater() {
   });
   autoUpdater.on('update-available', (info) => {
     const ver = String(info?.version || '');
+    const notes = formatReleaseNotes(info?.releaseNotes);
     broadcastCoreUpdateState({
       status: 'available',
       availableVersion: ver,
       progress: 0,
+      releaseNotes: notes || coreUpdateState.releaseNotes,
+      releaseName: String(info?.releaseName || (ver ? `SCENA v${ver}` : '')),
+      releaseDate: String(info?.releaseDate || ''),
       message: ver ? `Nuova versione SCENA ${ver} trovata. Download in corso…` : 'Aggiornamento trovato…',
     });
   });
@@ -198,10 +235,14 @@ function setupCoreAutoUpdater() {
   });
   autoUpdater.on('update-downloaded', (info) => {
     const ver = String(info?.version || coreUpdateState.availableVersion || '');
+    const notes = formatReleaseNotes(info?.releaseNotes);
     broadcastCoreUpdateState({
       status: 'downloaded',
       availableVersion: ver,
       progress: 100,
+      releaseNotes: notes || coreUpdateState.releaseNotes,
+      releaseName: String(info?.releaseName || coreUpdateState.releaseName || (ver ? `SCENA v${ver}` : '')),
+      releaseDate: String(info?.releaseDate || coreUpdateState.releaseDate || ''),
       message: ver
         ? `SCENA ${ver} scaricato. Riavvia quando vuoi (mai forzato durante un Watch Party).`
         : 'Aggiornamento scaricato. Pronto al riavvio.',
@@ -212,6 +253,9 @@ function setupCoreAutoUpdater() {
       status: 'not-available',
       availableVersion: '',
       progress: 0,
+      releaseNotes: '',
+      releaseName: '',
+      releaseDate: '',
       message: 'SCENA è già aggiornato all’ultima versione.',
     });
   });
@@ -224,7 +268,7 @@ function setupCoreAutoUpdater() {
 
   setTimeout(() => {
     autoUpdater.checkForUpdates().catch(() => {});
-  }, 12_000);
+  }, 3_500);
   coreUpdateTimer = setInterval(() => {
     autoUpdater.checkForUpdates().catch(() => {});
   }, 6 * 60 * 60 * 1000);

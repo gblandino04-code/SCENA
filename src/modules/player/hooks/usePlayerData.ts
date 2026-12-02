@@ -26,11 +26,15 @@ export function usePlayerStream(
   preferredTwitchQuality: string,
   sportStreamIndex: number
 ) {
+  const isLiveTarget =
+    (target?.source === 'twitch' && !target.vodId) || target?.source === 'sport';
   return useQuery<INormalizedPlayback>({
     queryKey: playerKeys.stream(target, preferredTwitchQuality, sportStreamIndex),
     enabled: Boolean(target),
     retry: 0,
-    staleTime: 60_000,
+    staleTime: isLiveTarget ? 0 : 60_000,
+    gcTime: isLiveTarget ? 0 : 5 * 60_000,
+    refetchOnMount: isLiveTarget ? 'always' : true,
     queryFn: async () => {
       if (!target) throw new Error('Nessun contenuto selezionato.');
 

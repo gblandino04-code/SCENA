@@ -8,6 +8,7 @@ import json
 import os
 import queue
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -582,19 +583,20 @@ class ScenaBackendServer:
                         ch = (qs.get("channel") or [""])[0]
                         qual = (qs.get("quality") or [""])[0]
                         info = app.twitch_adapter.extract_live_stream(ch, preferred_quality=qual)
+                        cb = f"&_ch={urllib.parse.quote(ch)}&_ts={int(time.time() * 1000)}"
                         info["playback_url"] = app._build_hls_proxy_url(
                             info["upstream_url"],
                             referer=info.get("referer", ""),
                             origin=info.get("origin", ""),
                             live_edge=True,
-                        )
+                        ) + cb
                         if info.get("backup_upstream_url"):
                             info["backup_playback_url"] = app._build_hls_proxy_url(
                                 info["backup_upstream_url"],
                                 referer=info.get("referer", ""),
                                 origin=info.get("origin", ""),
                                 live_edge=True,
-                            )
+                            ) + cb
                         self._send_json(200, info)
                         return
 
@@ -724,17 +726,18 @@ class ScenaBackendServer:
                         info = app.sport_adapter.extract_match_stream(mid, sport_type=st_id, stream_index=sidx)
                         if isinstance(info.get("match"), dict):
                             info["match"] = app._wrap_sport_match_images(info["match"])
+                        cb = f"&_m={mid}&_s={sidx}&_ts={int(time.time() * 1000)}"
                         if info["stream_type"] == "hls":
                             info["playback_url"] = app._build_hls_proxy_url(
                                 info["upstream_url"],
                                 referer=info.get("referer", ""),
                                 origin=info.get("origin", ""),
-                            )
+                            ) + cb
                         else:
                             info["playback_url"] = app._build_media_proxy_url(
                                 info["upstream_url"],
                                 referer=info.get("referer", ""),
-                            )
+                            ) + cb
                         self._send_json(200, info)
                         return
 
@@ -817,16 +820,17 @@ class ScenaBackendServer:
                         up = app._get_proxy_http().get(target_url, headers=hdrs, timeout=(4.0, 12.0), stream=True)
                         try:
                             ct = str(up.headers.get("Content-Type") or "application/octet-stream")
+                            target_path = urllib.parse.urlsplit(target_url).path.lower()
                             is_m3u8 = (
                                 "mpegurl" in ct.lower()
-                                or ".m3u8" in target_url.lower()
-                                or "/playlist/" in target_url.lower()
+                                or target_path.endswith(".m3u8")
+                                or "/playlist/" in target_path
                             )
-                            if is_m3u8:
+                            if is_m3u8 and up.status_code == 200:
                                 text = up.text
                                 if "#EXTM3U" in text:
                                     if live_edge:
-                                        text = _trim_live_m3u8_tail(text, keep_segments=5)
+                                        text = _trim_live_m3u8_tail(text, keep_segments=8)
                                     rewritten = rewrite_m3u8_for_proxy(
                                         text, target_url, app.media_base_url(), app.secret_token, ref, orig
                                     ).encode("utf-8")
@@ -902,6 +906,158 @@ class ScenaBackendServer:
                             pass
                         finally:
                             up.close()
+                        return
+
+                    # --- Bridge YouTube Embed (origine HTTP locale per IFrame API affidabile anche su file://) ---
+                    if path == "/api/v1/youtube/embed":
+                        raw_vid = (qs.get("v") or [""])[0].strip()
+                        if not raw_vid or len(raw_vid) > 32 or not all(c.isalnum() or c in "-_" for c in raw_vid):
+                            self._send_json(400, api_error("BAD_REQUEST", "ID video YouTube non valido.", retryable=False))
+                            return
+                        autoplay = 0 if (qs.get("paused") or ["0"])[0] == "1" else (1 if (qs.get("autoplay") or ["1"])[0] != "0" else 0)
+                        try:
+                            start_sec = max(0, int(float((qs.get("start") or ["0"])[0] or 0)))
+                        except Exception:
+                            start_sec = 0
+                        vid_json = json.dumps(raw_vid)
+                        html = f"""<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8" />
+<meta name="referrer" content="strict-origin-when-cross-origin" />
+<style>
+  html, body, #yt-root {{
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #000; overflow: hidden;
+  }}
+  body.hide-cursor, body.hide-cursor * {{ cursor: none !important; }}
+  #yt-root iframe {{ width: 100%; height: 100%; border: 0; display: block; }}
+</style>
+</head>
+<body>
+<div id="yt-root"></div>
+<script>
+(function() {{
+  var videoId = {vid_json};
+  var autoplay = {autoplay};
+  var startSec = {start_sec};
+  var player = null;
+  var ready = false;
+  var pendingCmd = null;
+  var cursorTimer = null;
+
+  var lastActivityAt = 0;
+  function bumpCursor() {{
+    document.body.classList.remove('hide-cursor');
+    var now = Date.now();
+    if (now - lastActivityAt > 300) {{
+      lastActivityAt = now;
+      postToParent({{ type: 'activity' }});
+    }}
+    if (cursorTimer) clearTimeout(cursorTimer);
+    cursorTimer = setTimeout(function() {{
+      document.body.classList.add('hide-cursor');
+    }}, 2000);
+  }}
+  window.addEventListener('mousemove', bumpCursor, {{ passive: true }});
+  window.addEventListener('mousedown', bumpCursor, {{ passive: true }});
+  bumpCursor();
+
+  function postToParent(payload) {{
+    try {{
+      window.parent.postMessage(Object.assign({{ scenaYt: true }}, payload), '*');
+    }} catch (e) {{}}
+  }}
+
+  function emitState(extra) {{
+    if (!player || !ready) return;
+    try {{
+      var cur = Number(player.getCurrentTime ? player.getCurrentTime() : 0) || 0;
+      var dur = Number(player.getDuration ? player.getDuration() : 0) || 0;
+      var st = Number(player.getPlayerState ? player.getPlayerState() : -1);
+      postToParent(Object.assign({{ type: 'state', currentTime: cur, duration: dur, playerState: st }}, extra || {{}}));
+    }} catch (e) {{}}
+  }}
+
+  function applyCommand(msg) {{
+    if (!msg || !msg.cmd) return;
+    if (!ready || !player) {{
+      pendingCmd = msg;
+      return;
+    }}
+    try {{
+      if (typeof msg.sec === 'number' && isFinite(msg.sec) && msg.sec >= 0) {{
+        var cur = Number(player.getCurrentTime ? player.getCurrentTime() : 0) || 0;
+        var thr = typeof msg.threshold === 'number' ? msg.threshold : 0.45;
+        if (msg.forceSeek || Math.abs(cur - msg.sec) > thr) {{
+          player.seekTo(msg.sec, true);
+        }}
+      }}
+      if (msg.cmd === 'pause' || msg.paused === true) {{
+        player.pauseVideo();
+      }} else if (msg.cmd === 'play' || msg.paused === false) {{
+        player.playVideo();
+      }}
+    }} catch (e) {{}}
+  }}
+
+  window.addEventListener('message', function(ev) {{
+    var data = ev.data;
+    if (typeof data === 'string') {{
+      try {{ data = JSON.parse(data); }} catch (e) {{ return; }}
+    }}
+    if (!data || typeof data !== 'object' || !data.scenaYt) return;
+    applyCommand(data);
+  }});
+
+  window.onYouTubeIframeAPIReady = function() {{
+    player = new YT.Player('yt-root', {{
+      videoId: videoId,
+      host: 'https://www.youtube-nocookie.com',
+      playerVars: {{
+        autoplay: autoplay,
+        rel: 0,
+        enablejsapi: 1,
+        playsinline: 1,
+        origin: window.location.origin,
+        start: startSec > 0 ? startSec : undefined
+      }},
+      events: {{
+        onReady: function() {{
+          ready = true;
+          postToParent({{ type: 'ready' }});
+          if (pendingCmd) {{
+            var cmd = pendingCmd;
+            pendingCmd = null;
+            applyCommand(cmd);
+          }} else if (autoplay === 0) {{
+            try {{ player.pauseVideo(); }} catch (e) {{}}
+          }}
+          emitState();
+          setInterval(function() {{ emitState(); }}, 250);
+        }},
+        onStateChange: function(ev) {{
+          emitState({{ playerState: ev.data }});
+        }}
+      }}
+    }});
+  }};
+
+  var tag = document.createElement('script');
+  tag.src = 'https://www.youtube.com/iframe_api';
+  document.head.appendChild(tag);
+}})();
+</script>
+</body>
+</html>
+""".encode("utf-8")
+                        self.send_response(200)
+                        self._cors_headers()
+                        self.send_header("Content-Type", "text/html; charset=utf-8")
+                        self.send_header("Content-Length", str(len(html)))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        self.wfile.write(html)
                         return
 
                     # --- WatchParty State & SSE ---
@@ -1217,6 +1373,7 @@ class ScenaBackendServer:
                                 str(body.get("id") or ""),
                                 delta=int(body.get("delta") if body.get("delta") is not None else 1),
                                 mark_all=bool(body.get("mark_all", False)),
+                                reset=bool(body.get("reset", False)),
                             ),
                         )
                         return

@@ -4,7 +4,7 @@
   "description": "Eventi sportivi live e calendario multi-sport con loghi squadre (logos_clean.zip), statistiche e feed multipli.",
   "icon": "icon.png",
   "category": "sport",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "min_core": "0.1.0",
   "watchparty_protocol": 1,
   "ui_page": "sport",
@@ -14,5 +14,5 @@
   "permissions": ["network", "proxy_hls", "watch_party"],
   "dependencies": ["requests", "urllib3", "difflib", "tzdata"],
   "files": {},
-  "changelog": "Modulo Sport con logos_clean.zip (ZIP_STORED thread-safe) e sincronizzazione feed in WatchParty."
+  "changelog": "Fix riproduzione partite live (dvr_store VAZN), fallback automatico feed offline e sincronizzazione Watch Party."
 }

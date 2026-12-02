@@ -1,11 +1,14 @@
-import { type FormEvent, type ReactNode, useEffect, useState } from 'react';
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowRight,
   Bookmark,
+  CheckCircle2,
+  Download,
   Home,
   Menu,
+  RefreshCw,
   Search,
   Settings,
   Store,
@@ -15,7 +18,7 @@ import {
 import { resolveModuleIcon, resolveModuleRoute } from '@/modules/store';
 import { CommandPalette } from '@/shared/components/CommandPalette';
 import { useAppShellStore } from '@/shared/store/appShell.store';
-import type { IStoreOverview, IWatchPartyState, ScenaTheme } from '@/shared/types/scena.types';
+import type { ICoreUpdateStatus, IStoreOverview, IWatchPartyState, ScenaTheme } from '@/shared/types/scena.types';
 import {
   getSearchPlaceholderByPath,
   getSectionLabelByPath,
@@ -28,6 +31,12 @@ interface IAppShellProps {
   newReleasesCount: number;
   watchPartyState?: IWatchPartyState;
   storeOverview?: IStoreOverview;
+  coreUpdate?: ICoreUpdateStatus | null;
+  isWatchPartyActive?: boolean;
+  updatingModuleId?: string;
+  onCheckAllUpdates?: () => void | Promise<void>;
+  onInstallCoreUpdate?: () => void;
+  onInstallModuleUpdate?: (moduleId: string) => void;
   onThemeChange: (theme: ScenaTheme) => void;
 }
 
@@ -49,13 +58,59 @@ export function AppShell({
   newReleasesCount,
   watchPartyState,
   storeOverview,
+  coreUpdate,
+  isWatchPartyActive = false,
+  updatingModuleId = '',
+  onCheckAllUpdates,
+  onInstallCoreUpdate,
+  onInstallModuleUpdate,
   onThemeChange,
 }: IAppShellProps) {
   const installedApps = storeOverview?.installed || [];
+  const moduleUpdates = storeOverview?.updates || [];
   const storeBadgeCount = storeOverview?.badge_count || 0;
   const location = useLocation();
   const navigate = useNavigate();
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [updatesOpen, setUpdatesOpen] = useState(false);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const updatesWrapRef = useRef<HTMLDivElement | null>(null);
+
+  const hasCoreUpdate = Boolean(
+    coreUpdate &&
+      (coreUpdate.status === 'available' ||
+        coreUpdate.status === 'downloading' ||
+        coreUpdate.status === 'downloaded')
+  );
+  const totalPendingUpdates = (hasCoreUpdate ? 1 : 0) + moduleUpdates.length;
+
+  useEffect(() => {
+    if (!updatesOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (updatesWrapRef.current && !updatesWrapRef.current.contains(e.target as Node)) {
+        setUpdatesOpen(false);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setUpdatesOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onEsc);
+    };
+  }, [updatesOpen]);
+
+  const handleRefreshUpdates = async () => {
+    if (!onCheckAllUpdates || checkingUpdates) return;
+    setCheckingUpdates(true);
+    try {
+      await onCheckAllUpdates();
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
 
   const theme = useAppShellStore((s) => s.theme);
   const sidebarExpanded = useAppShellStore((s) => s.sidebarExpanded);
@@ -225,6 +280,168 @@ export function AppShell({
             <Bookmark size={18} />
             {newReleasesCount > 0 ? <span className={styles.bookmarkBadge}>{newReleasesCount}</span> : null}
           </button>
+
+          <div className={styles.updatesWrap} ref={updatesWrapRef}>
+            <button
+              type="button"
+              className={`${styles.iconActionBtn} ${updatesOpen ? styles.iconActionBtnActive : ''}`}
+              onClick={() => setUpdatesOpen((v) => !v)}
+              aria-label={`Aggiornamenti${totalPendingUpdates > 0 ? ` (${totalPendingUpdates} disponibili)` : ''}`}
+              aria-expanded={updatesOpen}
+              title="Aggiornamenti SCENA e App (novità e changelog)"
+            >
+              <Download size={18} />
+              {totalPendingUpdates > 0 ? <span className={styles.updatesBadge}>{totalPendingUpdates}</span> : null}
+            </button>
+
+            {updatesOpen ? (
+              <div className={`ft-card ${styles.updatesPopover}`} role="dialog" aria-label="Centro aggiornamenti">
+                <div className={styles.updatesHeader}>
+                  <strong>Aggiornamenti</strong>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="sc-btn-secondary"
+                      style={{ height: 26, padding: '0 8px', fontSize: 11.5 }}
+                      onClick={() => void handleRefreshUpdates()}
+                      disabled={checkingUpdates}
+                    >
+                      <RefreshCw size={12} />
+                      {checkingUpdates ? 'Controllo…' : 'Controlla'}
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.searchIconBtn}
+                      onClick={() => setUpdatesOpen(false)}
+                      aria-label="Chiudi aggiornamenti"
+                    >
+                      <X size={15} />
+                    </button>
+                  </div>
+                </div>
+
+                <div className={styles.updatesBody}>
+                  <section className={styles.updatesSection}>
+                    <div className={styles.updatesSectionTitle}>SCENA (App principale)</div>
+                    <div className={styles.updateItemCard}>
+                      <div className={styles.updateItemTop}>
+                        <div>
+                          <div className={styles.updateItemName}>SCENA</div>
+                          <div className={styles.updateItemVer}>
+                            {hasCoreUpdate && coreUpdate?.availableVersion
+                              ? `v${coreUpdate.currentVersion} → v${coreUpdate.availableVersion}`
+                              : `Versione attuale: v${coreUpdate?.currentVersion || storeOverview?.core_version || '0.1.2'}`}
+                          </div>
+                        </div>
+                        {coreUpdate?.status === 'downloaded' ? (
+                          <button
+                            type="button"
+                            className="sc-btn-primary"
+                            style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                            disabled={isWatchPartyActive}
+                            title={isWatchPartyActive ? 'Esci prima dal Watch Party per riavviare' : undefined}
+                            onClick={() => onInstallCoreUpdate?.()}
+                          >
+                            Riavvia e aggiorna
+                          </button>
+                        ) : hasCoreUpdate ? (
+                          <span className={styles.updatePillAccent}>
+                            {coreUpdate?.status === 'downloading'
+                              ? `${coreUpdate.progress || 0}%`
+                              : 'Disponibile'}
+                          </span>
+                        ) : (
+                          <span className={styles.updatePillOk}>
+                            <CheckCircle2 size={12} />
+                            Aggiornato
+                          </span>
+                        )}
+                      </div>
+                      {coreUpdate?.releaseNotes ? (
+                        <div className={styles.updateChangelog}>{coreUpdate.releaseNotes}</div>
+                      ) : coreUpdate?.message && hasCoreUpdate ? (
+                        <div className={styles.updateChangelog}>{coreUpdate.message}</div>
+                      ) : null}
+                    </div>
+                  </section>
+
+                  <section className={styles.updatesSection}>
+                    <div className={styles.updatesSectionTitle}>
+                      App dello Store {moduleUpdates.length > 0 ? `(${moduleUpdates.length} da aggiornare)` : ''}
+                    </div>
+                    {moduleUpdates.length > 0 ? (
+                      moduleUpdates.map((upd) => (
+                        <div key={upd.id} className={styles.updateItemCard}>
+                          <div className={styles.updateItemTop}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                              <img
+                                src={resolveModuleIcon(upd.id, true)}
+                                alt=""
+                                width={22}
+                                height={22}
+                                style={{ borderRadius: 4, flexShrink: 0 }}
+                              />
+                              <div style={{ minWidth: 0 }}>
+                                <div className={styles.updateItemName}>{upd.name}</div>
+                                <div className={styles.updateItemVer}>
+                                  v{upd.installed_version || '—'} → v{upd.version}
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              className="sc-btn-primary"
+                              style={{ height: 28, padding: '0 10px', fontSize: 12, flexShrink: 0 }}
+                              disabled={updatingModuleId === upd.id || !upd.core_compatible}
+                              onClick={() => onInstallModuleUpdate?.(upd.id)}
+                            >
+                              {updatingModuleId === upd.id ? 'Aggiorno…' : 'Aggiorna'}
+                            </button>
+                          </div>
+                          {upd.changelog ? (
+                            <div className={styles.updateChangelog}>{upd.changelog}</div>
+                          ) : null}
+                        </div>
+                      ))
+                    ) : (
+                      <div className={styles.updateEmptyNote}>Tutte le app installate sono aggiornate.</div>
+                    )}
+
+                    {installedApps.length > 0 ? (
+                      <div className={styles.installedChangelogList}>
+                        <div className={styles.updatesSubLabel}>Versioni installate e novità</div>
+                        {installedApps.map((mod) => (
+                          <div key={mod.id} className={styles.installedMiniRow}>
+                            <div className={styles.installedMiniHead}>
+                              <span className={styles.installedMiniName}>{mod.name}</span>
+                              <span className={styles.updateItemVer}>v{mod.version}</span>
+                            </div>
+                            {mod.changelog ? (
+                              <div className={styles.installedMiniNotes}>{mod.changelog}</div>
+                            ) : null}
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </section>
+                </div>
+
+                <div className={styles.updatesFooter}>
+                  <button
+                    type="button"
+                    className="sc-btn-link"
+                    style={{ fontSize: 12 }}
+                    onClick={() => {
+                      setUpdatesOpen(false);
+                      navigate('/store');
+                    }}
+                  >
+                    Apri Store completo →
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
 
           <div className={styles.themeGroup} role="radiogroup" aria-label="Selezione tema">
             {THEME_OPTIONS.map((opt) => (

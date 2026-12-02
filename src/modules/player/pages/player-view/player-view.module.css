@@ -193,8 +193,11 @@
   color: var(--primary-text-color);
 }
 
-.stageCursorHidden {
-  cursor: none;
+.stageCursorHidden,
+.stageCursorHidden *,
+.playerCursorHidden,
+.playerCursorHidden * {
+  cursor: none !important;
 }
 
 .wpChatPanel {

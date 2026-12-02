@@ -23,7 +23,6 @@ MODULE_DIR = Path(__file__).resolve().parent
 MODULE_VAZN_DIR = MODULE_DIR / "vendor" / "vazn"
 
 _VAZN_UNUSED_UI_MODULES = (
-    "dvr_store",
     "backend_server",
     "ui_timeline",
     "ui_stats",
@@ -1258,15 +1257,34 @@ class SportAdapter:
             raise SportOfflineError("Nessun flusso live attualmente disponibile per questo evento.")
 
         idx = max(0, min(int(stream_index), len(streams) - 1))
-        chosen = streams[idx]
-        try:
-            proxy_url, direct_url, _cands, headers, _page_url, stream_kind = eng.fetch_stream_playback_urls(
-                int(match_id),
-                int(sport_type or (match_obj or {}).get("sport_type") or 1),
-                chosen,
-            )
-        except Exception as exc:
-            raise SportOfflineError(f"Flusso evento attualmente offline o non riproducibile: {exc}") from exc
+        # Se l'utente apre il feed predefinito (0) e questo è offline/fallisce, prova automaticamente i feed successivi come VAZN
+        candidate_indices = [idx]
+        if int(stream_index) == 0 and len(streams) > 1:
+            candidate_indices.extend(i for i in range(1, min(len(streams), 4)) if i != idx)
+
+        proxy_url = direct_url = stream_kind = ""
+        headers: Dict[str, Any] = {}
+        last_exc: Optional[Exception] = None
+        chosen_idx = idx
+        for cand_i in candidate_indices:
+            chosen = streams[cand_i]
+            try:
+                p_url, d_url, _cands, hdrs, _page_url, s_kind = eng.fetch_stream_playback_urls(
+                    int(match_id),
+                    int(sport_type or (match_obj or {}).get("sport_type") or 1),
+                    chosen,
+                )
+                if p_url or d_url:
+                    proxy_url, direct_url, headers, stream_kind = p_url, d_url, hdrs or {}, s_kind
+                    chosen_idx = cand_i
+                    break
+            except Exception as exc:
+                last_exc = exc
+                continue
+        else:
+            raise SportOfflineError(f"Flusso evento attualmente offline o non riproducibile: {last_exc}")
+
+        idx = chosen_idx
 
         serialized_match = self._serialize_match(match_obj) if match_obj else {
             "match_id": int(match_id),

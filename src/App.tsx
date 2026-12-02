@@ -113,7 +113,9 @@ function ScenaWorkspace() {
     window.scena?.getCoreUpdateStatus?.().then((st) => setCoreUpdate(st)).catch(() => {});
     return window.scena?.onCoreUpdateStatus?.((st) => {
       setCoreUpdate(st);
-      if (st.status === 'downloaded') setCoreUpdateDismissed(false);
+      if (st.status === 'available' || st.status === 'downloaded') {
+        setCoreUpdateDismissed(false);
+      }
     });
   }, []);
   useWatchPartySseBridge(backendReady);
@@ -216,6 +218,29 @@ function ScenaWorkspace() {
     }
   };
 
+  const handleCheckAllUpdates = useCallback(async () => {
+    try {
+      await Promise.allSettled([
+        window.scena?.checkCoreUpdate?.(),
+        scenaClient
+          .getStoreOverview({ refresh: true, markSeen: false })
+          .then((ov) => {
+            queryClient.setQueryData(storeKeys.overview(), ov);
+            storeOverviewRef.current = ov;
+          }),
+      ]);
+    } catch {
+      // ignora errori rete
+    }
+  }, []);
+
+  const handleInstallModuleFromPanel = useCallback(
+    (moduleId: string) => {
+      installModule.mutate(moduleId);
+    },
+    [installModule]
+  );
+
   if (!backendReady) {
     return (
       <StartupScreen
@@ -227,53 +252,126 @@ function ScenaWorkspace() {
     );
   }
 
+  const hasCoreUpdate = Boolean(
+    coreUpdate &&
+      (coreUpdate.status === 'available' ||
+        coreUpdate.status === 'downloading' ||
+        coreUpdate.status === 'downloaded')
+  );
+
   return (
     <AppShell
       newReleasesCount={bookmarksData?.new_releases_count || 0}
       watchPartyState={wpState}
       storeOverview={storeOverview}
+      coreUpdate={coreUpdate}
+      isWatchPartyActive={isInActiveRoom}
+      updatingModuleId={installModule.isPending ? String(installModule.variables || '') : ''}
+      onCheckAllUpdates={handleCheckAllUpdates}
+      onInstallCoreUpdate={() => {
+        window.scena?.installCoreUpdate?.().catch(() => {});
+      }}
+      onInstallModuleUpdate={handleInstallModuleFromPanel}
       onThemeChange={handleThemeChange}
     >
-      {coreUpdate?.status === 'downloaded' && !coreUpdateDismissed ? (
+      <AppRoutes />
+      {hasCoreUpdate && !coreUpdateDismissed ? (
         <div
-          role="status"
-          className="ft-card"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Aggiornamento SCENA disponibile"
           style={{
-            margin: '0 0 14px',
-            padding: '12px 16px',
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0,0,0,0.68)',
             display: 'flex',
             alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-            flexWrap: 'wrap',
-            borderColor: 'var(--accent)',
+            justifyContent: 'center',
+            zIndex: 9998,
+            padding: 16,
           }}
         >
-          <span style={{ fontSize: 13.5 }}>
-            <strong>Aggiornamento SCENA {coreUpdate.availableVersion ? `v${coreUpdate.availableVersion}` : ''} pronto.</strong>{' '}
-            {isInActiveRoom
-              ? 'Sei in un Watch Party attivo: il riavvio è sospeso finché non esci dalla stanza.'
-              : 'Puoi riavviare ora o applicarlo alla chiusura.'}
-          </span>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="sc-btn-secondary" onClick={() => setCoreUpdateDismissed(true)}>
-              Più tardi
-            </button>
-            <button
-              type="button"
-              className="sc-btn-primary"
-              disabled={isInActiveRoom}
-              title={isInActiveRoom ? 'Esci prima dal Watch Party per riavviare e aggiornare' : undefined}
-              onClick={() => {
-                window.scena?.installCoreUpdate?.().catch(() => {});
-              }}
-            >
-              Riavvia e aggiorna
-            </button>
+          <div className="ft-card" style={{ padding: 24, maxWidth: 480, width: '100%', display: 'grid', gap: 14 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+              <h2 style={{ margin: 0, fontSize: 18 }}>
+                Nuovo aggiornamento di SCENA{coreUpdate?.availableVersion ? ` v${coreUpdate.availableVersion}` : ''}
+              </h2>
+              {coreUpdate?.currentVersion && coreUpdate?.availableVersion ? (
+                <span style={{ fontSize: 12, opacity: 0.72, whiteSpace: 'nowrap' }}>
+                  v{coreUpdate.currentVersion} → v{coreUpdate.availableVersion}
+                </span>
+              ) : null}
+            </div>
+
+            <p style={{ margin: 0, fontSize: 13.5, opacity: 0.88 }}>
+              {coreUpdate?.status === 'downloaded'
+                ? isInActiveRoom
+                  ? 'Aggiornamento scaricato. Il riavvio è sospeso finché sei in una stanza Watch Party.'
+                  : 'L’aggiornamento è stato scaricato ed è pronto per essere installato.'
+                : coreUpdate?.status === 'downloading'
+                  ? `Download in corso (${coreUpdate.progress || 0}%)…`
+                  : 'È disponibile una nuova versione dell’app SCENA. Download automatico avviato…'}
+            </p>
+
+            {coreUpdate?.status === 'downloading' ? (
+              <div
+                style={{
+                  height: 6,
+                  borderRadius: 999,
+                  background: 'var(--search-bar-color)',
+                  overflow: 'hidden',
+                }}
+              >
+                <div
+                  style={{
+                    width: `${Math.max(5, Math.min(100, coreUpdate.progress || 0))}%`,
+                    height: '100%',
+                    background: 'var(--accent)',
+                    transition: 'width 200ms ease',
+                  }}
+                />
+              </div>
+            ) : null}
+
+            {coreUpdate?.releaseNotes ? (
+              <div
+                style={{
+                  maxHeight: 200,
+                  overflowY: 'auto',
+                  padding: '10px 12px',
+                  borderRadius: 6,
+                  background: 'var(--search-bar-color)',
+                  border: '1px solid var(--border-subtle-color)',
+                  fontSize: 12.5,
+                  lineHeight: 1.5,
+                  whiteSpace: 'pre-wrap',
+                }}
+              >
+                {coreUpdate.releaseNotes}
+              </div>
+            ) : null}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="sc-btn-secondary" onClick={() => setCoreUpdateDismissed(true)}>
+                Più tardi
+              </button>
+              {coreUpdate?.status === 'downloaded' ? (
+                <button
+                  type="button"
+                  className="sc-btn-primary"
+                  disabled={isInActiveRoom}
+                  title={isInActiveRoom ? 'Esci prima dal Watch Party per riavviare e aggiornare' : undefined}
+                  onClick={() => {
+                    window.scena?.installCoreUpdate?.().catch(() => {});
+                  }}
+                >
+                  Riavvia e aggiorna
+                </button>
+              ) : null}
+            </div>
           </div>
         </div>
       ) : null}
-      <AppRoutes />
       {pendingDeepLink ? (
         <div
           role="dialog"

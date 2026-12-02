@@ -72,8 +72,13 @@ export function useBookmarkMutations() {
   });
 
   const updateWatched = useMutation({
-    mutationFn: (payload: { id: string; delta?: number; markAll?: boolean }) =>
-      scenaClient.updateBookmarkWatched(payload.id, payload.delta ?? 1, Boolean(payload.markAll)),
+    mutationFn: (payload: { id: string; delta?: number; markAll?: boolean; reset?: boolean }) =>
+      scenaClient.updateBookmarkWatched(
+        payload.id,
+        payload.delta ?? 1,
+        Boolean(payload.markAll),
+        Boolean(payload.reset)
+      ),
     onMutate: async (payload) => {
       await queryClient.cancelQueries({ queryKey: bookmarkKeys.list() });
       const prev = queryClient.getQueryData<IBookmarksResponse>(bookmarkKeys.list());
@@ -81,10 +86,12 @@ export function useBookmarkMutations() {
         const nextItems = prev.items.map((it) => {
           if (it.id !== payload.id) return it;
           const known = Math.max(0, it.known_episodes || 0);
-          const curW = Math.max(0, it.watched_episodes ?? known);
-          const nextW = payload.markAll
-            ? known
-            : Math.max(0, known > 0 ? Math.min(known, curW + (payload.delta ?? 1)) : curW + (payload.delta ?? 1));
+          const curW = Math.max(0, it.watched_episodes ?? 0);
+          const nextW = payload.reset
+            ? 0
+            : payload.markAll
+              ? known
+              : Math.max(0, known > 0 ? Math.min(known, curW + (payload.delta ?? 1)) : curW + (payload.delta ?? 1));
           const unseen = Math.max(0, known - nextW);
           return {
             ...it,

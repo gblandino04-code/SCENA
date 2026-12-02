@@ -87,6 +87,18 @@ class ScenaApiClient {
     return this.pythonVersion;
   }
 
+  public buildYouTubeEmbedBridgeUrl(videoId: string, startSec = 0, paused = false): string {
+    if (!this.isConfigured() || !videoId) return '';
+    const params = new URLSearchParams({
+      v: videoId,
+      autoplay: paused ? '0' : '1',
+      paused: paused ? '1' : '0',
+      start: String(Math.max(0, Math.floor(startSec || 0))),
+      token: this.token,
+    });
+    return `${this.baseUrl}/api/v1/youtube/embed?${params.toString()}`;
+  }
+
   private async request<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<T> {
     if (!this.isConfigured()) {
       throw new ScenaApiException({
@@ -561,8 +573,13 @@ class ScenaApiClient {
     return this.request('POST', '/api/v1/bookmarks/mark-seen', { id });
   }
 
-  public updateBookmarkWatched(id: string, delta = 1, markAll = false): Promise<IBookmarksResponse> {
-    return this.request('POST', '/api/v1/bookmarks/watched', { id, delta, mark_all: markAll });
+  public updateBookmarkWatched(
+    id: string,
+    delta = 1,
+    markAll = false,
+    reset = false
+  ): Promise<IBookmarksResponse> {
+    return this.request('POST', '/api/v1/bookmarks/watched', { id, delta, mark_all: markAll, reset });
   }
 
   /* --- WatchParty --- */

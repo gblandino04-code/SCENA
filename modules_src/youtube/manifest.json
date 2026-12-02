@@ -4,7 +4,7 @@
   "description": "Video, Shorts, Live, Iscrizioni e Playlist stile FreeTube con WatchParty sincronizzato.",
   "icon": "icon.png",
   "category": "video",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "min_core": "0.1.0",
   "watchparty_protocol": 1,
   "ui_page": "youtube",
@@ -14,5 +14,5 @@
   "permissions": ["network", "proxy_media", "proxy_hls", "local_storage", "ipc_main", "watch_party"],
   "dependencies": ["electron", "youtubei.js"],
   "files": {},
-  "changelog": "Modulo YouTube iniziale con fallback IFrame API sincronizzato."
+  "changelog": "Avvio rapido (~300ms) con stream HLS nativo IOS e sincronizzazione Watch Party immediata."
 }

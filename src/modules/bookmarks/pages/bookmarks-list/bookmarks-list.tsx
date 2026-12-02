@@ -296,7 +296,7 @@ export function BookmarksPage() {
             const coverClass = item.aspect === '2:3' ? styles.cover2x3 : styles.cover16x9;
             const showEpTracker = item.source === 'anime' || item.source === 'movies_tv';
             const knownEps = Math.max(0, item.known_episodes || 0);
-            const watchedEps = Math.max(0, item.watched_episodes ?? knownEps);
+            const watchedEps = Math.max(0, item.watched_episodes ?? 0);
             const unseenEps =
               typeof item.unseen_episodes === 'number'
                 ? Math.max(0, item.unseen_episodes)
@@ -346,6 +346,16 @@ export function BookmarksPage() {
                           {unseenEps > 0 ? `+${unseenEps} da vedere` : '0 nuovi'}
                         </span>
                         <div className={styles.epBtnGroup}>
+                          {watchedEps > 0 ? (
+                            <button
+                              type="button"
+                              className={styles.epStepBtn}
+                              onClick={() => updateWatched.mutate({ id: item.id, reset: true })}
+                              title="Reimposta gli episodi visti a 0"
+                            >
+                              Inizio
+                            </button>
+                          ) : null}
                           <button
                             type="button"
                             className={styles.epStepBtn}
@@ -362,7 +372,7 @@ export function BookmarksPage() {
                             disabled={knownEps > 0 && watchedEps >= knownEps}
                             title="Ho visto un episodio (+1)"
                           >
-                            +1 visto
+                            +1
                           </button>
                           {unseenEps > 1 ? (
                             <button
