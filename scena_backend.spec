@@ -16,6 +16,7 @@ hiddenimports = [
     "backend.wp_proto",
     "backend.module_manager",
     "backend.hls_utils",
+    "backend.headless_stubs",
     "zoneinfo",
     "tzdata",
     "requests",

@@ -54,7 +54,7 @@ _PEER_TIMEOUT_SEC = 45.0
 _TS_WINDOW_SEC = 300.0
 _MAX_POS_MS = 360_000_000
 _EXTRA_STR_LIMITS: Dict[str, int] = {"slug": 120, "lang": 24, "vodId": 40, "coverUrl": 512}
-_EXTRA_INT_KEYS = frozenset(("seasonNumber", "episodeId", "episodeNumber", "sportType"))
+_EXTRA_INT_KEYS = frozenset(("seasonNumber", "episodeId", "episodeNumber", "sportType", "sportStreamIndex"))
 
 
 def _sanitize_text(val: Any, max_len: int, single_line: bool = True) -> str:

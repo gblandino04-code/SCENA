@@ -16,7 +16,6 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from .anime_union import AnimeUnionClient, AnimeUnionError
 from .bookmarks import BookmarkManager
 from .cast_manager import CastManager
 from .config import (
@@ -29,14 +28,6 @@ from .config import (
 )
 from .hls_utils import rewrite_m3u8_for_proxy
 from .module_manager import ModuleError, ModuleManager
-from .sport_adapter import SportAdapter, SportAdapterError, SportOfflineError
-from .streaming_community import (
-    DomainUnreachableError,
-    StreamNotFoundError,
-    StreamingCommunityClient,
-)
-from .twitch_adapter import TwitchAdapter, TwitchAdapterError, TwitchOfflineError
-from .twitch_chat import TwitchChatManager
 from .watch_party import ScenaWatchPartySession, parse_custom_broker
 
 
@@ -145,16 +136,68 @@ class ScenaBackendServer:
         self._proxy_tls = threading.local()
 
         self.module_manager = ModuleManager()
-        self.sc_client = StreamingCommunityClient()
-        self.au_client = AnimeUnionClient()
-        self.twitch_adapter = TwitchAdapter()
-        self.twitch_chat = TwitchChatManager()
-        self.sport_adapter = SportAdapter()
-        self.bookmarks = BookmarkManager(self.sc_client, self.au_client)
+        self.bookmarks = BookmarkManager(
+            lambda: self.module_manager.get_adapter("movies_tv"),
+            lambda: self.module_manager.get_adapter("anime"),
+        )
         self.wp_session = ScenaWatchPartySession(on_event=self._broadcast_wp_event)
         self.cast_manager = CastManager(self.base_url, self.secret_token)
         self._catalog_stop_ev = threading.Event()
         self._catalog_thread: Optional[threading.Thread] = None
+
+    @property
+    def sc_client(self) -> Any:
+        ad = self.module_manager.get_adapter("movies_tv")
+        if ad is None:
+            raise ModuleError("MODULE_NOT_INSTALLED", "Installa il modulo Film & Serie TV dallo Store.")
+        return ad
+
+    @property
+    def au_client(self) -> Any:
+        ad = self.module_manager.get_adapter("anime")
+        if ad is None:
+            raise ModuleError("MODULE_NOT_INSTALLED", "Installa il modulo Anime dallo Store.")
+        return ad
+
+    @property
+    def twitch_adapter(self) -> Any:
+        b = self.module_manager.get_adapter("twitch")
+        if b is None:
+            raise ModuleError("MODULE_NOT_INSTALLED", "Installa il modulo Twitch dallo Store.")
+        return getattr(b, "adapter", b)
+
+    @property
+    def twitch_chat(self) -> Any:
+        b = self.module_manager.get_adapter("twitch")
+        if b is None:
+            raise ModuleError("MODULE_NOT_INSTALLED", "Installa il modulo Twitch dallo Store.")
+        return b.chat
+
+    @property
+    def sport_adapter(self) -> Any:
+        ad = self.module_manager.get_adapter("sport")
+        if ad is None:
+            raise ModuleError("MODULE_NOT_INSTALLED", "Installa il modulo Sport dallo Store.")
+        return ad
+
+    def _safe_sc_domain(self) -> str:
+        ad = self.module_manager.get_adapter("movies_tv")
+        if ad is not None:
+            return str(getattr(ad, "domain", "") or "")
+        return str(load_local_config().get("streaming_community_domain") or "")
+
+    def _safe_source_health(self, mod_id: str, fallback_name: str) -> Dict[str, Any]:
+        if not self.module_manager.is_installed(mod_id):
+            return {"ok": False, "engine": f"{fallback_name} (non installato)", "installed": False}
+        ad = self.module_manager.get_adapter(mod_id)
+        if ad is not None and callable(getattr(ad, "health", None)):
+            try:
+                res = ad.health()
+                if isinstance(res, dict):
+                    return {**res, "installed": True}
+            except Exception as exc:
+                return {"ok": False, "engine": fallback_name, "error": str(exc), "installed": True}
+        return {"ok": True, "engine": fallback_name, "installed": True}
 
     def _start_catalog_poller(self) -> None:
         if self._catalog_thread and self._catalog_thread.is_alive():
@@ -347,12 +390,12 @@ class ScenaBackendServer:
                         self._send_json(200, {
                             "ok": True,
                             "python": app.python_version,
-                            "sc_domain": app.sc_client.domain,
+                            "sc_domain": app._safe_sc_domain(),
                             "sources": {
-                                "streaming_community": {"ok": True, "domain": app.sc_client.domain},
-                                "anime_union": {"ok": True, "domain": "animeunion.tv"},
-                                "twitch": app.twitch_adapter.health(),
-                                "sport": app.sport_adapter.health(),
+                                "streaming_community": app._safe_source_health("movies_tv", "StreamingCommunity"),
+                                "anime_union": app._safe_source_health("anime", "AnimeUnion"),
+                                "twitch": app._safe_source_health("twitch", "Twitch"),
+                                "sport": app._safe_source_health("sport", "Sport"),
                             },
                         })
                         return
@@ -364,7 +407,7 @@ class ScenaBackendServer:
                             "ok": True,
                             "settings": {
                                 "theme": cfg.get("theme", "dark"),
-                                "streaming_community_domain": app.sc_client.domain,
+                                "streaming_community_domain": app._safe_sc_domain(),
                                 "streaming_community_override": cfg.get("streaming_community_override", ""),
                                 "streaming_community_domain_checked_at": cfg.get("streaming_community_domain_checked_at", 0),
                                 "watch_party_nickname": cfg.get("watch_party_nickname", "Utente"),
@@ -375,11 +418,11 @@ class ScenaBackendServer:
                                 "bookmarks_check_interval_min": cfg.get("bookmarks_check_interval_min", 15),
                             },
                             "sources": {
-                                "youtube": {"ok": True, "engine": "youtubei.js (FreeTube-style)"},
-                                "twitch": app.twitch_adapter.health(),
-                                "sport": app.sport_adapter.health(),
-                                "anime": {"ok": True, "engine": "AnimeUnion API"},
-                                "movies_tv": {"ok": True, "engine": f"StreamingCommunity ({app.sc_client.domain})"},
+                                "youtube": app._safe_source_health("youtube", "YouTube"),
+                                "twitch": app._safe_source_health("twitch", "Twitch"),
+                                "sport": app._safe_source_health("sport", "Sport"),
+                                "anime": app._safe_source_health("anime", "AnimeUnion"),
+                                "movies_tv": app._safe_source_health("movies_tv", "StreamingCommunity"),
                             },
                         })
                         return
@@ -626,33 +669,17 @@ class ScenaBackendServer:
                             sess.remove_subscriber(q_sub)
                         return
 
-                    # --- Sport (VAZN + logos_clean + ITALIA + match details) ---
+                    # --- Sport (VAZN + logos_clean.zip + ITALIA + match details) ---
                     if path == "/api/v1/sport/logo":
                         rel = (qs.get("rel") or [""])[0].replace("\\", "/").lstrip("/")
-                        root = app.sport_adapter.get_logos_root()
-                        if not root or not rel or ".." in rel:
+                        logo_res = app.sport_adapter.read_logo_bytes(rel) if rel else None
+                        if not logo_res:
                             self.send_response(404)
                             self._cors_headers()
                             self.send_header("Content-Length", "0")
                             self.end_headers()
                             return
-                        target = (root / rel).resolve()
-                        try:
-                            target.relative_to(root.resolve())
-                        except ValueError:
-                            self.send_response(403)
-                            self._cors_headers()
-                            self.send_header("Content-Length", "0")
-                            self.end_headers()
-                            return
-                        if not target.is_file():
-                            self.send_response(404)
-                            self._cors_headers()
-                            self.send_header("Content-Length", "0")
-                            self.end_headers()
-                            return
-                        img_bytes = target.read_bytes()
-                        ct = "image/svg+xml" if target.suffix.lower() == ".svg" else ("image/webp" if target.suffix.lower() == ".webp" else "image/png")
+                        img_bytes, ct = logo_res
                         self.send_response(200)
                         self._cors_headers()
                         self.send_header("Content-Type", ct)
@@ -987,33 +1014,38 @@ class ScenaBackendServer:
                         return
 
                     self._send_json(404, api_error("NOT_FOUND", f"Endpoint sconosciuto: {path}", retryable=False))
-                except DomainUnreachableError as exc:
-                    self._send_json(
-                        503,
-                        api_error(
-                            "DOMAIN_UNREACHABLE",
-                            str(exc),
-                            retryable=True,
-                            details={"domain": exc.domain or app.sc_client.domain},
-                        ),
-                    )
-                except TwitchOfflineError as exc:
-                    self._send_json(
-                        404,
-                        api_error("CHANNEL_OFFLINE", str(exc), retryable=True, details={"channel": exc.channel}),
-                    )
-                except SportOfflineError as exc:
-                    self._send_json(404, api_error("CHANNEL_OFFLINE", str(exc), retryable=True))
-                except StreamNotFoundError as exc:
-                    self._send_json(404, api_error("STREAM_NOT_FOUND", str(exc), retryable=True))
-                except AnimeUnionError as exc:
-                    self._send_json(502, api_error("ANIMEUNION_ERROR", str(exc), retryable=True))
-                except (TwitchAdapterError, SportAdapterError) as exc:
-                    self._send_json(502, api_error("SOURCE_UNAVAILABLE", str(exc), retryable=True))
+                except ModuleError as exc:
+                    status_code = 404 if exc.code == "MODULE_NOT_INSTALLED" else 400
+                    self._send_json(status_code, api_error(exc.code, exc.message, retryable=False))
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     self.close_connection = True
                 except Exception as exc:
-                    self._send_json(500, api_error("INTERNAL_ERROR", str(exc), retryable=True))
+                    ename = type(exc).__name__
+                    if ename == "DomainUnreachableError":
+                        self._send_json(
+                            503,
+                            api_error(
+                                "DOMAIN_UNREACHABLE",
+                                str(exc),
+                                retryable=True,
+                                details={"domain": getattr(exc, "domain", "") or app._safe_sc_domain()},
+                            ),
+                        )
+                    elif ename == "TwitchOfflineError":
+                        self._send_json(
+                            404,
+                            api_error("CHANNEL_OFFLINE", str(exc), retryable=True, details={"channel": getattr(exc, "channel", "")}),
+                        )
+                    elif ename == "SportOfflineError":
+                        self._send_json(404, api_error("CHANNEL_OFFLINE", str(exc), retryable=True))
+                    elif ename == "StreamNotFoundError":
+                        self._send_json(404, api_error("STREAM_NOT_FOUND", str(exc), retryable=True))
+                    elif ename == "AnimeUnionError":
+                        self._send_json(502, api_error("ANIMEUNION_ERROR", str(exc), retryable=True))
+                    elif ename in ("TwitchAdapterError", "SportAdapterError"):
+                        self._send_json(502, api_error("SOURCE_UNAVAILABLE", str(exc), retryable=True))
+                    else:
+                        self._send_json(500, api_error("INTERNAL_ERROR", str(exc), retryable=True))
 
             def do_POST(self) -> None:
                 parsed = urllib.parse.urlsplit(self.path)
@@ -1111,13 +1143,18 @@ class ScenaBackendServer:
                             cfg["bookmarks_check_interval_min"] = max(5, int(body["bookmarks_check_interval_min"] or 15))
                         save_local_config(cfg)
                         if "streaming_community_override" in body:
-                            app.sc_client.set_domain_override(str(body["streaming_community_override"] or ""))
+                            sc_ad = app.module_manager.get_adapter("movies_tv")
+                            if sc_ad is not None and callable(getattr(sc_ad, "set_domain_override", None)):
+                                sc_ad.set_domain_override(str(body["streaming_community_override"] or ""))
+                            else:
+                                cfg["streaming_community_override"] = str(body["streaming_community_override"] or "").strip()
+                                save_local_config(cfg)
                         cfg = load_local_config()
                         self._send_json(200, {
                             "ok": True,
                             "settings": {
                                 "theme": cfg.get("theme", "dark"),
-                                "streaming_community_domain": app.sc_client.domain,
+                                "streaming_community_domain": app._safe_sc_domain(),
                                 "streaming_community_override": cfg.get("streaming_community_override", ""),
                                 "streaming_community_domain_checked_at": cfg.get("streaming_community_domain_checked_at", 0),
                                 "watch_party_nickname": cfg.get("watch_party_nickname", "Utente"),
@@ -1280,11 +1317,12 @@ class ScenaBackendServer:
 
                     self._send_json(404, api_error("NOT_FOUND", f"Endpoint sconosciuto: {path}", retryable=False))
                 except ModuleError as exc:
-                    self._send_json(400, api_error(exc.code, exc.message, retryable=False))
-                except TwitchAdapterError as exc:
-                    self._send_json(400, api_error("TWITCH_ERROR", str(exc), retryable=True))
+                    status_code = 404 if exc.code == "MODULE_NOT_INSTALLED" else 400
+                    self._send_json(status_code, api_error(exc.code, exc.message, retryable=False))
                 except Exception as exc:
-                    self._send_json(400, api_error("BAD_REQUEST", str(exc), retryable=True))
+                    ename = type(exc).__name__
+                    code = "TWITCH_ERROR" if ename == "TwitchAdapterError" else "BAD_REQUEST"
+                    self._send_json(400, api_error(code, str(exc), retryable=True))
 
             def do_DELETE(self) -> None:
                 parsed = urllib.parse.urlsplit(self.path)
@@ -1325,8 +1363,18 @@ class ScenaBackendServer:
         self.cast_manager.shutdown()
         self.bookmarks.stop()
         self.wp_session.leave()
-        self.twitch_chat.shutdown()
-        self.twitch_adapter.shutdown()
+        tw = self.module_manager.get_adapter("twitch")
+        if tw is not None and callable(getattr(tw, "shutdown", None)):
+            try:
+                tw.shutdown()
+            except Exception:
+                pass
+        sp = self.module_manager.get_adapter("sport")
+        if sp is not None and callable(getattr(sp, "close", None)):
+            try:
+                sp.close()
+            except Exception:
+                pass
         for srv_attr in ("media_server", "server"):
             srv_obj = getattr(self, srv_attr, None)
             if srv_obj is not None:

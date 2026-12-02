@@ -1,6 +1,6 @@
 import type { IPlayerTarget, ScenaSource } from '@/shared/types/scena.types';
 
-const VALID_SOURCES = new Set<ScenaSource>(['youtube', 'twitch', 'sport', 'anime', 'movies_tv']);
+const VALID_SOURCE_RX = /^[a-z][a-z0-9_]{1,31}$/;
 
 export function buildPlayerUrl(target: IPlayerTarget): string {
   const params = new URLSearchParams({
@@ -17,6 +17,7 @@ export function buildPlayerUrl(target: IPlayerTarget): string {
   if (target.episodeNumber !== undefined) params.set('episodeNumber', String(target.episodeNumber));
   if (target.lang) params.set('lang', target.lang);
   if (target.sportType !== undefined) params.set('sportType', String(target.sportType));
+  if (target.sportStreamIndex !== undefined) params.set('sportStreamIndex', String(target.sportStreamIndex));
   if (target.vodId) params.set('vodId', target.vodId);
   if (target.startPosSec && target.startPosSec > 0) params.set('startPosSec', String(Math.floor(target.startPosSec)));
   if (target.startPaused) params.set('startPaused', '1');
@@ -25,9 +26,9 @@ export function buildPlayerUrl(target: IPlayerTarget): string {
 
 export function parsePlayerTarget(search: string): IPlayerTarget | null {
   const params = new URLSearchParams(search);
-  const rawSource = (params.get('source') || '') as ScenaSource;
+  const rawSource = (params.get('source') || '').trim().toLowerCase() as ScenaSource;
   const mediaId = params.get('mediaId') || '';
-  if (!VALID_SOURCES.has(rawSource) || !mediaId) return null;
+  if (!VALID_SOURCE_RX.test(rawSource) || !mediaId) return null;
 
   const num = (key: string): number | undefined => {
     const v = params.get(key);
@@ -49,6 +50,7 @@ export function parsePlayerTarget(search: string): IPlayerTarget | null {
     episodeNumber: num('episodeNumber'),
     lang: params.get('lang') || undefined,
     sportType: num('sportType'),
+    sportStreamIndex: num('sportStreamIndex'),
     vodId: params.get('vodId') || undefined,
     startPosSec: num('startPosSec'),
     startPaused: params.get('startPaused') === '1',

@@ -24,8 +24,8 @@ class BookmarkManager:
         au_client: Any,
         on_update: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
-        self._sc = sc_client
-        self._au = au_client
+        self._sc_ref = sc_client
+        self._au_ref = au_client
         self._on_update = on_update
         self._lock = threading.RLock()
         self._items: Dict[str, Dict[str, Any]] = {}
@@ -34,6 +34,14 @@ class BookmarkManager:
         self._stop_ev = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._load()
+
+    @property
+    def _sc(self) -> Any:
+        return self._sc_ref() if callable(self._sc_ref) else self._sc_ref
+
+    @property
+    def _au(self) -> Any:
+        return self._au_ref() if callable(self._au_ref) else self._au_ref
 
     def _load(self) -> None:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -286,6 +294,8 @@ class BookmarkManager:
                         continue
                 try:
                     if source == "anime" and item.get("slug"):
+                        if self._au is None:
+                            continue
                         res = self._au.get_episodes(item["slug"])
                         eps_list = res.get("episodes") or []
                         ep_count = len(eps_list)
@@ -325,6 +335,8 @@ class BookmarkManager:
                                     cur["extra"] = ex
                                     cur["updated_at"] = int(time.time())
                     elif source == "movies_tv" and item.get("slug"):
+                        if self._sc is None:
+                            continue
                         tid = int(str(item["media_id"]).split(":")[0])
                         detail = self._sc.get_title_detail(tid, item["slug"])
                         title_obj = detail.get("title") or {}

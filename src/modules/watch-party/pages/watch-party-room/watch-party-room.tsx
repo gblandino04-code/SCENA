@@ -197,6 +197,7 @@ export function WatchPartyPage() {
                     if (extra.seasonNumber) params.set('seasonNumber', String(extra.seasonNumber));
                     if (extra.lang) params.set('lang', String(extra.lang));
                     if (extra.sportType) params.set('sportType', String(extra.sportType));
+                    if (extra.sportStreamIndex !== undefined) params.set('sportStreamIndex', String(extra.sportStreamIndex));
                     if (extra.vodId) params.set('vodId', String(extra.vodId));
                     if (state.current_media.pos_ms && state.current_media.pos_ms > 0) {
                       params.set('startPosSec', String(Math.floor(state.current_media.pos_ms / 1000)));

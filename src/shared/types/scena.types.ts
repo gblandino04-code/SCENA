@@ -824,6 +824,7 @@ export interface IPlayerTarget {
   episodeNumber?: number;
   lang?: string;
   sportType?: number;
+  sportStreamIndex?: number;
   vodId?: string;
   startPosSec?: number;
   startPaused?: boolean;

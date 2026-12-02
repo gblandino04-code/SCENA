@@ -1,7 +1,7 @@
 # SCENA — Store & Moduli — PROGRESS
 
 - **Branch:** `store-modules` (tag baseline: `pre-store`)
-- **Fase corrente:** Fase 4 — Store, catalogo firmato, Home launcher e restyling viola (completata) -> avvio Fase 5
+- **Fase corrente:** Fase 5 — Migrazione Twitch, Anime, Film/Serie TV e Sport (completata) -> avvio Fase 6
 
 ## Inventario del codice per sorgente (Fase 0)
 
@@ -20,7 +20,7 @@
 - [x] **Fase 2** — Contratto moduli (`manifest.json`), loader backend (`backend/module_manager.py`), `docs/MODULE_TEMPLATE`
 - [x] **Fase 3** — Modulo pilota YouTube + sync iframe `enablejsapi=1` + pannello diagnostico player
 - [x] **Fase 4** — Store, catalogo remoto firmato Ed25519, Home vuota launcher, restyling viola 3 temi + 5 card icone
-- [ ] **Fase 5** — Migrazione moduli Twitch (`libvlc` fix + FFmpeg check), Anime, Film/Serie TV (diagnostica), Sport (`logos_clean.zip` + sync `selectedSportStreamIndex`)
+- [x] **Fase 5** — Migrazione moduli Twitch (`libvlc` fix + FFmpeg check), Anime, Film/Serie TV (diagnostica), Sport (`logos_clean.zip` + sync `selectedSportStreamIndex`)
 - [ ] **Fase 6** — Watch Party integrato con versioni moduli (`Installa il modulo X` / `Aggiorna SCENA`)
 - [ ] **Fase 7** — Link HTTPS cliccabile (`docs/join.html` GitHub Pages) + protocollo NSIS + validazione whitelist & cambio stanza
 - [ ] **Fase 8** — Auto-updater del Core (`electron-updater` + GitHub Releases, mai durante Watch Party attivo)
@@ -33,6 +33,7 @@
 - Fase 2: `py -3.12 tests/test_module_manager.py` (`ALL_MODULE_MANAGER_TESTS_PASSED`), `py -3.12 tests/test_watchparty_security.py` (`ALL_SECURITY_TESTS_PASSED`), `npm run typecheck` (PASS)
 - Fase 3: `node -c electron/main.js`, `node -c electron/preload.js`, `node -c modules_src/youtube/youtube_service.js`, `npm run typecheck` (PASS), `test_watchparty_security.py` (PASS), `test_module_manager.py` (PASS)
 - Fase 4: `npm run typecheck` (PASS), `test_module_manager.py` (`ALL_MODULE_MANAGER_TESTS_PASSED`), `test_watchparty_security.py` (`ALL_SECURITY_TESTS_PASSED`)
+- Fase 5: `py -3.12 tests/test_modules_phase5.py` (`ALL_PHASE5_MODULE_TESTS_PASSED` — verificato Twitch & Sport senza `libvlc.dll`/`tkinter`/`customtkinter`, Core vuoto con 0 moduli, lettura `logos_clean.zip` `ZIP_STORED`), `test_module_manager.py` (PASS), `test_watchparty_security.py` (PASS), `npm run typecheck` (PASS)
 
 ## Problemi aperti
 - Twitch `libvlc.dll` su PC senza VLC (Fase 5)

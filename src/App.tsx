@@ -139,7 +139,10 @@ function ScenaWorkspace() {
         const sameEpNum =
           (curParams.get('episodeNumber') || '') === (extra.episodeNumber ? String(extra.episodeNumber) : '');
         const sameVod = (curParams.get('vodId') || '') === (extra.vodId ? String(extra.vodId) : '');
-        if (sameSource && sameMedia && sameEpId && sameEpNum && sameVod) {
+        const sameSportIdx =
+          (curParams.get('sportStreamIndex') || '') ===
+          (extra.sportStreamIndex !== undefined ? String(extra.sportStreamIndex) : '');
+        if (sameSource && sameMedia && sameEpId && sameEpNum && sameVod && sameSportIdx) {
           return;
         }
       }
@@ -154,6 +157,8 @@ function ScenaWorkspace() {
         episodeNumber: extra.episodeNumber ? Number(extra.episodeNumber) : undefined,
         lang: extra.lang ? String(extra.lang) : undefined,
         sportType: extra.sportType ? Number(extra.sportType) : undefined,
+        sportStreamIndex:
+          extra.sportStreamIndex !== undefined ? Number(extra.sportStreamIndex) : undefined,
         vodId: extra.vodId ? String(extra.vodId) : undefined,
         coverUrl: extra.coverUrl ? String(extra.coverUrl) : undefined,
         startPosSec: Math.floor(Number(pkt.pos_ms || 0) / 1000),

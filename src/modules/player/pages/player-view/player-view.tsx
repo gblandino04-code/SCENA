@@ -647,10 +647,18 @@ export function PlayerPage() {
     };
   }, [streamType, audioUrl, wpState?.connected, wpState?.is_leader, target?.source, useYouTubeIframe]);
 
-  // Leader: invia automaticamente evento WatchParty `media` al cambio contenuto o stanza
+  // Applica sportStreamIndex da URL (es. sincronizzato dal Leader WatchParty)
+  useEffect(() => {
+    if (target?.source === 'sport' && typeof target.sportStreamIndex === 'number') {
+      setSelectedSportStreamIndex(target.sportStreamIndex);
+    }
+  }, [target?.source, target?.mediaId, target?.sportStreamIndex, setSelectedSportStreamIndex]);
+
+  // Leader: invia automaticamente evento WatchParty `media` al cambio contenuto, feed sport o stanza
   useEffect(() => {
     if (!target || !wpState?.connected || !wpState.is_leader) return;
-    const key = `${wpState.room_code}:${target.source}:${target.mediaId}:${target.episodeId || ''}:${target.episodeNumber || ''}:${target.vodId || ''}`;
+    const sportIdx = target.source === 'sport' ? selectedSportStreamIndex : undefined;
+    const key = `${wpState.room_code}:${target.source}:${target.mediaId}:${target.episodeId || ''}:${target.episodeNumber || ''}:${target.vodId || ''}:${sportIdx ?? ''}`;
     if (lastBroadcastTargetKeyRef.current === key) return;
     lastBroadcastTargetKeyRef.current = key;
 
@@ -668,11 +676,12 @@ export function PlayerPage() {
         episodeNumber: target.episodeNumber,
         lang: target.lang,
         sportType: target.sportType,
+        sportStreamIndex: sportIdx,
         vodId: target.vodId,
         coverUrl: target.coverUrl,
       },
     });
-  }, [target, wpState?.connected, wpState?.is_leader, wpState?.room_code, streamQuery.data?.title]);
+  }, [target, selectedSportStreamIndex, wpState?.connected, wpState?.is_leader, wpState?.room_code, streamQuery.data?.title]);
 
   // YouTube IFrame Player API (enablejsapi=1): sincronizzazione Leader -> Peer per play, pause e seek anche in iframe
   useEffect(() => {
