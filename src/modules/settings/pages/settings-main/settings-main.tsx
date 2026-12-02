@@ -36,10 +36,15 @@ export function SettingsPage() {
   const [brokerUser, setBrokerUser] = useState('');
   const [brokerPass, setBrokerPass] = useState('');
   const [brokerNotice, setBrokerNotice] = useState('');
+  const [wpLinkBase, setWpLinkBase] = useState('');
+  const [catalogUrl, setCatalogUrl] = useState('');
+  const [linksNotice, setLinksNotice] = useState('');
 
   useEffect(() => {
     if (data?.settings) {
       setOverrideDraft(data.settings.streaming_community_override || '');
+      setWpLinkBase(data.settings.watch_party_link_base_url || '');
+      setCatalogUrl(data.settings.store_catalog_url || '');
       const cb = data.settings.watch_party_custom_broker;
       if (cb) {
         setBrokerHost(cb.host || '');
@@ -48,6 +53,31 @@ export function SettingsPage() {
       }
     }
   }, [data?.settings, setOverrideDraft]);
+
+  const handleSaveLinks = (e: FormEvent) => {
+    e.preventDefault();
+    setLinksNotice('');
+    const cleanWp = wpLinkBase.trim();
+    const cleanCat = catalogUrl.trim();
+    if (cleanWp && !cleanWp.startsWith('https://')) {
+      setLinksNotice('Il link base WatchParty deve iniziare con https:// (oppure resta vuoto per scena://).');
+      return;
+    }
+    if (cleanCat && !cleanCat.startsWith('https://')) {
+      setLinksNotice('L\'URL del catalogo Store deve iniziare con https://.');
+      return;
+    }
+    updateSettings.mutate(
+      {
+        watch_party_link_base_url: cleanWp,
+        store_catalog_url: cleanCat,
+      },
+      {
+        onSuccess: () => setLinksNotice('Impostazioni link e catalogo salvate.'),
+        onError: (err) => setLinksNotice(err instanceof Error ? err.message : 'Errore nel salvataggio.'),
+      },
+    );
+  };
 
   const handleSaveBroker = (e: FormEvent) => {
     e.preventDefault();
@@ -237,6 +267,38 @@ export function SettingsPage() {
           ) : null}
         </form>
         {brokerNotice ? <p className={styles.notice}>{brokerNotice}</p> : null}
+      </section>
+
+      <section className={`ft-card ${styles.section}`}>
+        <h2>Link invito WatchParty &amp; Catalogo Store</h2>
+        <p className={styles.helper}>
+          URL HTTPS della pagina redirect WatchParty (il codice stanza viaggia solo nel frammento <code>#...</code> e non viene mai inviato al server) e URL del catalogo remoto firmato.
+        </p>
+        <form className={styles.row} onSubmit={handleSaveLinks} style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
+          <input
+            type="url"
+            className={styles.input}
+            value={wpLinkBase}
+            onChange={(e) => setWpLinkBase(e.target.value)}
+            placeholder="https://gblandino04-code.github.io/SCENA/join.html"
+            aria-label="URL pagina invito WatchParty"
+          />
+          <input
+            type="url"
+            className={styles.input}
+            value={catalogUrl}
+            onChange={(e) => setCatalogUrl(e.target.value)}
+            placeholder="Catalogo Store personalizzato (lascia vuoto per il catalogo ufficiale GitHub Releases)"
+            aria-label="URL catalogo Store"
+          />
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button type="submit" className="sc-btn-secondary" disabled={updateSettings.isPending}>
+              <Save size={15} />
+              Salva link e catalogo
+            </button>
+          </div>
+        </form>
+        {linksNotice ? <p className={styles.notice}>{linksNotice}</p> : null}
       </section>
 
       <section className={`ft-card ${styles.section}`}>

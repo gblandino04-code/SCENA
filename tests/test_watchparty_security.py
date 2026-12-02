@@ -20,6 +20,7 @@ from backend.watch_party import (
     generate_random_room_code,
     parse_custom_broker_hint,
     parse_scena_invite,
+    validate_scena_invite_token,
 )
 
 
@@ -392,6 +393,43 @@ def test_watchparty_module_version_and_protocol() -> None:
     assert peer.current_media["watchparty_protocol"] == 1
 
 
+def test_deep_link_whitelist_and_https_fragment() -> None:
+    code = generate_random_room_code()
+    _, pk = _tw_wp.ed25519_generate_keypair()
+    inv_pub = build_scena_invite(code, pk, broker_name="emqx")
+    inv_custom = build_scena_invite(code, pk, broker_name="custom:mqtt.example.org:8883")
+
+    # Link validi: raw, scena://wp/... e https://...#... con nick encodato ("Marco & Co.")
+    assert validate_scena_invite_token(inv_pub) == inv_pub
+    assert validate_scena_invite_token(f"scena://wp/{inv_pub}?nick=Marco%20%26%20Co.") == inv_pub
+    https_link = f"https://gblandino04-code.github.io/SCENA/join.html#{inv_custom}?nick=Marco%20%26%20Co."
+    assert validate_scena_invite_token(https_link) == inv_custom
+    fmt, parsed_pk, hint = parse_scena_invite(https_link)
+    assert fmt == code and parsed_pk == pk and hint == "custom:mqtt.example.org:8883"
+
+    # Link malevoli/malformati: rifiutati dalla whitelist
+    bad_inputs = [
+        "",
+        "scena://wp/javascript:alert(1)",
+        f"scena://wp/{inv_pub}<script>alert(1)</script>",
+        "scena://wp/SCN-SHORT.BAD",
+        "scena://wp/SCN-AAAA-BBBB-CCCC-DDDD",  # manca chiave pubblica
+        f"scena://wp/{inv_pub}@custom:bad..host:8883",
+        f"scena://wp/{inv_pub}@custom:host.org:99999",
+        "https://example.org/join.html",  # manca frammento #
+        "http://example.org/join.html#" + inv_pub,  # http non consentito
+        "scena://wp/" + ("A" * 300),
+    ]
+    for bad in bad_inputs:
+        assert validate_scena_invite_token(bad) is None, f"Doveva rifiutare: {bad!r}"
+
+    # Verifica che docs/join.html contenga no-referrer, noindex e non usi innerHTML
+    join_html = (ROOT / "docs" / "join.html").read_text(encoding="utf-8")
+    assert 'name="referrer" content="no-referrer"' in join_html
+    assert 'name="robots" content="noindex, nofollow"' in join_html
+    assert "innerHTML" not in join_html
+
+
 if __name__ == "__main__":
     test_chat_spoofed_is_leader()
     test_chat_and_packet_flood_rate_limit()
@@ -399,4 +437,5 @@ if __name__ == "__main__":
     test_anti_replay_and_ping_pong_median()
     test_custom_invite_and_presence_timeout()
     test_watchparty_module_version_and_protocol()
+    test_deep_link_whitelist_and_https_fragment()
     print("ALL_SECURITY_TESTS_PASSED")

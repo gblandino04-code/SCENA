@@ -244,10 +244,50 @@ def derive_scena_room_crypto(raw_code: str) -> Tuple[str, str, bytes, bytes]:
     return clean, topic, enc_key, mac_key
 
 
-def _split_scena_invite(raw_invite: str) -> Tuple[str, str, str]:
+_RE_INVITE_WHITELIST = re.compile(
+    r"^SCN-[2-9A-HJ-NP-Z-]{16,40}\.[2-9A-HJ-NP-Z]{48,60}"
+    r"(?:@(?:[a-z0-9_-]{2,24}|custom:[a-z0-9.-]{1,120}(?::[1-9]\d{0,4})?))?$"
+)
+
+
+def validate_scena_invite_token(raw_invite: str) -> Optional[str]:
+    """Valida con whitelist rigorosa un invito (codice, scena://wp/... o link https://...#...)."""
     s = str(raw_invite or "").strip()
+    if not s or len(s) > 420:
+        return None
+    if s.lower().startswith("https://"):
+        if "#" not in s:
+            return None
+        s = s.split("#", 1)[1].strip()
     if s.lower().startswith("scena://wp/"):
         s = s[len("scena://wp/") :].strip("/")
+    if "?" in s:
+        s = s.split("?", 1)[0].strip()
+    if not s or len(s) > 240 or not _RE_INVITE_WHITELIST.match(s):
+        return None
+    before_at, _, broker_hint = s.partition("@")
+    code_part = before_at.split(".", 1)[0]
+    clean_code = code_part[4:].replace("-", "")
+    if not (16 <= len(clean_code) <= 32):
+        return None
+    if broker_hint.startswith("custom:"):
+        hp = parse_custom_broker_hint(broker_hint)
+        if hp is None:
+            return None
+        host, _port = hp
+        if ".." in host or host.startswith(".") or host.endswith("."):
+            return None
+    return s
+
+
+def _split_scena_invite(raw_invite: str) -> Tuple[str, str, str]:
+    s = str(raw_invite or "").strip()
+    if s.lower().startswith("https://") and "#" in s:
+        s = s.split("#", 1)[1].strip()
+    if s.lower().startswith("scena://wp/"):
+        s = s[len("scena://wp/") :].strip("/")
+    if "?" in s:
+        s = s.split("?", 1)[0].strip()
     broker_hint = ""
     if "@" in s:
         s, broker_hint = s.rsplit("@", 1)

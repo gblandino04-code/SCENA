@@ -1,15 +1,18 @@
 import { type FormEvent, useState } from 'react';
 import { Check, Copy, Download, Link2, LogOut, MessageSquare, Play, RefreshCw, Send, Users } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { useSettings } from '@/modules/settings';
 import { useStoreActions, useStoreOverview } from '@/modules/store';
 import { useWatchPartyActions, useWatchPartyState } from '../../hooks/useWatchParty';
 import { useWatchPartyUiStore } from '../../stores/watchParty.store';
+import { buildWatchPartyShareLink } from '../../utils/deepLink';
 import { checkWatchPartyMediaAccess } from '../../utils/moduleCheck';
 import styles from './watch-party-room.module.css';
 
 export function WatchPartyPage() {
   const navigate = useNavigate();
   const { data: state } = useWatchPartyState();
+  const { data: settingsData } = useSettings();
   const { data: storeOverview } = useStoreOverview();
   const { installModule } = useStoreActions();
   const { createRoom, joinRoom, leaveRoom, reconnectRoom, requestSync, sendChat } = useWatchPartyActions();
@@ -62,7 +65,11 @@ export function WatchPartyPage() {
     if (!state?.invite_token) return;
     const leaderNick =
       state.peers.find((p) => p.is_leader)?.nick || nicknameDraft.trim() || 'Leader';
-    const link = `scena://wp/${state.invite_token}?nick=${encodeURIComponent(leaderNick)}`;
+    const link = buildWatchPartyShareLink(
+      state.invite_token,
+      leaderNick,
+      settingsData?.settings?.watch_party_link_base_url,
+    );
     if (window.scena?.copyText) {
       await window.scena.copyText(link);
     } else if (navigator.clipboard) {

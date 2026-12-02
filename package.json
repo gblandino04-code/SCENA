@@ -50,6 +50,12 @@
     "electronLanguages": ["it", "en-US"],
     "asar": true,
     "asarUnpack": ["**/*.node"],
+    "protocols": [
+      {
+        "name": "SCENA WatchParty",
+        "schemes": ["scena"]
+      }
+    ],
     "directories": {
       "output": "release"
     },

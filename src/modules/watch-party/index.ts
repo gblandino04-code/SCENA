@@ -17,6 +17,13 @@ export { watchPartyKeys } from './hooks/watchPartyKeys';
 export { useWatchPartyUiStore } from './stores/watchParty.store';
 export type { IWatchPartyUiState } from './stores/watchParty.store';
 
-// Module compatibility helper
+// Module compatibility & deep-link helpers
 export { buildWatchPartyPlayerUrl, checkWatchPartyMediaAccess } from './utils/moduleCheck';
 export type { WatchPartyMediaCheck } from './utils/moduleCheck';
+export {
+  buildWatchPartyShareLink,
+  isValidScenaInviteToken,
+  parseWatchPartyDeepLink,
+  sanitizePlainNick,
+} from './utils/deepLink';
+export type { ParsedWatchPartyDeepLink } from './utils/deepLink';

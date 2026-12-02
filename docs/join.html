@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="it">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>SCENA — Invito Watch Party</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #14121d;
+        --surface: #1e1a2d;
+        --border: rgba(168, 85, 247, 0.36);
+        --accent: #a855f7;
+        --accent-bright: #c084fc;
+        --text: #f5f3ff;
+        --muted: #b7adc9;
+        --danger: #f87171;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        color: var(--text);
+        background:
+          radial-gradient(circle at 18% 15%, rgba(168, 85, 247, 0.24), transparent 45%),
+          radial-gradient(circle at 82% 85%, rgba(124, 58, 237, 0.22), transparent 45%),
+          var(--bg);
+      }
+      .card {
+        width: 100%;
+        max-width: 480px;
+        background: linear-gradient(160deg, rgba(34, 28, 52, 0.96), rgba(22, 18, 34, 0.98));
+        border: 1px solid var(--border);
+        border-radius: 20px;
+        padding: 28px 24px;
+        box-shadow: 0 22px 60px rgba(0, 0, 0, 0.55), 0 0 28px rgba(168, 85, 247, 0.16);
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 18px;
+      }
+      .badge {
+        width: 44px;
+        height: 44px;
+        border-radius: 13px;
+        display: grid;
+        place-items: center;
+        font-weight: 800;
+        font-size: 20px;
+        color: #fff;
+        background: linear-gradient(135deg, #9333ea, #c084fc);
+        box-shadow: 0 0 22px rgba(168, 85, 247, 0.45);
+      }
+      h1 {
+        margin: 0;
+        font-size: 21px;
+        line-height: 1.25;
+      }
+      .subtitle {
+        margin: 8px 0 0;
+        font-size: 14px;
+        line-height: 1.5;
+        color: var(--muted);
+      }
+      .actions {
+        margin-top: 22px;
+        display: grid;
+        gap: 10px;
+      }
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        min-height: 44px;
+        padding: 10px 16px;
+        border-radius: 12px;
+        font-size: 14.5px;
+        font-weight: 600;
+        text-decoration: none;
+        cursor: pointer;
+        border: 1px solid transparent;
+        transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+      }
+      .btn-primary {
+        color: #fff;
+        background: linear-gradient(135deg, #9333ea, #a855f7);
+        box-shadow: 0 8px 24px rgba(147, 51, 234, 0.35);
+      }
+      .btn-primary:hover {
+        transform: translateY(-1px);
+        box-shadow: 0 10px 28px rgba(168, 85, 247, 0.5);
+      }
+      .btn-secondary {
+        color: var(--text);
+        background: rgba(168, 85, 247, 0.1);
+        border-color: rgba(168, 85, 247, 0.32);
+      }
+      .btn-secondary:hover {
+        border-color: var(--accent-bright);
+        background: rgba(168, 85, 247, 0.18);
+      }
+      .note {
+        margin-top: 18px;
+        padding: 12px 14px;
+        border-radius: 12px;
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(168, 85, 247, 0.18);
+        font-size: 12.5px;
+        line-height: 1.5;
+        color: var(--muted);
+      }
+      .error {
+        color: var(--danger);
+        border-color: rgba(248, 113, 113, 0.4);
+        background: rgba(248, 113, 113, 0.08);
+      }
+      .hidden { display: none !important; }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+        color: var(--accent-bright);
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="brand">
+        <div class="badge" aria-hidden="true">S</div>
+        <div>
+          <h1 id="title">Invito Watch Party SCENA</h1>
+          <p class="subtitle" id="subtitle">Verifica del codice stanza cifrato in corso…</p>
+        </div>
+      </div>
+
+      <div id="valid-box" class="hidden">
+        <div class="actions">
+          <a id="open-btn" class="btn btn-primary" href="#">Apri in SCENA</a>
+          <button id="copy-btn" type="button" class="btn btn-secondary">Copia codice invito</button>
+        </div>
+        <div class="note" id="help-note">
+          Se SCENA non si apre automaticamente, assicurati di avere SCENA installato su Windows oppure incolla il codice copiato nella sezione <strong>WatchParty</strong> dell&apos;app.
+          <div style="margin-top: 8px;">
+            <a id="download-link" href="https://github.com/gblandino04-code/SCENA/releases/latest" target="_blank" rel="noopener noreferrer" style="color: #c084fc;">
+              Scarica SCENA per Windows
+            </a>
+          </div>
+        </div>
+      </div>
+
+      <div id="error-box" class="note error hidden" role="alert"></div>
+    </main>
+
+    <script>
+      (function () {
+        var CONTROL_AND_BIDI_RX = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g;
+        var INVITE_RX = /^SCN-[2-9A-HJ-NP-Z-]{16,40}\.[2-9A-HJ-NP-Z]{48,60}(?:@(?:[a-z0-9_-]{2,24}|custom:[a-z0-9.-]{1,120}(?::[1-9]\d{0,4})?))?$/;
+
+        var titleEl = document.getElementById('title');
+        var subtitleEl = document.getElementById('subtitle');
+        var validBox = document.getElementById('valid-box');
+        var errorBox = document.getElementById('error-box');
+        var openBtn = document.getElementById('open-btn');
+        var copyBtn = document.getElementById('copy-btn');
+        var helpNote = document.getElementById('help-note');
+
+        function showError(msg) {
+          titleEl.textContent = 'Invito non valido';
+          subtitleEl.textContent = 'Impossibile aprire la stanza Watch Party.';
+          errorBox.textContent = msg;
+          errorBox.classList.remove('hidden');
+          validBox.classList.add('hidden');
+        }
+
+        function isValidInvite(token) {
+          if (!token || token.length > 240 || !INVITE_RX.test(token)) return false;
+          var parts = token.split('@');
+          var beforeAt = parts[0];
+          var brokerHint = parts[1] || '';
+          var codePart = beforeAt.split('.')[0];
+          var cleanCode = codePart.slice(4).replace(/-/g, '');
+          if (cleanCode.length < 16 || cleanCode.length > 32) return false;
+          if (brokerHint.indexOf('custom:') === 0) {
+            var rest = brokerHint.slice(7);
+            var cIdx = rest.lastIndexOf(':');
+            var host = cIdx >= 0 ? rest.slice(0, cIdx) : rest;
+            var portStr = cIdx >= 0 ? rest.slice(cIdx + 1) : '';
+            if (!host || host.indexOf('..') >= 0 || host[0] === '.' || host[host.length - 1] === '.') return false;
+            if (portStr) {
+              var port = Number(portStr);
+              if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+            }
+          }
+          return true;
+        }
+
+        var rawHash = (window.location.hash || '').replace(/^#/, '').trim();
+        if (!rawHash || rawHash.length > 420) {
+          showError('Link incompleto o non valido. Chiedi al Leader di condividere un nuovo invito da SCENA.');
+          return;
+        }
+
+        var qIdx = rawHash.indexOf('?');
+        var token = (qIdx >= 0 ? rawHash.slice(0, qIdx) : rawHash).replace(/^\/+|\/+$/g, '');
+        if (!isValidInvite(token)) {
+          showError('Formato del codice invito rifiutato per sicurezza. Verifica di aver aperto il link completo.');
+          return;
+        }
+
+        var params = new URLSearchParams(qIdx >= 0 ? rawHash.slice(qIdx + 1) : '');
+        var rawNick = (params.get('nick') || '')
+          .replace(CONTROL_AND_BIDI_RX, '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 32);
+        var nick = rawNick || 'Leader';
+
+        var deepLink = 'scena://wp/' + token + '?nick=' + encodeURIComponent(nick);
+        titleEl.textContent = 'Stanza Watch Party di ' + nick;
+        subtitleEl.textContent = 'Il codice della stanza resta locale nel browser e non viene mai inviato al server.';
+        openBtn.setAttribute('href', deepLink);
+        validBox.classList.remove('hidden');
+
+        var isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+        if (isMobile) {
+          var mobileP = document.createElement('p');
+          mobileP.style.marginTop = '8px';
+          mobileP.style.marginBottom = '0';
+          mobileP.textContent = 'Nota da smartphone: SCENA è un\'app desktop per Windows. Copia il codice invito qui sopra per aprirlo sul tuo PC.';
+          helpNote.appendChild(mobileP);
+        } else {
+          window.setTimeout(function () {
+            window.location.href = deepLink;
+          }, 220);
+        }
+
+        copyBtn.addEventListener('click', function () {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(token).then(function () {
+              copyBtn.textContent = 'Codice copiato!';
+              window.setTimeout(function () {
+                copyBtn.textContent = 'Copia codice invito';
+              }, 2000);
+            }).catch(function () {});
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>

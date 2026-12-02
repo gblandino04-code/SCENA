@@ -6,10 +6,12 @@ import { useSettings, useSettingsMutations } from '@/modules/settings';
 import { resolveModuleIcon, storeKeys, useStoreActions, useStoreOverview } from '@/modules/store';
 import {
   checkWatchPartyMediaAccess,
+  parseWatchPartyDeepLink,
   subscribeWatchPartyRemoteEvent,
   useWatchPartyActions,
   useWatchPartySseBridge,
   useWatchPartyState,
+  type ParsedWatchPartyDeepLink,
   type WatchPartyMediaCheck,
 } from '@/modules/watch-party';
 import { scenaClient } from '@/shared/api-client/scenaClient';
@@ -27,18 +29,6 @@ const queryClient = new QueryClient({
     },
   },
 });
-
-function parseWatchPartyDeepLink(rawUrl: string): { invite: string; nick: string } | null {
-  const s = String(rawUrl || '').trim();
-  if (!s.toLowerCase().startsWith('scena://wp/')) return null;
-  const rest = s.slice('scena://wp/'.length);
-  const qIdx = rest.indexOf('?');
-  const code = (qIdx >= 0 ? rest.slice(0, qIdx) : rest).replace(/^\/+|\/+$/g, '');
-  if (!code) return null;
-  const params = new URLSearchParams(qIdx >= 0 ? rest.slice(qIdx + 1) : '');
-  const nick = (params.get('nick') || '').trim().slice(0, 32) || 'Leader';
-  return { invite: `scena://wp/${code}`, nick };
-}
 
 function ScenaWorkspace() {
   const navigate = useNavigate();
@@ -105,9 +95,10 @@ function ScenaWorkspace() {
   const { data: wpState } = useWatchPartyState(backendReady);
   const { data: storeOverview } = useStoreOverview(backendReady);
   const { installModule } = useStoreActions();
-  const { joinRoom } = useWatchPartyActions();
-  const [pendingDeepLink, setPendingDeepLink] = useState<{ invite: string; nick: string } | null>(null);
+  const { joinRoom, leaveRoom } = useWatchPartyActions();
+  const [pendingDeepLink, setPendingDeepLink] = useState<ParsedWatchPartyDeepLink | null>(null);
   const [wpModulePrompt, setWpModulePrompt] = useState<WatchPartyMediaCheck | null>(null);
+  const isInActiveRoom = Boolean(wpState && wpState.room_code && wpState.status !== 'disconnected');
   const [wpInstallError, setWpInstallError] = useState<string | null>(null);
   const storeOverviewRef = useRef(storeOverview);
   useEffect(() => {
@@ -246,8 +237,15 @@ function ScenaWorkspace() {
             zIndex: 9999,
           }}
         >
-          <div className="ft-card" style={{ padding: 24, maxWidth: 420, width: '90%', display: 'grid', gap: 16 }}>
-            <h2 style={{ margin: 0, fontSize: 18 }}>Entrare nella stanza di {pendingDeepLink.nick}?</h2>
+          <div className="ft-card" style={{ padding: 24, maxWidth: 440, width: '90%', display: 'grid', gap: 16 }}>
+            <h2 style={{ margin: 0, fontSize: 18 }}>
+              {isInActiveRoom
+                ? `Uscire dalla stanza attuale ed entrare in quella di ${pendingDeepLink.nick}?`
+                : `Entrare nella stanza di ${pendingDeepLink.nick}?`}
+            </h2>
+            <p style={{ margin: 0, fontSize: 13, opacity: 0.82 }}>
+              Il link contiene l&apos;invito cifrato della stanza Watch Party. Conferma solo se proviene da un amico fidato.
+            </p>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button type="button" className="sc-btn-secondary" onClick={() => setPendingDeepLink(null)}>
                 Annulla
@@ -255,10 +253,17 @@ function ScenaWorkspace() {
               <button
                 type="button"
                 className="sc-btn-primary"
-                disabled={joinRoom.isPending}
-                onClick={() => {
+                disabled={joinRoom.isPending || leaveRoom.isPending}
+                onClick={async () => {
                   const target = pendingDeepLink;
                   setPendingDeepLink(null);
+                  if (isInActiveRoom) {
+                    try {
+                      await leaveRoom.mutateAsync();
+                    } catch {
+                      // procedi comunque con il join della nuova stanza
+                    }
+                  }
                   joinRoom.mutate({
                     invite: target.invite,
                     nickname: settingsData?.settings?.watch_party_nickname || 'Partecipante',
@@ -266,7 +271,7 @@ function ScenaWorkspace() {
                   navigate('/watch-party');
                 }}
               >
-                Entra
+                {isInActiveRoom ? 'Esci ed entra' : 'Entra'}
               </button>
             </div>
           </div>

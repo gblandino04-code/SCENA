@@ -101,7 +101,9 @@ let pendingDeepLinkUrl = null;
 
 function extractWatchPartyDeepLink(argv) {
   if (!Array.isArray(argv)) return null;
-  const hit = argv.find((arg) => typeof arg === 'string' && arg.toLowerCase().startsWith('scena://wp/'));
+  const hit = argv.find(
+    (arg) => typeof arg === 'string' && arg.length <= 420 && arg.trim().toLowerCase().startsWith('scena://wp/')
+  );
   return hit ? hit.trim() : null;
 }
 
@@ -114,10 +116,13 @@ function registerDeepLinkProtocol() {
 }
 
 function dispatchDeepLink(rawUrl) {
-  if (!rawUrl) return;
-  pendingDeepLinkUrl = rawUrl;
+  if (!rawUrl || typeof rawUrl !== 'string' || rawUrl.length > 420) return;
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
+    // Svuota subito la coda pendente per evitare doppia modale se il renderer chiama consumeDeepLink()
+    pendingDeepLinkUrl = null;
     mainWindow.webContents.send('scena:deep-link', rawUrl);
+  } else {
+    pendingDeepLinkUrl = rawUrl;
   }
 }
 
