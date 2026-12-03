@@ -1,0 +1,1 @@
+// Placeholder patch marker - implementation must be applied by the repository author.
