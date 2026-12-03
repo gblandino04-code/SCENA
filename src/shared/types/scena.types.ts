@@ -1,4 +1,6 @@
-export type ScenaTheme = 'dark' | 'black' | 'light';
+﻿export type ScenaTheme = 'dark' | 'black' | 'light';
+
+export type PlayerExitBehavior = 'mini_player' | 'system_pip' | 'stop';
 
 export type ScenaSource = 'youtube' | 'twitch' | 'sport' | 'anime' | 'movies_tv' | (string & {});
 
@@ -25,9 +27,10 @@ export interface IStartupStatus {
   progress: number;
 }
 
-/* --- YouTube (FreeTube parity) --- */
+/* --- YouTube (FreeTube parity + OAuth sync/engagement/comments) --- */
 export type YouTubeContentTab = 'videos' | 'shorts' | 'live' | 'posts';
 export type YouTubeSidebarSection = 'trending' | 'subscriptions' | 'playlists' | 'history' | 'settings';
+export type YouTubeRating = 'like' | 'dislike' | 'none';
 
 export interface IYouTubeVideo {
   source: 'youtube';
@@ -67,6 +70,33 @@ export interface IYouTubePost {
   published_text: string;
   likes_text: string;
   image_url: string;
+}
+
+export interface IYouTubeComment {
+  id: string;
+  author: string;
+  author_id: string;
+  avatar_url: string;
+  text: string;
+  published_text: string;
+  likes_text: string;
+  reply_count?: number;
+  is_pinned?: boolean;
+}
+
+export interface IYouTubeCommentsResponse {
+  ok: true;
+  video_id: string;
+  total_text?: string;
+  comments: IYouTubeComment[];
+}
+
+export interface IYouTubeVideoEngagement {
+  ok: true;
+  video_id: string;
+  authenticated: boolean;
+  like_count_text: string;
+  rating: YouTubeRating;
 }
 
 export interface IYouTubePlaylist {
@@ -117,6 +147,7 @@ export interface IYouTubeDeviceAuthPoll {
 export interface IYouTubeStoreState {
   ok: true;
   subscriptions: IYouTubeChannelSummary[];
+  account_subscriptions?: IYouTubeChannelSummary[];
   playlists: IYouTubePlaylist[];
   history: IYouTubeVideo[];
   settings: IYouTubeFreeTubeSettings;
@@ -299,18 +330,18 @@ export interface ITwitchChatMessage {
 
 export type ITwitchChatSseFrame =
   | {
-      type: 'init';
-      status?: { channel: string; connected: boolean; authenticated: boolean; username: string };
-      history?: ITwitchChatMessage[];
-    }
+    type: 'init';
+    status?: { channel: string; connected: boolean; authenticated: boolean; username: string };
+    history?: ITwitchChatMessage[];
+  }
   | {
-      type: 'status';
-      data: { channel: string; connected: boolean; authenticated: boolean; username: string };
-    }
+    type: 'status';
+    data: { channel: string; connected: boolean; authenticated: boolean; username: string };
+  }
   | {
-      type: 'message';
-      data: ITwitchChatMessage;
-    };
+    type: 'message';
+    data: ITwitchChatMessage;
+  };
 
 export interface ITwitchEmoteItem {
   name: string;
@@ -575,8 +606,37 @@ export interface IMovieTvTitle {
   sub_ita: boolean;
   seasons_count: number;
   last_air_date: string;
+  release_date?: string;
+  genres?: string[];
   poster_url: string;
   backdrop_url: string;
+}
+
+export interface IMovieTvFilterOption {
+  id: string;
+  name: string;
+}
+
+export interface IMovieTvFiltersResponse {
+  ok: true;
+  domain: string;
+  types: IMovieTvFilterOption[];
+  genres: IMovieTvFilterOption[];
+  countries: string[];
+  years: string[];
+  scores: number[];
+  services: IMovieTvFilterOption[];
+}
+
+export interface IMovieTvArchiveResponse {
+  ok: true;
+  domain: string;
+  page: number;
+  offset: number;
+  limit: number;
+  total: number;
+  has_more: boolean;
+  titles: IMovieTvTitle[];
 }
 
 export interface IMovieTvSlider {
@@ -642,8 +702,12 @@ export interface IBookmarkItem {
   watched_by_season?: Record<string, number>;
   track_releases?: boolean;
   is_upcoming: boolean;
+  series_status?: 'ongoing' | 'completed' | 'upcoming' | 'unknown' | string;
+  is_ongoing?: boolean;
   has_new_release: boolean;
+  notify_new_release?: boolean;
   release_badge: string;
+  pinned?: boolean;
   extra: Record<string, unknown>;
   created_at: number;
   updated_at: number;
@@ -653,6 +717,7 @@ export interface IBookmarksResponse {
   ok: true;
   items: IBookmarkItem[];
   new_releases_count: number;
+  notify_releases_count?: number;
   last_check_ts: number;
   checking: boolean;
 }
@@ -716,7 +781,7 @@ export interface IWatchPartySseMessage {
   state: IWatchPartyState;
 }
 
-/* --- Global Cast (Chromecast, Smart TV DLNA, Firestick/Android TV, Kodi, LAN URL) --- */
+/* --- Global Cast --- */
 export interface ICastDevice {
   id: string;
   name: string;
@@ -800,6 +865,7 @@ export interface IWatchHistoryResponse {
 /* --- Settings --- */
 export interface ISettingsData {
   theme: ScenaTheme;
+  player_exit_behavior?: PlayerExitBehavior;
   streaming_community_domain: string;
   streaming_community_override: string;
   streaming_community_domain_checked_at: number;
@@ -919,6 +985,7 @@ export interface ICoreUpdateStatus {
 export interface IScenaElectronBridge {
   getBackendInfo: () => Promise<IBackendInfo | IScenaApiError>;
   onStartupStatus: (cb: (payload: IStartupStatus) => void) => () => void;
+  onNavCommand?: (cb: (cmd: 'back' | 'forward') => void) => () => void;
   youtube: {
     getHome: (tab?: YouTubeContentTab) => Promise<{ ok: true; tab?: string; videos: IYouTubeVideo[]; posts?: IYouTubePost[] } | IScenaApiError>;
     search: (query: string, tab?: YouTubeContentTab | 'channels') => Promise<{ ok: true; query: string; tab?: string; videos: IYouTubeVideo[]; channels?: IYouTubeChannelSummary[]; posts?: IYouTubePost[] } | IScenaApiError>;
@@ -928,7 +995,14 @@ export interface IScenaElectronBridge {
     getAuthStatus?: () => Promise<IYouTubeAuthStatus | IScenaApiError>;
     startDeviceAuth?: () => Promise<IYouTubeDeviceAuthStart | IScenaApiError>;
     pollDeviceAuth?: () => Promise<IYouTubeDeviceAuthPoll | IScenaApiError>;
+    loginWithToken?: (rawToken: string) => Promise<IYouTubeAuthStatus | IScenaApiError>;
     logoutAuth?: () => Promise<IYouTubeAuthStatus | IScenaApiError>;
+    syncAccountSubscriptions?: () => Promise<{ ok: true; synced: number; subscriptions: IYouTubeChannelSummary[] } | IScenaApiError>;
+    getVideoEngagement?: (videoId: string) => Promise<IYouTubeVideoEngagement | IScenaApiError>;
+    rateVideo?: (videoId: string, rating: YouTubeRating) => Promise<{ ok: true; video_id: string; rating: YouTubeRating } | IScenaApiError>;
+    getVideoComments?: (videoId: string) => Promise<IYouTubeCommentsResponse | IScenaApiError>;
+    postVideoComment?: (videoId: string, text: string) => Promise<{ ok: true; comment: IYouTubeComment } | IScenaApiError>;
+    reportPlayback?: (videoId: string, posSec?: number) => Promise<{ ok: true; reported: boolean } | IScenaApiError>;
     openPipWindow?: (opts: { embedUrl: string; title?: string }) => Promise<{ ok: boolean; message?: string }>;
     closePipWindow?: () => Promise<{ ok: boolean }>;
     onPipClosed?: (cb: (payload: { time: number }) => void) => () => void;

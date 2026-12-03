@@ -34,7 +34,7 @@ const notifiedReleaseKeys = new Set();
 if (process.platform === 'win32') {
   try {
     app.setAppUserModelId('app.scena.desktop');
-  } catch (_) {}
+  } catch (_) { }
 }
 
 let cachedYouTubeService = null;
@@ -65,7 +65,7 @@ if (IS_PORTABLE_MODE) {
     const profileDir = path.join(PORTABLE_BASE_DIR, 'electron_profile');
     fs.mkdirSync(profileDir, { recursive: true });
     app.setPath('userData', profileDir);
-  } catch (_) {}
+  } catch (_) { }
 }
 
 function getRuntimePaths() {
@@ -114,7 +114,7 @@ function loadYouTubeModule(forceReload = false) {
     }
     try {
       delete require.cache[require.resolve(resolvedEntry)];
-    } catch (_) {}
+    } catch (_) { }
     const svc = require(resolvedEntry);
     if (svc && typeof svc.setYoutubeiLoader === 'function') {
       svc.setYoutubeiLoader(() => import('youtubei.js'));
@@ -135,7 +135,7 @@ function callYouTubeModule(method, ...args) {
     return {
       ok: false,
       error_code: 'MODULE_NOT_INSTALLED',
-      message: 'Installa il modulo YouTube dallo Store per guardare contenuti YouTube.',
+      message: 'Installa o aggiorna il modulo YouTube dallo Store per usare questa funzione.',
       retryable: false,
     };
   }
@@ -317,10 +317,10 @@ function setupCoreAutoUpdater() {
   });
 
   setTimeout(() => {
-    autoUpdater.checkForUpdates().catch(() => {});
+    autoUpdater.checkForUpdates().catch(() => { });
   }, 3_500);
   coreUpdateTimer = setInterval(() => {
-    autoUpdater.checkForUpdates().catch(() => {});
+    autoUpdater.checkForUpdates().catch(() => { });
   }, 6 * 60 * 60 * 1000);
 }
 
@@ -343,7 +343,6 @@ function registerDeepLinkProtocol() {
 function dispatchDeepLink(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string' || rawUrl.length > 420) return;
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
-    // Svuota subito la coda pendente per evitare doppia modale se il renderer chiama consumeDeepLink()
     pendingDeepLinkUrl = null;
     mainWindow.webContents.send('scena:deep-link', rawUrl);
   } else {
@@ -494,7 +493,7 @@ function stopBackend() {
   if (pyProc && !pyProc.killed) {
     try {
       pyProc.kill();
-    } catch (_) {}
+    } catch (_) { }
   }
   pyProc = null;
 }
@@ -518,7 +517,7 @@ function writeRemoteControlState() {
       updated_at: Date.now(),
     };
     fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), 'utf-8');
-  } catch (_) {}
+  } catch (_) { }
 }
 
 function cleanupRemoteControlState() {
@@ -529,7 +528,7 @@ function cleanupRemoteControlState() {
     if (raw && raw.pid === process.pid) {
       fs.unlinkSync(filePath);
     }
-  } catch (_) {}
+  } catch (_) { }
 }
 
 function startRemoteControlServer() {
@@ -621,7 +620,7 @@ function closeYouTubePipWindow() {
   if (ytPipWindow && !ytPipWindow.isDestroyed()) {
     try {
       ytPipWindow.close();
-    } catch (_) {}
+    } catch (_) { }
   }
   ytPipWindow = null;
 }
@@ -702,7 +701,7 @@ function openYouTubePipWindow({ embedUrl, title }) {
           document.body.appendChild(bar);
         })();`
       )
-      .catch(() => {});
+      .catch(() => { });
   });
 
   const pollTimer = setInterval(() => {
@@ -726,7 +725,7 @@ function openYouTubePipWindow({ embedUrl, title }) {
           lastKnownTime = t;
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }, 1500);
 
   ytPipWindow.on('closed', () => {
@@ -756,7 +755,7 @@ function showMainWindowAndNavigate(hashRoute = '') {
       const safeRoute = JSON.stringify(String(hashRoute));
       mainWindow.webContents
         .executeJavaScript(`window.location.hash = ${safeRoute};`)
-        .catch(() => {});
+        .catch(() => { });
     }
   }
 }
@@ -850,7 +849,9 @@ async function checkBookmarksAndNotify({ forceCheck = false } = {}) {
     const items = Array.isArray(data?.items) ? data.items : [];
     const fresh = [];
     for (const it of items) {
-      if (!it || !it.has_new_release) continue;
+      // Notifica SOLO per nuovi episodi di serie TV o anime in corso (mai per serie/anime già finiti!)
+      if (!it || !it.notify_new_release) continue;
+      if (it.series_status === 'completed') continue;
       const key = `${it.id}:${it.tracked_season || 1}:${it.known_episodes || 0}:${it.release_badge || ''}`;
       if (!notifiedReleaseKeys.has(key)) {
         notifiedReleaseKeys.add(key);
@@ -867,7 +868,7 @@ async function checkBookmarksAndNotify({ forceCheck = false } = {}) {
       const detail =
         k > 0
           ? `Stagione ${sNum} · ${w}/${k} ep.${it.release_badge ? ` (${it.release_badge})` : ''}`
-          : it.release_badge || 'Nuova uscita disponibile!';
+          : it.release_badge || 'Nuovo episodio disponibile!';
       showNativeEpisodeNotification(`SCENA · ${it.title}`, detail, '#/bookmarks');
     } else {
       const lines = fresh.slice(0, 4).map((it) => {
@@ -881,7 +882,7 @@ async function checkBookmarksAndNotify({ forceCheck = false } = {}) {
         lines.push(`…e altri ${fresh.length - 4} titoli nei Bookmark`);
       }
       showNativeEpisodeNotification(
-        `SCENA · ${fresh.length} nuove uscite nei Bookmark`,
+        `SCENA · ${fresh.length} nuovi episodi in corso`,
         lines.join('\n'),
         '#/bookmarks'
       );
@@ -918,6 +919,16 @@ function createMainWindow(forceShow = false) {
       nodeIntegration: false,
       sandbox: true,
     },
+  });
+
+  // Tasti laterali del mouse (4 e 5) su Windows -> Indietro / Avanti nella cronologia SCENA
+  mainWindow.on('app-command', (_ev, cmd) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (cmd === 'browser-backward') {
+      mainWindow.webContents.send('scena:nav-command', 'back');
+    } else if (cmd === 'browser-forward') {
+      mainWindow.webContents.send('scena:nav-command', 'forward');
+    }
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -967,6 +978,22 @@ function registerIpc() {
   ipcMain.handle('scena:yt-auth-start', async () => callYouTubeModule('startDeviceAuth'));
   ipcMain.handle('scena:yt-auth-poll', async () => callYouTubeModule('pollDeviceAuth'));
   ipcMain.handle('scena:yt-auth-logout', async () => callYouTubeModule('logoutAuth'));
+  ipcMain.handle('scena:yt-sync-subs', async () => callYouTubeModule('syncAccountSubscriptions'));
+  ipcMain.handle('scena:yt-video-engagement', async (_ev, videoId) =>
+    callYouTubeModule('getVideoEngagement', videoId)
+  );
+  ipcMain.handle('scena:yt-rate-video', async (_ev, videoId, rating) =>
+    callYouTubeModule('rateVideo', videoId, rating)
+  );
+  ipcMain.handle('scena:yt-comments', async (_ev, videoId) =>
+    callYouTubeModule('getVideoComments', videoId)
+  );
+  ipcMain.handle('scena:yt-post-comment', async (_ev, videoId, text) =>
+    callYouTubeModule('postVideoComment', videoId, text)
+  );
+  ipcMain.handle('scena:yt-report-playback', async (_ev, videoId, posSec) =>
+    callYouTubeModule('reportPlayback', videoId, posSec)
+  );
   ipcMain.handle('scena:open-yt-pip', async (_ev, opts) => openYouTubePipWindow(opts || {}));
   ipcMain.handle('scena:close-yt-pip', async () => {
     closeYouTubePipWindow();
@@ -1007,11 +1034,11 @@ function registerIpc() {
   ipcMain.handle('scena:test-episode-notification', async () => {
     const res = await checkBookmarksAndNotify({ forceCheck: false });
     if (res.notified > 0) {
-      return { ok: true, message: `Inviata notifica per ${res.notified} nuove uscite.` };
+      return { ok: true, message: `Inviata notifica per ${res.notified} nuovi episodi di serie/anime in corso.` };
     }
     const shown = showNativeEpisodeNotification(
       'SCENA · Notifiche episodi attive',
-      'Quando esce un nuovo episodio dei tuoi Bookmark, riceverai una notifica qui in basso a destra!',
+      'Quando esce un nuovo episodio di una serie TV o di un anime in corso, riceverai una notifica qui in basso a destra!',
       '#/bookmarks'
     );
     return {
@@ -1170,8 +1197,6 @@ function registerIpc() {
 }
 
 function setupYouTubeEmbedReferer() {
-  // Con loadFile() il renderer ha origine file:// e non invia Referer: l'embed
-  // YouTube risponde "Errore 153". Forziamo un Referer https valido sulle richieste embed.
   const filter = {
     urls: [
       'https://www.youtube-nocookie.com/*',
@@ -1200,7 +1225,6 @@ if (gotTheLock) {
     startBackend()
       .then(() => {
         if (STARTED_IN_BACKGROUND) {
-          // Avvio silenzioso con Windows: controlla nuovi episodi, mostra notifiche in basso a destra e chiude se non cliccata
           setTimeout(() => {
             checkBookmarksAndNotify({ forceCheck: true })
               .finally(() => {
@@ -1214,16 +1238,16 @@ if (gotTheLock) {
               });
           }, 2500);
         } else {
-          // Avvio normale: notifica eventuali nuovi episodi trovati all'apertura e poi periodicamente
+          // Controllo reale all'avvio dell'app (solo serie TV / anime in corso con nuovi episodi)
           setTimeout(() => {
-            checkBookmarksAndNotify({ forceCheck: false }).catch(() => {});
+            checkBookmarksAndNotify({ forceCheck: true }).catch(() => { });
           }, 5000);
           releaseNotifyTimer = setInterval(() => {
-            checkBookmarksAndNotify({ forceCheck: false }).catch(() => {});
+            checkBookmarksAndNotify({ forceCheck: false }).catch(() => { });
           }, 15 * 60 * 1000);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
     createMainWindow();
 
     app.on('activate', () => {
@@ -1251,7 +1275,7 @@ app.on('before-quit', () => {
   if (controlServer) {
     try {
       controlServer.close();
-    } catch (_) {}
+    } catch (_) { }
     controlServer = null;
   }
   stopBackend();

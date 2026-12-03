@@ -14,6 +14,8 @@ import type {
   ICastMediaPayload,
   ICastPreparedUrls,
   ICastSession,
+  IMovieTvArchiveResponse,
+  IMovieTvFiltersResponse,
   IMovieTvSlider,
   IMovieTvStreamPlayback,
   IMovieTvTitle,
@@ -45,6 +47,8 @@ import type {
   IWatchPartyState,
   IYouTubeAuthStatus,
   IYouTubeChannelSummary,
+  IYouTubeComment,
+  IYouTubeCommentsResponse,
   IYouTubeDeviceAuthPoll,
   IYouTubeDeviceAuthStart,
   IYouTubeFreeTubeSettings,
@@ -53,8 +57,10 @@ import type {
   IYouTubeStoreState,
   IYouTubeStream,
   IYouTubeVideo,
+  IYouTubeVideoEngagement,
   ScenaSource,
   YouTubeContentTab,
+  YouTubeRating,
 } from '@/shared/types/scena.types';
 
 export class ScenaApiException extends Error {
@@ -166,7 +172,7 @@ class ScenaApiClient {
     return this.request<ISettingsResponse>('POST', '/api/v1/settings', patch);
   }
 
-  /* --- YouTube (Electron IPC — FreeTube parity) --- */
+  /* --- YouTube (Electron IPC — FreeTube parity + OAuth sync/engagement/comments) --- */
   private requireYouTubeBridge() {
     if (!window.scena?.youtube) {
       throw new ScenaApiException({
@@ -252,6 +258,20 @@ class ScenaApiClient {
     if (!res.ok) throw new ScenaApiException(res);
     return res;
   }
+  public async loginYouTubeWithToken(rawInput: string): Promise<IYouTubeAuthStatus> {
+    const bridge = this.requireYouTubeBridge();
+    if (!bridge.loginWithToken) {
+      throw new ScenaApiException({
+        ok: false,
+        error_code: 'IPC_UNAVAILABLE',
+        message: 'Login YouTube con cookie/token F12 non disponibile in questa versione del modulo.',
+        retryable: false,
+      });
+    }
+    const res = await bridge.loginWithToken(rawInput);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
 
   public async logoutYouTubeAuth(): Promise<IYouTubeAuthStatus> {
     const bridge = this.requireYouTubeBridge();
@@ -259,6 +279,81 @@ class ScenaApiClient {
       return { ok: true, authenticated: false, account_name: '', account_handle: '', account_avatar: '' };
     }
     const res = await bridge.logoutAuth();
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async syncYouTubeAccountSubscriptions(): Promise<{ ok: true; synced: number; subscriptions: IYouTubeChannelSummary[] }> {
+    const bridge = this.requireYouTubeBridge();
+    if (!bridge.syncAccountSubscriptions) {
+      throw new ScenaApiException({
+        ok: false,
+        error_code: 'IPC_UNAVAILABLE',
+        message: 'Sincronizzazione iscrizioni YouTube non disponibile.',
+        retryable: false,
+      });
+    }
+    const res = await bridge.syncAccountSubscriptions();
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async getYouTubeVideoEngagement(videoId: string): Promise<IYouTubeVideoEngagement> {
+    const bridge = this.requireYouTubeBridge();
+    if (!bridge.getVideoEngagement) {
+      return { ok: true, video_id: videoId, authenticated: false, like_count_text: '', rating: 'none' };
+    }
+    const res = await bridge.getVideoEngagement(videoId);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async rateYouTubeVideo(videoId: string, rating: YouTubeRating): Promise<{ ok: true; video_id: string; rating: YouTubeRating }> {
+    const bridge = this.requireYouTubeBridge();
+    if (!bridge.rateVideo) {
+      throw new ScenaApiException({
+        ok: false,
+        error_code: 'IPC_UNAVAILABLE',
+        message: 'Funzione Mi piace / Non mi piace non disponibile.',
+        retryable: false,
+      });
+    }
+    const res = await bridge.rateVideo(videoId, rating);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async getYouTubeComments(videoId: string): Promise<IYouTubeCommentsResponse> {
+    const bridge = this.requireYouTubeBridge();
+    if (!bridge.getVideoComments) {
+      return { ok: true, video_id: videoId, comments: [] };
+    }
+    const res = await bridge.getVideoComments(videoId);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async postYouTubeComment(videoId: string, text: string): Promise<{ ok: true; comment: IYouTubeComment }> {
+    const bridge = this.requireYouTubeBridge();
+    if (!bridge.postVideoComment) {
+      throw new ScenaApiException({
+        ok: false,
+        error_code: 'IPC_UNAVAILABLE',
+        message: 'Invio commenti non disponibile.',
+        retryable: false,
+      });
+    }
+    const res = await bridge.postVideoComment(videoId, text);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async reportYouTubePlayback(videoId: string, posSec = 0): Promise<{ ok: true; reported: boolean }> {
+    const bridge = this.requireYouTubeBridge();
+    if (!bridge.reportPlayback) {
+      return { ok: true, reported: false };
+    }
+    const res = await bridge.reportPlayback(videoId, posSec);
     if (!res.ok) throw new ScenaApiException(res);
     return res;
   }
@@ -441,13 +536,13 @@ class ScenaApiClient {
   }
 
   public subscribeTwitchChat(channel: string, onFrame: (frame: ITwitchChatSseFrame) => void): () => void {
-    if (!this.isConfigured() || !channel) return () => {};
+    if (!this.isConfigured() || !channel) return () => { };
     const url = `${this.baseUrl}/api/v1/twitch/chat/events?channel=${encodeURIComponent(channel)}&token=${encodeURIComponent(this.token)}`;
     const es = new EventSource(url);
     const handle = (ev: MessageEvent) => {
       try {
         onFrame(JSON.parse(ev.data) as ITwitchChatSseFrame);
-      } catch {}
+      } catch { }
     };
     es.addEventListener('chat', handle);
     return () => es.close();
@@ -576,6 +671,36 @@ class ScenaApiClient {
     return this.request('GET', '/api/v1/sc/home');
   }
 
+  public getScFilters(force = false): Promise<IMovieTvFiltersResponse> {
+    return this.request('GET', `/api/v1/sc/filters${force ? '?force=1' : ''}`);
+  }
+
+  public getScArchive(filters: {
+    query?: string;
+    type?: string;
+    genre?: string;
+    country?: string;
+    year?: string;
+    score?: string;
+    service?: string;
+    sort?: string;
+    page?: number;
+    limit?: number;
+  }): Promise<IMovieTvArchiveResponse> {
+    const params = new URLSearchParams();
+    if (filters.query) params.set('q', filters.query);
+    if (filters.type) params.set('type', filters.type);
+    if (filters.genre) params.set('genre', filters.genre);
+    if (filters.country) params.set('country', filters.country);
+    if (filters.year) params.set('year', filters.year);
+    if (filters.score) params.set('score', filters.score);
+    if (filters.service) params.set('service', filters.service);
+    if (filters.sort) params.set('sort', filters.sort);
+    if (filters.page) params.set('page', String(filters.page));
+    if (filters.limit) params.set('limit', String(filters.limit));
+    return this.request('GET', `/api/v1/sc/archive?${params.toString()}`);
+  }
+
   public getScUpcoming(): Promise<{ ok: true; domain: string; titles: IMovieTvTitle[] }> {
     return this.request('GET', '/api/v1/sc/upcoming');
   }
@@ -611,6 +736,13 @@ class ScenaApiClient {
 
   public deleteBookmark(id: string): Promise<IBookmarksResponse & { removed: boolean; id: string }> {
     return this.request('POST', '/api/v1/bookmarks/remove', { id });
+  }
+
+  public toggleBookmarkPin(id: string, pinned?: boolean): Promise<IBookmarksResponse> {
+    return this.request('POST', '/api/v1/bookmarks/pin', {
+      id,
+      ...(typeof pinned === 'boolean' ? { pinned } : {}),
+    });
   }
 
   public checkBookmarksNow(): Promise<IBookmarksResponse> {
@@ -686,7 +818,7 @@ class ScenaApiClient {
   }
 
   public subscribeWatchPartyEvents(onMessage: (msg: IWatchPartySseMessage) => void): () => void {
-    if (!this.isConfigured()) return () => {};
+    if (!this.isConfigured()) return () => { };
     const url = `${this.baseUrl}/api/v1/watchparty/events?token=${encodeURIComponent(this.token)}`;
     const es = new EventSource(url);
 

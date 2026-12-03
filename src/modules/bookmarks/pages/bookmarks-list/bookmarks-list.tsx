@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, BellRing, Play, Radio, RefreshCw, Star, Trash2, Users } from 'lucide-react';
+import { Bell, BellRing, Pin, PinOff, Play, Radio, RefreshCw, Star, Trash2, Users } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { buildPlayerUrl } from '@/modules/player';
 import { scenaClient } from '@/shared/api-client/scenaClient';
@@ -13,13 +13,33 @@ import styles from './bookmarks-list.module.css';
 
 const FILTER_TABS: Array<{ id: BookmarkFilterTab; label: string }> = [
   { id: 'all', label: 'Tutti' },
-  { id: 'live_streamers', label: 'Streamer Live' },
-  { id: 'new', label: 'Nuove uscite' },
-  { id: 'tv', label: 'Serie TV' },
-  { id: 'upcoming_movie', label: 'Film in uscita' },
   { id: 'anime', label: 'Anime' },
-  { id: 'saved', label: 'Salvati' },
+  { id: 'movies', label: 'Film' },
+  { id: 'tv', label: 'Serie TV' },
+  { id: 'sport', label: 'Sport' },
+  { id: 'twitch', label: 'Twitch' },
+  { id: 'youtube', label: 'YouTube' },
 ];
+
+function isTvBookmark(item: IBookmarkItem): boolean {
+  if (item.source !== 'movies_tv') return false;
+  if (item.category === 'tv') return true;
+  if (String(item.extra?.type || '').toLowerCase() === 'tv') return true;
+  if ((item.seasons_info?.length || 0) > 0) return true;
+  if ((item.known_seasons || 0) > 0) return true;
+  return false;
+}
+
+function matchesTab(item: IBookmarkItem, tab: BookmarkFilterTab): boolean {
+  if (tab === 'all') return true;
+  if (tab === 'anime') return item.source === 'anime';
+  if (tab === 'tv') return isTvBookmark(item);
+  if (tab === 'movies') return item.source === 'movies_tv' && !isTvBookmark(item);
+  if (tab === 'sport') return item.source === 'sport';
+  if (tab === 'twitch') return item.source === 'twitch';
+  if (tab === 'youtube') return item.source === 'youtube';
+  return true;
+}
 
 export function BookmarksPage() {
   const navigate = useNavigate();
@@ -31,7 +51,7 @@ export function BookmarksPage() {
   const setActiveTab = useBookmarksUiStore((s) => s.setActiveTab);
 
   const { data, isLoading, error, refetch } = useBookmarks();
-  const { upsert, remove, checkNow, markSeen, updateWatched } = useBookmarkMutations();
+  const { upsert, remove, togglePin, checkNow, markSeen, updateWatched } = useBookmarkMutations();
 
   const twitchFavsQuery = useQuery({
     queryKey: ['twitch', 'favorites'],
@@ -48,7 +68,6 @@ export function BookmarksPage() {
   });
 
   const items = data?.items ?? [];
-  const newReleasesCount = items.filter((it) => it.has_new_release).length;
   const query = committedSearch.toLowerCase();
 
   const allLiveFavorites = (twitchFavsQuery.data?.streams ?? []).filter((s) => s.is_live);
@@ -69,13 +88,31 @@ export function BookmarksPage() {
     });
   };
 
-  const filtered = items.filter((item) => {
-    if (activeTab === 'live_streamers') return false;
-    if (activeTab === 'new' && !item.has_new_release) return false;
-    if (activeTab !== 'all' && activeTab !== 'new' && item.category !== activeTab) return false;
-    if (query && !item.title.toLowerCase().includes(query)) return false;
-    return true;
-  });
+  const tabCounts: Record<BookmarkFilterTab, number> = {
+    all: items.length,
+    anime: items.filter((it) => matchesTab(it, 'anime')).length,
+    movies: items.filter((it) => matchesTab(it, 'movies')).length,
+    tv: items.filter((it) => matchesTab(it, 'tv')).length,
+    sport: items.filter((it) => matchesTab(it, 'sport')).length,
+    twitch: items.filter((it) => matchesTab(it, 'twitch')).length + allLiveFavorites.length,
+    youtube: items.filter((it) => matchesTab(it, 'youtube')).length,
+  };
+
+  const filtered = items
+    .filter((item) => {
+      if (!matchesTab(item, activeTab)) return false;
+      if (query && !item.title.toLowerCase().includes(query)) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+      if (pinDiff !== 0) return pinDiff;
+      const notifDiff = Number(Boolean(b.notify_new_release)) - Number(Boolean(a.notify_new_release));
+      if (notifDiff !== 0) return notifDiff;
+      const relDiff = Number(Boolean(b.has_new_release)) - Number(Boolean(a.has_new_release));
+      if (relDiff !== 0) return relDiff;
+      return (b.updated_at || b.created_at || 0) - (a.updated_at || a.created_at || 0);
+    });
 
   const handleWatchStreamer = (stream: ITwitchStreamCard) => {
     navigate(
@@ -90,9 +127,7 @@ export function BookmarksPage() {
   };
 
   const handleWatch = (item: IBookmarkItem) => {
-    const isEpisodic =
-      item.source === 'anime' ||
-      (item.source === 'movies_tv' && (item.category === 'tv' || item.known_episodes > 0));
+    const isEpisodic = item.source === 'anime' || isTvBookmark(item);
     if (item.has_new_release && !isEpisodic) {
       markSeen.mutate(item.id);
     }
@@ -107,7 +142,7 @@ export function BookmarksPage() {
     const extra = item.extra || {};
     if (extra.type) params.set('mediaType', String(extra.type));
     const effectiveSeason = item.tracked_season || extra.seasonNumber;
-    if (effectiveSeason) params.set('seasonNumber', String(effectiveSeason));
+    if (effectiveSeason && isTvBookmark(item)) params.set('seasonNumber', String(effectiveSeason));
     if (extra.episodeId) params.set('episodeId', String(extra.episodeId));
     if (extra.episodeNumber) params.set('episodeNumber', String(extra.episodeNumber));
     if (extra.lang) params.set('lang', String(extra.lang));
@@ -117,7 +152,7 @@ export function BookmarksPage() {
   };
 
   const showLiveStreamersSection =
-    activeTab === 'live_streamers' || (activeTab === 'all' && filteredLiveFavorites.length > 0);
+    (activeTab === 'all' || activeTab === 'twitch') && filteredLiveFavorites.length > 0;
 
   return (
     <div className={styles.page}>
@@ -125,7 +160,8 @@ export function BookmarksPage() {
         <div className={styles.headerMeta}>
           <h1>Bookmark</h1>
           <p className={styles.subtitle}>
-            Controllo automatico ogni 15 minuti · Ultimo controllo: {formatRelativeCheck(data?.last_check_ts || 0)}
+            Controllo automatico ogni 15 minuti (notifiche solo per serie e anime in corso) · Ultimo controllo:{' '}
+            {formatRelativeCheck(data?.last_check_ts || 0)}
           </p>
         </div>
 
@@ -144,20 +180,22 @@ export function BookmarksPage() {
       </div>
 
       <div className={styles.tabs} role="tablist" aria-label="Filtri Bookmark">
-        {FILTER_TABS.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === tab.id}
-            className={`${styles.tabBtn} ${activeTab === tab.id ? styles.tabBtnActive : ''}`}
-            onClick={() => setActiveTab(tab.id)}
-          >
-            {tab.label}
-            {tab.id === 'live_streamers' && allLiveFavorites.length > 0 ? ` (${allLiveFavorites.length})` : ''}
-            {tab.id === 'new' && newReleasesCount > 0 ? ` (${newReleasesCount})` : ''}
-          </button>
-        ))}
+        {FILTER_TABS.map((tab) => {
+          const count = tabCounts[tab.id];
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.id}
+              className={`${styles.tabBtn} ${activeTab === tab.id ? styles.tabBtnActive : ''}`}
+              onClick={() => setActiveTab(tab.id)}
+            >
+              {tab.label}
+              {count > 0 ? ` (${count})` : ''}
+            </button>
+          );
+        })}
       </div>
 
       {remove.error ? (
@@ -185,87 +223,71 @@ export function BookmarksPage() {
             </button>
           </div>
 
-          {twitchFavsQuery.isLoading ? (
-            <p className={styles.subtitle}>Verifica streamer preferiti in diretta…</p>
-          ) : filteredLiveFavorites.length === 0 ? (
-            <ErrorCard
-              variant="empty"
-              title={
-                (twitchFavsQuery.data?.favorites?.length || 0) === 0
-                  ? 'Nessuno streamer preferito salvato'
-                  : 'Nessuno streamer preferito è in live in questo momento'
-              }
-              detail="Aggiungi i tuoi streamer preferiti con la stella ★ nella sezione Twitch per vederli apparire qui appena vanno in diretta."
-              primaryLabel="Apri Twitch"
-              onPrimary={() => navigate('/twitch')}
-            />
-          ) : (
-            <div className={styles.liveGrid}>
-              {filteredLiveFavorites.map((st) => (
-                <article key={st.login} className={`ft-card ${styles.liveCard}`}>
-                  <button
-                    type="button"
-                    className={styles.liveThumbBtn}
-                    onClick={() => handleWatchStreamer(st)}
-                    aria-label={`Guarda ${st.display_name} in diretta`}
-                  >
-                    {st.thumbnail_url ? (
-                      <img
-                        className={styles.liveThumbImg}
-                        src={st.thumbnail_url}
-                        alt={st.display_name}
-                        loading="lazy"
-                      />
-                    ) : (
-                      <div className={styles.liveThumbFallback}>{st.display_name}</div>
-                    )}
-                    <span className={styles.liveBadge}>● LIVE</span>
-                    <span className={styles.liveViewersBadge}>
-                      <Users size={11} />
-                      {formatViewers(st.viewers)}
-                    </span>
-                  </button>
+          <div className={styles.liveGrid}>
+            {filteredLiveFavorites.map((st) => (
+              <article key={st.login} className={`ft-card ${styles.liveCard}`}>
+                <button
+                  type="button"
+                  className={styles.liveThumbBtn}
+                  onClick={() => handleWatchStreamer(st)}
+                  aria-label={`Guarda ${st.display_name} in diretta`}
+                >
+                  {st.thumbnail_url ? (
+                    <img
+                      className={styles.liveThumbImg}
+                      src={st.thumbnail_url}
+                      alt={st.display_name}
+                      loading="lazy"
+                    />
+                  ) : (
+                    <div className={styles.liveThumbFallback}>{st.display_name}</div>
+                  )}
+                  <span className={styles.liveBadge}>● LIVE</span>
+                  <span className={styles.liveViewersBadge}>
+                    <Users size={11} />
+                    {formatViewers(st.viewers)}
+                  </span>
+                </button>
 
-                  <div className={styles.liveCardBody}>
-                    <div className={styles.liveCardTop}>
-                      {st.avatar_url ? (
-                        <img className={styles.liveAvatar} src={st.avatar_url} alt={st.display_name} loading="lazy" />
-                      ) : null}
-                      <div className={styles.liveMetaCol}>
-                        <button
-                          type="button"
-                          className={styles.liveNameBtn}
-                          onClick={() => handleWatchStreamer(st)}
-                          title={st.display_name}
-                        >
-                          {st.display_name}
-                        </button>
-                        <span className={styles.liveGame}>{st.game || 'Twitch Live'}</span>
-                      </div>
+                <div className={styles.liveCardBody}>
+                  <div className={styles.liveCardTop}>
+                    {st.avatar_url ? (
+                      <img className={styles.liveAvatar} src={st.avatar_url} alt={st.display_name} loading="lazy" />
+                    ) : null}
+                    <div className={styles.liveMetaCol}>
                       <button
                         type="button"
-                        className={styles.unfavBtn}
-                        onClick={() => toggleTwitchFav.mutate(st.login)}
-                        title="Rimuovi dai preferiti Twitch"
-                        aria-label={`Rimuovi ${st.display_name} dai preferiti`}
+                        className={styles.liveNameBtn}
+                        onClick={() => handleWatchStreamer(st)}
+                        title={st.display_name}
                       >
-                        <Star size={14} fill="currentColor" />
+                        {st.display_name}
                       </button>
+                      <span className={styles.liveGame}>{st.game || 'Twitch Live'}</span>
                     </div>
-                    {st.title ? (
-                      <p className={styles.liveStreamTitle} title={st.title}>
-                        {st.title}
-                      </p>
-                    ) : null}
+                    <button
+                      type="button"
+                      className={styles.unfavBtn}
+                      onClick={() => toggleTwitchFav.mutate(st.login)}
+                      title="Rimuovi dai preferiti Twitch"
+                      aria-label={`Rimuovi ${st.display_name} dai preferiti`}
+                    >
+                      <Star size={14} fill="currentColor" />
+                    </button>
                   </div>
-                </article>
-              ))}
-            </div>
-          )}
+                  {st.title ? (
+                    <p className={styles.liveStreamTitle} title={st.title}>
+                      {st.title}
+                    </p>
+                  ) : null}
+                </div>
+              </article>
+            ))}
+          </div>
         </section>
       ) : null}
 
-      {activeTab === 'live_streamers' ? null : error ? (
+      {error ? (
         <ErrorCard
           variant="offline"
           title="Impossibile caricare i Bookmark"
@@ -276,14 +298,14 @@ export function BookmarksPage() {
       ) : isLoading ? (
         <p className={styles.subtitle}>Caricamento segnalibri…</p>
       ) : filtered.length === 0 ? (
-        activeTab === 'all' && filteredLiveFavorites.length > 0 ? null : (
+        showLiveStreamersSection ? null : (
           <ErrorCard
             variant="empty"
-            title={committedSearch ? `Nessun risultato per «${committedSearch}»` : 'Nessun Bookmark in questa sezione'}
+            title={committedSearch ? `Nessun risultato per «${committedSearch}»` : 'Nessun Bookmark in questa categoria'}
             detail={
               committedSearch
                 ? 'Nessun contenuto salvato corrisponde alla ricerca corrente.'
-                : 'Salva film, serie TV, anime o video dalle schede sorgente o dal Player per ritrovarli qui e ricevere notifiche sulle nuove uscite.'
+                : 'Salva film, serie TV, anime, partite, canali o video dalle schede sorgente o dal Player per ritrovarli qui.'
             }
             primaryLabel={committedSearch ? 'Pulisci ricerca' : 'Vai alla Home'}
             onPrimary={committedSearch ? clearSearch : () => navigate('/')}
@@ -295,38 +317,45 @@ export function BookmarksPage() {
             const progressText =
               item.progress_label || (item.progress_sec > 0 ? formatDuration(item.progress_sec) : '');
             const coverClass = item.aspect === '2:3' ? styles.cover2x3 : styles.cover16x9;
-            const showEpTracker = item.source === 'anime' || item.source === 'movies_tv';
-            const trackedSeason = Math.max(1, item.tracked_season || Number(item.extra?.seasonNumber || 1) || 1);
+            const isTv = isTvBookmark(item);
+            const showEpTracker = item.source === 'anime' || isTv;
+
+            // Costruisce SOLO le stagioni reali (nessuna stagione +1 inventata!)
             const seasonsInfo = Array.isArray(item.seasons_info) ? item.seasons_info : [];
-            const maxSeasonOpt = Math.max(
-              seasonsInfo.reduce((acc, s) => Math.max(acc, s.number), 0),
-              item.known_seasons || 0,
-              seasonsInfo.length > 0 ? trackedSeason : trackedSeason + 1,
-              2
-            );
+            const rawTracked = Math.max(1, item.tracked_season || Number(item.extra?.seasonNumber || 1) || 1);
+            const validSeasonNums = seasonsInfo.map((s) => s.number);
+            const maxRealSeason =
+              validSeasonNums.length > 0
+                ? validSeasonNums[validSeasonNums.length - 1]
+                : Math.max(1, item.known_seasons || rawTracked);
+            const trackedSeason =
+              validSeasonNums.length > 0
+                ? validSeasonNums.includes(rawTracked)
+                  ? rawTracked
+                  : validSeasonNums[validSeasonNums.length - 1]
+                : Math.min(rawTracked, maxRealSeason);
+
             const seasonOptions: Array<{ number: number; label: string }> =
               seasonsInfo.length > 0
                 ? seasonsInfo.map((s) => ({
-                    number: s.number,
-                    label: s.episodes_count > 0 ? `Stagione ${s.number} (${s.episodes_count} ep.)` : `Stagione ${s.number}`,
-                  }))
-                : Array.from({ length: maxSeasonOpt }, (_, idx) => ({
-                    number: idx + 1,
-                    label: `Stagione ${idx + 1}`,
-                  }));
-            if (!seasonOptions.some((o) => o.number === trackedSeason)) {
-              seasonOptions.push({ number: trackedSeason, label: `Stagione ${trackedSeason}` });
-              seasonOptions.sort((a, b) => a.number - b.number);
-            }
+                  number: s.number,
+                  label: s.episodes_count > 0 ? `Stagione ${s.number} (${s.episodes_count} ep.)` : `Stagione ${s.number}`,
+                }))
+                : Array.from({ length: maxRealSeason }, (_, idx) => ({
+                  number: idx + 1,
+                  label: `Stagione ${idx + 1}`,
+                }));
+
             const knownEps = Math.max(0, item.known_episodes || 0);
             const watchedEps = Math.max(0, item.watched_episodes ?? 0);
             const unseenEps =
               typeof item.unseen_episodes === 'number'
                 ? Math.max(0, item.unseen_episodes)
                 : Math.max(0, knownEps - watchedEps);
+            const isPinned = Boolean(item.pinned);
 
             return (
-              <article key={item.id} className={`ft-card ${styles.row}`}>
+              <article key={item.id} className={`ft-card ${styles.row} ${isPinned ? styles.rowPinned : ''}`}>
                 <div className={styles.rowLeft}>
                   {item.cover_url ? (
                     <img className={coverClass} src={item.cover_url} alt={item.title} loading="lazy" />
@@ -339,57 +368,72 @@ export function BookmarksPage() {
                       <span className={styles.title} title={item.title}>
                         {item.title}
                       </span>
+                      {isPinned ? (
+                        <span className={styles.pinnedPill}>
+                          <Pin size={10} />
+                          Fissato
+                        </span>
+                      ) : null}
                       {item.has_new_release && item.release_badge ? (
                         <span className={styles.releaseBadge}>{item.release_badge}</span>
                       ) : null}
                       {item.track_releases ? (
-                        <span className={styles.trackingPill} title="Controllo automatico nuove uscite attivo">
+                        <span
+                          className={styles.trackingPill}
+                          title={
+                            item.series_status === 'completed'
+                              ? 'Serie conclusa — nessuna notifica automatica'
+                              : 'Controllo automatico nuove uscite attivo'
+                          }
+                        >
                           <BellRing size={11} />
-                          {item.is_upcoming ? 'Tracking uscita' : 'Tracking episodi'}
+                          {item.series_status === 'completed'
+                            ? 'Conclusa'
+                            : item.is_upcoming
+                              ? 'In uscita'
+                              : 'In corso'}
                         </span>
                       ) : null}
                     </div>
                     <p className={styles.meta}>
                       {getSourceLabel(item.source)}
                       {progressText ? ` · ${progressText}` : ''}
-                      {showEpTracker && (item.known_seasons > 1 || trackedSeason > 1)
-                        ? ` · Stagione ${trackedSeason}${item.known_seasons > 1 ? ` di ${item.known_seasons}` : ''}`
+                      {isTv && seasonOptions.length > 1
+                        ? ` · Stagione ${trackedSeason} di ${seasonOptions.length}`
                         : ''}
-                      {knownEps > 0 ? ` · ${watchedEps}/${knownEps} ep.` : ''}
+                      {showEpTracker && knownEps > 0 ? ` · ${watchedEps}/${knownEps} ep.` : ''}
                     </p>
 
                     {showEpTracker ? (
                       <div className={styles.epTrackerRow}>
-                        <select
-                          className={styles.seasonSelect}
-                          value={trackedSeason}
-                          aria-label={`Seleziona stagione per ${item.title}`}
-                          onChange={(e) => {
-                            const nextSeason = Number(e.target.value);
-                            if (Number.isFinite(nextSeason) && nextSeason >= 1) {
-                              updateWatched.mutate({ id: item.id, season: nextSeason });
-                            }
-                          }}
-                        >
-                          {seasonOptions.map((opt) => (
-                            <option key={opt.number} value={opt.number}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
+                        {isTv && seasonOptions.length > 1 ? (
+                          <select
+                            className={styles.seasonSelect}
+                            value={trackedSeason}
+                            aria-label={`Seleziona stagione per ${item.title}`}
+                            onChange={(e) => {
+                              const nextSeason = Number(e.target.value);
+                              if (Number.isFinite(nextSeason) && nextSeason >= 1) {
+                                updateWatched.mutate({ id: item.id, season: nextSeason });
+                              }
+                            }}
+                          >
+                            {seasonOptions.map((opt) => (
+                              <option key={opt.number} value={opt.number}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        ) : null}
                         <span className={styles.epCounterLabel}>
-                          Stagione {trackedSeason} ·{' '}
+                          {isTv ? `Stagione ${trackedSeason} · ` : ''}
                           <strong>
                             {watchedEps}
                             {knownEps > 0 ? `/${knownEps}` : ''}
                           </strong>
                           {knownEps > 0 ? ' ep.' : ' visti'}
                         </span>
-                        <span
-                          className={
-                            unseenEps > 0 ? styles.epStatusNew : styles.epStatusZero
-                          }
-                        >
+                        <span className={unseenEps > 0 ? styles.epStatusNew : styles.epStatusZero}>
                           {unseenEps > 0 ? `+${unseenEps} da vedere` : '0 nuovi'}
                         </span>
                         <div className={styles.epBtnGroup}>
@@ -426,7 +470,7 @@ export function BookmarksPage() {
                               type="button"
                               className={styles.epStepBtn}
                               onClick={() => updateWatched.mutate({ id: item.id, markAll: true })}
-                              title="Segna tutti gli episodi usciti come visti (porta nuovi a 0)"
+                              title="Segna tutti gli episodi usciti come visti"
                             >
                               Tutti visti
                             </button>
@@ -438,6 +482,15 @@ export function BookmarksPage() {
                 </div>
 
                 <div className={styles.actions}>
+                  <button
+                    type="button"
+                    className={`${styles.pinBtn} ${isPinned ? styles.pinBtnActive : ''}`}
+                    onClick={() => togglePin.mutate({ id: item.id, pinned: !isPinned })}
+                    title={isPinned ? 'Rimuovi PIN' : 'Fissa in alto (PIN)'}
+                    aria-label={isPinned ? 'Rimuovi PIN' : 'Fissa in alto'}
+                  >
+                    {isPinned ? <PinOff size={15} /> : <Pin size={15} />}
+                  </button>
                   {item.source === 'movies_tv' || item.source === 'anime' ? (
                     <button
                       type="button"

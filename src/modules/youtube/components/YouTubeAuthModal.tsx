@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 import { Check, Copy, ExternalLink, KeyRound, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { scenaClient } from '@/shared/api-client/scenaClient';
@@ -18,6 +18,11 @@ export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeA
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+
+  // Login manuale da F12 (Cookie o Token OAuth, stile Twixy)
+  const [manualAuthInput, setManualAuthInput] = useState('');
+  const [manualBusy, setManualBusy] = useState(false);
+  const [manualError, setManualError] = useState('');
 
   const startFlow = async () => {
     setLoading(true);
@@ -39,6 +44,9 @@ export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeA
       setFlow(null);
       setError('');
       setCopied(false);
+      setManualAuthInput('');
+      setManualError('');
+      setManualBusy(false);
       return;
     }
     void startFlow();
@@ -52,13 +60,13 @@ export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeA
         const res = await scenaClient.pollYouTubeDeviceAuth();
         if (res.status === 'authorized') {
           window.clearInterval(timer);
-          queryClient.invalidateQueries({ queryKey: youtubeKeys.all });
+          await queryClient.invalidateQueries({ queryKey: youtubeKeys.all });
           onSuccess?.();
           onClose();
         } else if (res.status === 'expired') {
           window.clearInterval(timer);
           setFlow(null);
-          setError('Codice scaduto. Genera un nuovo codice.');
+          setError('Codice scaduto. Genera un nuovo codice oppure usa il login F12 qui sotto.');
         } else if (res.status === 'error') {
           window.clearInterval(timer);
           setFlow(null);
@@ -94,6 +102,34 @@ export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeA
     }
   };
 
+  const handleOpenYouTube = () => {
+    const url = 'https://www.youtube.com';
+    if (window.scena?.openExternal) {
+      void window.scena.openExternal(url);
+    } else {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  const handleManualSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const raw = manualAuthInput.trim();
+    if (!raw || manualBusy) return;
+    setManualBusy(true);
+    setManualError('');
+    try {
+      await scenaClient.loginYouTubeWithToken(raw);
+      await queryClient.invalidateQueries({ queryKey: youtubeKeys.all });
+      setManualAuthInput('');
+      onSuccess?.();
+      onClose();
+    } catch (err) {
+      setManualError(err instanceof Error ? err.message : 'Cookie o token YouTube non valido.');
+    } finally {
+      setManualBusy(false);
+    }
+  };
+
   return (
     <div
       style={{
@@ -111,16 +147,24 @@ export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeA
     >
       <div
         className="ft-card"
-        style={{ width: '100%', maxWidth: 460, display: 'flex', flexDirection: 'column', gap: 14 }}
+        style={{
+          width: '100%',
+          maxWidth: 490,
+          maxHeight: '90vh',
+          overflowY: 'auto',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 14,
+        }}
         role="dialog"
         aria-modal="true"
-        aria-label="Accedi a YouTube con codice dispositivo"
+        aria-label="Accedi a YouTube"
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <KeyRound size={18} style={{ color: 'var(--accent-fg)' }} />
-            <h2>Accesso YouTube con codice</h2>
+            <h2>Accedi a YouTube</h2>
           </div>
           <button
             type="button"
@@ -134,11 +178,12 @@ export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeA
 
         <p style={{ fontSize: 13, color: 'var(--secondary-text-color)', lineHeight: 1.45 }}>
           {reason ||
-            'Collega il tuo account YouTube tramite codice dispositivo (stile Twixy) per sbloccare video con limiti di età (+18) e rimuovere i filtri di ricerca.'}
+            'Collega il tuo account YouTube per sincronizzare i canali seguiti, aggiornare la cronologia su YouTube, mettere Mi piace/Non mi piace, commentare e sbloccare i video +18.'}
         </p>
 
+        {/* Metodo 1: Codice dispositivo */}
         {loading ? (
-          <div style={{ padding: '20px 0', textAlign: 'center', color: 'var(--secondary-text-color)', fontSize: 13 }}>
+          <div style={{ padding: '14px 0', textAlign: 'center', color: 'var(--secondary-text-color)', fontSize: 13 }}>
             Generazione codice dispositivo YouTube…
           </div>
         ) : flow ? (
@@ -147,8 +192,8 @@ export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeA
               display: 'flex',
               flexDirection: 'column',
               alignItems: 'center',
-              gap: 12,
-              padding: 16,
+              gap: 10,
+              padding: 14,
               borderRadius: 8,
               backgroundColor: 'var(--search-bar-color)',
               border: '1px solid var(--border-subtle-color)',
@@ -160,11 +205,11 @@ export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeA
             <div
               style={{
                 fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-                fontSize: 26,
+                fontSize: 24,
                 fontWeight: 700,
                 letterSpacing: '0.12em',
                 color: 'var(--primary-text-color)',
-                padding: '8px 16px',
+                padding: '6px 14px',
                 borderRadius: 6,
                 backgroundColor: 'var(--card-bg-color)',
                 border: '1px solid var(--border-subtle-color)',
@@ -180,20 +225,89 @@ export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeA
             </button>
             <span style={{ fontSize: 11, color: 'var(--tertiary-text-color)', display: 'flex', alignItems: 'center', gap: 6 }}>
               <ShieldCheck size={13} />
-              In attesa di conferma dal browser… questa finestra si chiuderà automaticamente.
+              In attesa di conferma dal browser…
             </span>
           </div>
         ) : null}
 
         {error ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <p style={{ fontSize: 12, color: '#ff6b6b' }}>{error}</p>
+            <p style={{ fontSize: 12, color: 'var(--destructive-color)' }}>{error}</p>
             <button type="button" className="sc-btn-secondary" onClick={startFlow}>
               <RefreshCw size={13} />
-              Genera nuovo codice
+              Rigenera codice dispositivo
             </button>
           </div>
         ) : null}
+
+        {/* Metodo 2: Auth Cookie / Token da F12 (stile Twixy) */}
+        <form
+          onSubmit={handleManualSubmit}
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            paddingTop: 12,
+            borderTop: '1px solid var(--border-subtle-color)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <label htmlFor="yt-f12-auth-input" style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--primary-text-color)' }}>
+              Oppure accedi con Auth Cookie / Token da F12 (come Twixy)
+            </label>
+            <button
+              type="button"
+              className="sc-btn-link"
+              style={{ fontSize: 11.5 }}
+              onClick={handleOpenYouTube}
+            >
+              Apri youtube.com ↗
+            </button>
+          </div>
+
+          <p style={{ fontSize: 11.5, color: 'var(--tertiary-text-color)', lineHeight: 1.45, margin: 0 }}>
+            Su <strong>youtube.com</strong> (meglio in finestra in incognito loggata) premi <strong>F12</strong> →{' '}
+            <strong>Rete (Network)</strong> → clicca una richiesta verso <code>youtube.com</code> →{' '}
+            <strong>Intestazioni richiesta</strong> → copia il valore di <strong><code>cookie</code></strong> (o <em>Copy as cURL</em>) e incollalo qui:
+          </p>
+
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              id="yt-f12-auth-input"
+              type="password"
+              value={manualAuthInput}
+              onChange={(e) => {
+                setManualAuthInput(e.target.value);
+                if (manualError) setManualError('');
+              }}
+              placeholder="Incolla header cookie di youtube.com o token OAuth…"
+              disabled={manualBusy}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                height: 36,
+                padding: '0 10px',
+                borderRadius: 6,
+                border: '1px solid var(--border-subtle-color)',
+                backgroundColor: 'var(--search-bar-color)',
+                color: 'var(--primary-text-color)',
+                fontSize: 12.5,
+              }}
+            />
+            <button
+              type="submit"
+              className="sc-btn-secondary"
+              style={{ height: 36, whiteSpace: 'nowrap' }}
+              disabled={manualBusy || !manualAuthInput.trim()}
+            >
+              {manualBusy ? 'Verifico…' : 'Connetti'}
+            </button>
+          </div>
+
+          {manualError ? (
+            <p style={{ fontSize: 12, color: 'var(--destructive-color)', margin: 0 }}>{manualError}</p>
+          ) : null}
+        </form>
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
           <button type="button" className="sc-btn-secondary" onClick={onClose}>

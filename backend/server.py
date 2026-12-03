@@ -210,7 +210,6 @@ class ScenaBackendServer:
         self._catalog_stop_ev.clear()
 
         def _loop() -> None:
-            # Controllo iniziale all'avvio + ogni 6 ore (21600s)
             while not self._catalog_stop_ev.is_set():
                 try:
                     self.module_manager.fetch_catalog(force=True)
@@ -344,6 +343,22 @@ class ScenaBackendServer:
                 out[field] = self._build_image_proxy_url(str(out[field]), referer=ref)
         return out
 
+    def _serialize_settings(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "theme": cfg.get("theme", "dark"),
+            "player_exit_behavior": cfg.get("player_exit_behavior", "mini_player"),
+            "streaming_community_domain": self._safe_sc_domain(),
+            "streaming_community_override": cfg.get("streaming_community_override", ""),
+            "streaming_community_domain_checked_at": cfg.get("streaming_community_domain_checked_at", 0),
+            "watch_party_nickname": cfg.get("watch_party_nickname", "Utente"),
+            "watch_party_custom_broker": _public_custom_broker(cfg.get("watch_party_custom_broker")),
+            "watch_party_link_base_url": cfg.get("watch_party_link_base_url", DEFAULT_WP_LINK_BASE_URL),
+            "store_catalog_url": cfg.get("store_catalog_url", ""),
+            "store_channel": cfg.get("store_channel", "stable"),
+            "bookmarks_check_interval_min": cfg.get("bookmarks_check_interval_min", 15),
+            "history_enabled": self.watch_history.get_enabled_map(),
+        }
+
     def start(self) -> int:
         app = self
         self.bookmarks.start_background_checker()
@@ -410,19 +425,7 @@ class ScenaBackendServer:
                         cfg = load_local_config()
                         self._send_json(200, {
                             "ok": True,
-                            "settings": {
-                                "theme": cfg.get("theme", "dark"),
-                                "streaming_community_domain": app._safe_sc_domain(),
-                                "streaming_community_override": cfg.get("streaming_community_override", ""),
-                                "streaming_community_domain_checked_at": cfg.get("streaming_community_domain_checked_at", 0),
-                                "watch_party_nickname": cfg.get("watch_party_nickname", "Utente"),
-                                "watch_party_custom_broker": _public_custom_broker(cfg.get("watch_party_custom_broker")),
-                                "watch_party_link_base_url": cfg.get("watch_party_link_base_url", DEFAULT_WP_LINK_BASE_URL),
-                                "store_catalog_url": cfg.get("store_catalog_url", ""),
-                                "store_channel": cfg.get("store_channel", "stable"),
-                                "bookmarks_check_interval_min": cfg.get("bookmarks_check_interval_min", 15),
-                                "history_enabled": app.watch_history.get_enabled_map(),
-                            },
+                            "settings": app._serialize_settings(cfg),
                             "sources": {
                                 "youtube": app._safe_source_health("youtube", "YouTube"),
                                 "twitch": app._safe_source_health("twitch", "Twitch"),
@@ -442,6 +445,29 @@ class ScenaBackendServer:
 
                     if path == "/api/v1/sc/home":
                         self._send_json(200, app.sc_client.get_home())
+                        return
+
+                    if path == "/api/v1/sc/filters":
+                        force = (qs.get("force") or ["0"])[0] == "1"
+                        self._send_json(200, app.sc_client.get_filters(force=force))
+                        return
+
+                    if path == "/api/v1/sc/archive":
+                        self._send_json(
+                            200,
+                            app.sc_client.get_archive(
+                                query=(qs.get("q") or [""])[0],
+                                media_type=(qs.get("type") or [""])[0],
+                                genre=(qs.get("genre") or [""])[0],
+                                country=(qs.get("country") or [""])[0],
+                                year=(qs.get("year") or [""])[0],
+                                score=(qs.get("score") or [""])[0],
+                                service=(qs.get("service") or [""])[0],
+                                sort=(qs.get("sort") or [""])[0],
+                                page=int((qs.get("page") or ["1"])[0]),
+                                limit=int((qs.get("limit") or ["24"])[0]),
+                            ),
+                        )
                         return
 
                     if path == "/api/v1/sc/search":
@@ -746,7 +772,7 @@ class ScenaBackendServer:
                         self._send_json(200, app.bookmarks.list_all())
                         return
 
-                    # --- Proxy Immagini (stemmi squadre VAZN con Referer & cache) ---
+                    # --- Proxy Immagini ---
                     if path == "/api/v1/proxy/image":
                         raw_target = (qs.get("url") or [""])[0]
                         target_url = app.sport_adapter.normalize_logo_url(raw_target)
@@ -803,7 +829,7 @@ class ScenaBackendServer:
                         self.wfile.write(img_bytes)
                         return
 
-                    # --- Proxy HLS (riscrive m3u8 e inoltra segmenti con Referer/Origin + CORS + Low-Latency live_edge) ---
+                    # --- Proxy HLS ---
                     if path == "/api/v1/proxy/hls":
                         target_url = (qs.get("url") or [""])[0]
                         ref = (qs.get("referer") or [""])[0]
@@ -872,7 +898,7 @@ class ScenaBackendServer:
                             up.close()
                         return
 
-                    # --- Proxy MP4/Media con supporto completo HTTP Range (seek istantaneo + YouTube) ---
+                    # --- Proxy MP4/Media ---
                     if path == "/api/v1/proxy/media":
                         target_url = (qs.get("url") or [""])[0]
                         ref = (qs.get("referer") or [""])[0]
@@ -908,7 +934,7 @@ class ScenaBackendServer:
                             up.close()
                         return
 
-                    # --- Bridge YouTube Embed (origine HTTP locale per IFrame API affidabile anche su file://) ---
+                    # --- Bridge YouTube Embed ---
                     if path == "/api/v1/youtube/embed":
                         raw_vid = (qs.get("v") or [""])[0].strip()
                         if not raw_vid or len(raw_vid) > 32 or not all(c.isalnum() or c in "-_" for c in raw_vid):
@@ -920,7 +946,7 @@ class ScenaBackendServer:
                         except Exception:
                             start_sec = 0
                         vid_json = json.dumps(raw_vid)
-                        html = f"""<!DOCTYPE html>
+                        html_page = f"""<!DOCTYPE html>
 <html lang="it">
 <head>
 <meta charset="utf-8" />
@@ -1054,10 +1080,10 @@ class ScenaBackendServer:
                         self.send_response(200)
                         self._cors_headers()
                         self.send_header("Content-Type", "text/html; charset=utf-8")
-                        self.send_header("Content-Length", str(len(html)))
+                        self.send_header("Content-Length", str(len(html_page)))
                         self.send_header("Cache-Control", "no-store")
                         self.end_headers()
-                        self.wfile.write(html)
+                        self.wfile.write(html_page)
                         return
 
                     # --- WatchParty State & SSE ---
@@ -1165,7 +1191,7 @@ class ScenaBackendServer:
                                 self._send_json(200, adapter.resolve(item_id, {}))
                                 return
 
-                    # --- Global Cast (Smart TV DLNA, Firestick ADB, Kodi, LAN URL) ---
+                    # --- Cronologia & Global Cast ---
                     if path == "/api/v1/history":
                         src = (qs.get("source") or [""])[0].strip().lower()
                         limit = int((qs.get("limit") or ["250"])[0] or 250)
@@ -1274,6 +1300,8 @@ class ScenaBackendServer:
                         cfg = load_local_config()
                         if "theme" in body and body["theme"] in ("dark", "black", "light"):
                             cfg["theme"] = body["theme"]
+                        if "player_exit_behavior" in body and body["player_exit_behavior"] in ("mini_player", "system_pip", "stop"):
+                            cfg["player_exit_behavior"] = body["player_exit_behavior"]
                         if "watch_party_nickname" in body:
                             cfg["watch_party_nickname"] = str(body["watch_party_nickname"] or "Utente")[:32]
                         if "watch_party_link_base_url" in body:
@@ -1324,19 +1352,7 @@ class ScenaBackendServer:
                         cfg = load_local_config()
                         self._send_json(200, {
                             "ok": True,
-                            "settings": {
-                                "theme": cfg.get("theme", "dark"),
-                                "streaming_community_domain": app._safe_sc_domain(),
-                                "streaming_community_override": cfg.get("streaming_community_override", ""),
-                                "streaming_community_domain_checked_at": cfg.get("streaming_community_domain_checked_at", 0),
-                                "watch_party_nickname": cfg.get("watch_party_nickname", "Utente"),
-                                "watch_party_custom_broker": _public_custom_broker(cfg.get("watch_party_custom_broker")),
-                                "watch_party_link_base_url": cfg.get("watch_party_link_base_url", DEFAULT_WP_LINK_BASE_URL),
-                                "store_catalog_url": cfg.get("store_catalog_url", ""),
-                                "store_channel": cfg.get("store_channel", "stable"),
-                                "bookmarks_check_interval_min": cfg.get("bookmarks_check_interval_min", 15),
-                                "history_enabled": app.watch_history.get_enabled_map(),
-                            },
+                            "settings": app._serialize_settings(cfg),
                         })
                         return
 
@@ -1364,6 +1380,12 @@ class ScenaBackendServer:
 
                     if path == "/api/v1/bookmarks/remove":
                         self._send_json(200, app.bookmarks.remove(str(body.get("id") or "")))
+                        return
+
+                    if path == "/api/v1/bookmarks/pin":
+                        raw_pinned = body.get("pinned")
+                        pinned_val = None if raw_pinned is None else bool(raw_pinned)
+                        self._send_json(200, app.bookmarks.toggle_pin(str(body.get("id") or ""), pinned=pinned_val))
                         return
 
                     if path == "/api/v1/bookmarks/watched":

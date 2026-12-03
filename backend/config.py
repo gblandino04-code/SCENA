@@ -53,7 +53,7 @@ elif IS_FROZEN:
 else:
     MODULES_DIR = DATA_DIR / "modules"
 
-CORE_VERSION = os.environ.get("SCENA_CORE_VERSION", "").strip() or "0.1.1"
+CORE_VERSION = os.environ.get("SCENA_CORE_VERSION", "").strip() or "0.1.5"
 WATCHPARTY_PROTOCOL = 1
 DEFAULT_CATALOG_URL = "https://github.com/gblandino04-code/SCENA/releases/latest/download/index.json"
 DEFAULT_WP_LINK_BASE_URL = "https://gblandino04-code.github.io/SCENA/join.html"
@@ -68,6 +68,7 @@ DEFAULT_HISTORY_ENABLED: Dict[str, bool] = {
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "theme": "dark",
+    "player_exit_behavior": "mini_player",
     "streaming_community_domain": "streamingcommunityz.racing",
     "streaming_community_override": "",
     "streaming_community_domain_checked_at": 0,
@@ -129,6 +130,8 @@ def load_local_config() -> Dict[str, Any]:
                 cfg.update(raw)
         except Exception:
             pass
+    if cfg.get("player_exit_behavior") not in ("mini_player", "system_pip", "stop"):
+        cfg["player_exit_behavior"] = "mini_player"
     if not isinstance(cfg.get("twitch_favorites"), list):
         cfg["twitch_favorites"] = []
     raw_he = cfg.get("history_enabled")

@@ -1,0 +1,428 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+}
+
+.headerRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.filtersRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.scopeSwitch {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--card-bg-color);
+}
+
+.scopeBtn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  color: var(--secondary-text-color);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.scopeBtn:hover {
+  color: var(--primary-text-color);
+  background-color: var(--side-nav-hover-color);
+}
+
+.scopeBtnActive {
+  background-color: var(--primary-color);
+  color: var(--primary-color-text);
+}
+
+.scopeBtnActive:hover {
+  background-color: var(--primary-color);
+  color: var(--primary-color-text);
+}
+
+.italyFlag {
+  display: inline-flex;
+  width: 15px;
+  height: 10px;
+  border-radius: 2px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.italyFlag > span:nth-child(1) { flex: 1; background: #009246; }
+.italyFlag > span:nth-child(2) { flex: 1; background: #ffffff; }
+.italyFlag > span:nth-child(3) { flex: 1; background: #ce2b37; }
+
+.italyCount {
+  font-size: 11px;
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
+}
+
+.detailsBackdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 80;
+  padding: 16px;
+}
+
+.detailsModal {
+  width: 100%;
+  max-width: 600px;
+  max-height: 80vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.detailsHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.detailsList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.statRow {
+  display: grid;
+  grid-template-columns: 56px 1fr 56px;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background-color: var(--search-bar-color);
+  font-size: 12px;
+}
+
+.statLabel {
+  text-align: center;
+  color: var(--secondary-text-color);
+}
+
+.eventRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  background-color: var(--search-bar-color);
+  font-size: 12px;
+}
+
+.chip {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--card-bg-color);
+  color: var(--secondary-text-color);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.chip:hover {
+  border-color: var(--accent-fg);
+  color: var(--primary-text-color);
+}
+
+.chipActive {
+  background-color: var(--primary-color);
+  border-color: var(--primary-color);
+  color: var(--primary-color-text);
+}
+
+.chipActive:hover {
+  color: var(--primary-color-text);
+}
+
+.select {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--card-bg-color);
+  color: var(--primary-text-color);
+  font-size: 12px;
+  max-width: 220px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 14px;
+  justify-content: center;
+}
+
+.upcomingSection,
+.matchesSection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sectionHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.sectionTitleWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sectionAccentBar {
+  width: 4px;
+  height: 20px;
+  border-radius: 2px;
+  background-color: var(--primary-color);
+  flex-shrink: 0;
+}
+
+.sectionTitle {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--primary-text-color);
+}
+
+.sectionCount {
+  font-size: 12px;
+  color: var(--tertiary-text-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.upcomingList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.upcomingRow {
+  display: grid;
+  grid-template-columns: 74px minmax(140px, 210px) 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 14px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--card-bg-color);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.upcomingRow:hover {
+  border-color: var(--accent-fg);
+  background-color: var(--side-nav-hover-color);
+}
+
+.upTimeCol {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.upTime {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--primary-text-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.upDay {
+  font-size: 11px;
+  color: var(--tertiary-text-color);
+}
+
+.upLeagueCol {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.upLeagueLogo {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.upLeagueText {
+  font-size: 12px;
+  color: var(--secondary-text-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.upMatchCol {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.upTeamHome {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.upTeamAway {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.upTeamName {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--primary-text-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.upVsPill {
+  padding: 2px 7px;
+  border-radius: 5px;
+  background-color: var(--search-bar-color);
+  border: 1px solid var(--border-subtle-color);
+  color: var(--tertiary-text-color);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.upSingleEvent {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.upActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.upRemindBtn {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--search-bar-color);
+  color: var(--primary-text-color);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.upRemindBtn:hover {
+  border-color: var(--accent-fg);
+}
+
+.upRemindBtnActive {
+  background-color: var(--primary-color);
+  border-color: var(--primary-color);
+  color: var(--primary-color-text);
+}
+
+.upIconBtn {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--search-bar-color);
+  color: var(--tertiary-text-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.upIconBtn:hover {
+  border-color: var(--accent-fg);
+  color: var(--primary-text-color);
+}
+
+.upPlayBtn {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.upFooterRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding-top: 2px;
+}
+
+@media (max-width: 960px) {
+  .upcomingRow {
+    grid-template-columns: 64px 1fr auto;
+    gap: 8px;
+  }
+
+  .upLeagueCol {
+    display: none;
+  }
+}

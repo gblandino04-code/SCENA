@@ -7,6 +7,11 @@ contextBridge.exposeInMainWorld('scena', {
     ipcRenderer.on('scena:startup-status', listener);
     return () => ipcRenderer.removeListener('scena:startup-status', listener);
   },
+  onNavCommand: (callback) => {
+    const listener = (_ev, cmd) => callback(cmd);
+    ipcRenderer.on('scena:nav-command', listener);
+    return () => ipcRenderer.removeListener('scena:nav-command', listener);
+  },
   youtube: {
     getHome: (tab) => ipcRenderer.invoke('scena:yt-home', tab),
     search: (query, tab) => ipcRenderer.invoke('scena:yt-search', query, tab),
@@ -17,6 +22,12 @@ contextBridge.exposeInMainWorld('scena', {
     startDeviceAuth: () => ipcRenderer.invoke('scena:yt-auth-start'),
     pollDeviceAuth: () => ipcRenderer.invoke('scena:yt-auth-poll'),
     logoutAuth: () => ipcRenderer.invoke('scena:yt-auth-logout'),
+    syncAccountSubscriptions: () => ipcRenderer.invoke('scena:yt-sync-subs'),
+    getVideoEngagement: (videoId) => ipcRenderer.invoke('scena:yt-video-engagement', videoId),
+    rateVideo: (videoId, rating) => ipcRenderer.invoke('scena:yt-rate-video', videoId, rating),
+    getVideoComments: (videoId) => ipcRenderer.invoke('scena:yt-comments', videoId),
+    postVideoComment: (videoId, text) => ipcRenderer.invoke('scena:yt-post-comment', videoId, text),
+    reportPlayback: (videoId, posSec) => ipcRenderer.invoke('scena:yt-report-playback', videoId, posSec),
     openPipWindow: (opts) => ipcRenderer.invoke('scena:open-yt-pip', opts),
     closePipWindow: () => ipcRenderer.invoke('scena:close-yt-pip'),
     onPipClosed: (callback) => {

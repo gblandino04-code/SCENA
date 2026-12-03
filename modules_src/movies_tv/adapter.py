@@ -31,7 +31,7 @@ class MoviesTvModuleAdapter(StreamingCommunityClient):
         return self.get_home()
 
     def details(self, media_id: str, slug: str = "", season: int | None = None) -> dict:
-        return self.get_title_detail(int(media_id), slug, season=season)
+        return self.get_title_detail(int(media_id), slug, season_number=season)
 
     def resolve(self, media_id: str, extra: dict | None = None) -> dict:
         ex = extra or {}

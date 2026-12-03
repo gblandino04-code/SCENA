@@ -1,0 +1,18 @@
+{
+  "id": "youtube",
+  "name": "YouTube",
+  "description": "Video, Shorts, Live, Iscrizioni e Playlist stile FreeTube con WatchParty sincronizzato.",
+  "icon": "icon.png",
+  "category": "video",
+  "version": "1.0.2",
+  "min_core": "0.1.0",
+  "watchparty_protocol": 1,
+  "ui_page": "youtube",
+  "entry": {
+    "electron": "youtube_service.js"
+  },
+  "permissions": ["network", "proxy_media", "proxy_hls", "local_storage", "ipc_main", "watch_party"],
+  "dependencies": ["electron", "youtubei.js"],
+  "files": {},
+  "changelog": "Ricerca senza filtri età UE, accesso OAuth2 con codice dispositivo (+18), tendenze per regione reale e merge cronologico delle iscrizioni."
+}

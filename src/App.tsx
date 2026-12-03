@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { HashRouter, useLocation, useNavigate } from 'react-router-dom';
 import { useBookmarks } from '@/modules/bookmarks';
-import { useSettings, useSettingsMutations } from '@/modules/settings';
+import { PlayerPage } from '@/modules/player';
+import { useSettings } from '@/modules/settings';
 import { resolveModuleIcon, storeKeys, useStoreActions, useStoreOverview } from '@/modules/store';
 import {
   checkWatchPartyMediaAccess,
@@ -19,7 +20,7 @@ import { AppShell } from '@/shared/components/AppShell';
 import { StartupScreen } from '@/shared/components/StartupScreen';
 import { applyThemeToDocument, useAppShellStore } from '@/shared/store/appShell.store';
 import { usePlayerUiStore } from '@/modules/player/stores/player.store';
-import type { ICoreUpdateStatus, IWatchPartyMedia, ScenaSource, ScenaTheme } from '@/shared/types/scena.types';
+import type { ICoreUpdateStatus, IWatchPartyMedia, ScenaSource } from '@/shared/types/scena.types';
 import { AppRoutes } from '@/routes/AppRoutes';
 
 const queryClient = new QueryClient({
@@ -40,6 +41,7 @@ function ScenaWorkspace() {
   const startupProgress = useAppShellStore((s) => s.startupProgress);
   const backendError = useAppShellStore((s) => s.backendError);
   const setTheme = useAppShellStore((s) => s.setTheme);
+  const setPlayerExitBehavior = useAppShellStore((s) => s.setPlayerExitBehavior);
   const clearSearch = useAppShellStore((s) => s.clearSearch);
   const setStartupProgress = useAppShellStore((s) => s.setStartupProgress);
   const setBackendReady = useAppShellStore((s) => s.setBackendReady);
@@ -67,12 +69,15 @@ function ScenaWorkspace() {
       if (cfg.settings?.theme) {
         setTheme(cfg.settings.theme);
       }
+      if (cfg.settings?.player_exit_behavior) {
+        setPlayerExitBehavior(cfg.settings.player_exit_behavior);
+      }
     } catch {
       applyThemeToDocument('dark');
     }
     setBackendReady();
-    window.scena?.notifyRendererReady?.().catch(() => {});
-  }, [setBackendError, setBackendReady, setStartupProgress, setTheme]);
+    window.scena?.notifyRendererReady?.().catch(() => { });
+  }, [setBackendError, setBackendReady, setPlayerExitBehavior, setStartupProgress, setTheme]);
 
   useEffect(() => {
     const offStatus = window.scena?.onStartupStatus(({ message, progress }) => {
@@ -92,7 +97,6 @@ function ScenaWorkspace() {
   }, [location.pathname, location.state, clearSearch]);
 
   const { data: settingsData } = useSettings(backendReady);
-  const { updateSettings } = useSettingsMutations();
   const { data: bookmarksData } = useBookmarks(backendReady);
   const { data: wpState } = useWatchPartyState(backendReady);
   const { data: storeOverview } = useStoreOverview(backendReady);
@@ -105,14 +109,23 @@ function ScenaWorkspace() {
   const isInActiveRoom = Boolean(wpState && wpState.room_code && wpState.status !== 'disconnected');
   const [wpInstallError, setWpInstallError] = useState<string | null>(null);
   const storeOverviewRef = useRef(storeOverview);
+
+  useEffect(() => {
+    if (settingsData?.settings?.player_exit_behavior) {
+      setPlayerExitBehavior(settingsData.settings.player_exit_behavior);
+    }
+  }, [settingsData?.settings?.player_exit_behavior, setPlayerExitBehavior]);
+
   useEffect(() => {
     storeOverviewRef.current = storeOverview;
   }, [storeOverview]);
+
   useEffect(() => {
-    window.scena?.setWatchPartyActive?.(isInActiveRoom).catch(() => {});
+    window.scena?.setWatchPartyActive?.(isInActiveRoom).catch(() => { });
   }, [isInActiveRoom]);
+
   useEffect(() => {
-    window.scena?.getCoreUpdateStatus?.().then((st) => setCoreUpdate(st)).catch(() => {});
+    window.scena?.getCoreUpdateStatus?.().then((st) => setCoreUpdate(st)).catch(() => { });
     return window.scena?.onCoreUpdateStatus?.((st) => {
       setCoreUpdate(st);
       if (st.status === 'available' || st.status === 'downloaded') {
@@ -124,13 +137,13 @@ function ScenaWorkspace() {
 
   useEffect(() => {
     if (!backendReady) return;
-    window.scena?.notifyRendererReady?.().catch(() => {});
+    window.scena?.notifyRendererReady?.().catch(() => { });
     window.__scenaRemoteExec = async (cmd: Record<string, unknown>) => {
       const action = String(cmd?.action || '').trim().toLowerCase();
       if (action === 'navigate') {
         const route = String(cmd.route || '/').trim() || '/';
         if (document.fullscreenElement) {
-          await document.exitFullscreen().catch(() => {});
+          await document.exitFullscreen().catch(() => { });
         }
         navigate(route);
         if (cmd.fullscreen) {
@@ -212,7 +225,7 @@ function ScenaWorkspace() {
       const parsed = parseWatchPartyDeepLink(rawUrl);
       if (parsed) setPendingDeepLink(parsed);
     };
-    window.scena?.consumeDeepLink?.().then(handleUrl).catch(() => {});
+    window.scena?.consumeDeepLink?.().then(handleUrl).catch(() => { });
     return window.scena?.onDeepLink?.(handleUrl);
   }, [backendReady]);
 
@@ -272,7 +285,6 @@ function ScenaWorkspace() {
 
         setWpModulePrompt(null);
 
-        // Se il Peer è già sul player con esattamente lo stesso contenuto, lascia gestire il sync in-place a PlayerPage
         if (location.pathname === '/player') {
           const curParams = new URLSearchParams(location.search);
           const sameSource = curParams.get('source') === source;
@@ -295,13 +307,6 @@ function ScenaWorkspace() {
       void handleMediaWithOverview();
     });
   }, [backendReady, navigate, location.pathname, location.search]);
-
-  const handleThemeChange = (nextTheme: ScenaTheme) => {
-    setTheme(nextTheme);
-    if (backendReady) {
-      updateSettings.mutate({ theme: nextTheme });
-    }
-  };
 
   const handleCheckAllUpdates = useCallback(async () => {
     try {
@@ -339,10 +344,12 @@ function ScenaWorkspace() {
 
   const hasCoreUpdate = Boolean(
     coreUpdate &&
-      (coreUpdate.status === 'available' ||
-        coreUpdate.status === 'downloading' ||
-        coreUpdate.status === 'downloaded')
+    (coreUpdate.status === 'available' ||
+      coreUpdate.status === 'downloading' ||
+      coreUpdate.status === 'downloaded')
   );
+
+  const isPlayerRoute = location.pathname === '/player';
 
   return (
     <AppShell
@@ -354,12 +361,12 @@ function ScenaWorkspace() {
       updatingModuleId={installModule.isPending ? String(installModule.variables || '') : ''}
       onCheckAllUpdates={handleCheckAllUpdates}
       onInstallCoreUpdate={() => {
-        window.scena?.installCoreUpdate?.().catch(() => {});
+        window.scena?.installCoreUpdate?.().catch(() => { });
       }}
       onInstallModuleUpdate={handleInstallModuleFromPanel}
-      onThemeChange={handleThemeChange}
     >
-      <AppRoutes />
+      {!isPlayerRoute ? <AppRoutes /> : null}
+      <PlayerPage key="scena-persistent-player" />
       {hasCoreUpdate && !coreUpdateDismissed ? (
         <div
           role="dialog"
@@ -447,7 +454,7 @@ function ScenaWorkspace() {
                   disabled={isInActiveRoom}
                   title={isInActiveRoom ? 'Esci prima dal Watch Party per riavviare e aggiornare' : undefined}
                   onClick={() => {
-                    window.scena?.installCoreUpdate?.().catch(() => {});
+                    window.scena?.installCoreUpdate?.().catch(() => { });
                   }}
                 >
                   Riavvia e aggiorna

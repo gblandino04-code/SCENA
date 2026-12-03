@@ -62,13 +62,17 @@
   gap: 10px;
 }
 
-/* Voce Bookmark (§5.5: .ft-card, padding 12px, gap 12px) */
 .row {
   padding: 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  transition: border-color 150ms ease;
+}
+
+.rowPinned {
+  border-color: var(--accent-fg);
 }
 
 .rowLeft {
@@ -129,7 +133,20 @@
   white-space: nowrap;
 }
 
-/* Badge verde piatto (§5.5) */
+.pinnedPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background-color: var(--side-nav-active-color);
+  border: 1px solid var(--accent-fg);
+  color: var(--accent-fg);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .releaseBadge {
   padding: 2px 7px;
   border-radius: 4px;
@@ -255,6 +272,30 @@
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.pinBtn {
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--search-bar-color);
+  color: var(--secondary-text-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.pinBtn:hover {
+  border-color: var(--accent-fg);
+  color: var(--primary-text-color);
+}
+
+.pinBtnActive {
+  background-color: var(--primary-color);
+  border-color: var(--primary-color);
+  color: var(--primary-color-text);
 }
 
 .errorBanner {

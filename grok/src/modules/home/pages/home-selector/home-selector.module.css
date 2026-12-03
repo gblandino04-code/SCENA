@@ -1,0 +1,214 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 26px;
+  width: 100%;
+  max-width: 1200px;
+  min-height: calc(100vh - var(--topbar-height) - 64px);
+  margin: 0 auto;
+}
+
+.header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.wordmark {
+  height: 40px;
+  width: auto;
+  object-fit: contain;
+  filter: drop-shadow(0 0 18px rgb(168 85 247 / 32%));
+}
+
+.subtitle {
+  font-size: 13px;
+  color: var(--tertiary-text-color);
+  max-width: 640px;
+}
+
+.emptyHero {
+  width: 100%;
+  max-width: 680px;
+  padding: 32px 28px;
+  border-radius: 16px;
+  background-color: var(--card-bg-color);
+  background-image: var(--purple-sheen);
+  border: 1px solid var(--purple-outline);
+  box-shadow: var(--purple-glow);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 16px;
+}
+
+.emptyIconRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.previewLogo {
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+  border-radius: 12px;
+  padding: 5px;
+  background: radial-gradient(circle at 30% 30%, rgb(168 85 247 / 24%), rgb(14 10 26 / 80%));
+  border: 1px solid var(--purple-outline);
+  box-shadow: 0 4px 16px rgb(124 58 237 / 24%);
+}
+
+.emptyTitle {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--primary-text-color);
+}
+
+.emptyDesc {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--secondary-text-color);
+  max-width: 520px;
+}
+
+.grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+  justify-content: center;
+}
+
+.sourceCard {
+  position: relative;
+  background-color: var(--card-bg-color);
+  background-image: var(--purple-sheen);
+  border: 1px solid var(--purple-outline);
+  border-radius: 14px;
+  padding: 20px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 3px 14px var(--card-shadow-color);
+  transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.sourceCard:hover {
+  transform: translateY(-3px);
+  border-color: var(--purple-outline-hover);
+  box-shadow: var(--purple-glow);
+}
+
+.cardTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.logoTile {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  padding: 6px;
+  background: radial-gradient(circle at 30% 25%, rgb(168 85 247 / 26%), rgb(14 10 26 / 84%));
+  border: 1px solid var(--purple-outline);
+  box-shadow: 0 4px 16px rgb(124 58 237 / 26%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  transition: transform 180ms ease, border-color 180ms ease;
+}
+
+.sourceCard:hover .logoTile {
+  transform: scale(1.05);
+  border-color: var(--purple-outline-hover);
+}
+
+.logoImg {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 8px;
+}
+
+.engineTag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--purple-badge-fg);
+  padding: 3px 8px;
+  border-radius: 999px;
+  background-color: var(--purple-badge-bg);
+  border: 1px solid var(--purple-outline);
+}
+
+.cardTitle {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--primary-text-color);
+}
+
+.cardDesc {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--secondary-text-color);
+}
+
+.quickRow {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 14px;
+}
+
+.quickCard {
+  background-color: var(--card-bg-color);
+  background-image: var(--purple-sheen);
+  border: 1px solid var(--purple-outline);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+
+.quickCard:hover {
+  transform: translateY(-1px);
+  border-color: var(--purple-outline-hover);
+  box-shadow: var(--purple-glow);
+}
+
+.quickIcon {
+  color: var(--accent-fg);
+  flex-shrink: 0;
+}
+
+.quickText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.quickText strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--primary-text-color);
+}
+
+.quickText span {
+  font-size: 12px;
+  color: var(--tertiary-text-color);
+}

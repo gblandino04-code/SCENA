@@ -1,0 +1,18 @@
+{
+  "id": "movies_tv",
+  "name": "Film & Serie TV",
+  "description": "Catalogo Film e Serie TV con auto-risoluzione dominio, stagioni/episodi e flussi HLS Full HD.",
+  "icon": "icon.png",
+  "category": "movies_tv",
+  "version": "1.0.0",
+  "min_core": "0.1.0",
+  "watchparty_protocol": 1,
+  "ui_page": "movies_tv",
+  "entry": {
+    "backend": "adapter.py"
+  },
+  "permissions": ["network", "proxy_hls", "local_storage", "watch_party"],
+  "dependencies": ["requests", "urllib3"],
+  "files": {},
+  "changelog": "Modulo Film & Serie TV iniziale con diagnostica dominio/HLS."
+}

@@ -1,4 +1,4 @@
-"""Client StreamingCommunity: auto-risoluzione dominio da Telegram, catalogo Inertia ed estrazione HLS VixCloud."""
+"""Client StreamingCommunity: auto-risoluzione dominio da Telegram, catalogo Inertia, filtri archivio ed estrazione HLS VixCloud."""
 
 from __future__ import annotations
 
@@ -20,6 +20,62 @@ USER_AGENT = (
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
+_FALLBACK_GENRES: List[Dict[str, Any]] = [
+    {"id": "1", "name": "Azione"},
+    {"id": "2", "name": "Action & Adventure"},
+    {"id": "3", "name": "Avventura"},
+    {"id": "4", "name": "Animazione"},
+    {"id": "5", "name": "Commedia"},
+    {"id": "6", "name": "Crime"},
+    {"id": "7", "name": "Documentario"},
+    {"id": "8", "name": "Dramma"},
+    {"id": "9", "name": "Famiglia"},
+    {"id": "10", "name": "Fantasy"},
+    {"id": "11", "name": "Storia"},
+    {"id": "12", "name": "Horror"},
+    {"id": "13", "name": "Kids"},
+    {"id": "14", "name": "Korean drama"},
+    {"id": "15", "name": "Musica"},
+    {"id": "16", "name": "Mistero"},
+    {"id": "17", "name": "Reality"},
+    {"id": "18", "name": "Romance"},
+    {"id": "19", "name": "Sci-Fi & Fantasy"},
+    {"id": "20", "name": "Fantascienza"},
+    {"id": "21", "name": "Soap"},
+    {"id": "22", "name": "Thriller"},
+    {"id": "23", "name": "televisione film"},
+    {"id": "24", "name": "Guerra"},
+    {"id": "25", "name": "War & Politics"},
+    {"id": "26", "name": "Western"},
+]
+
+_FALLBACK_COUNTRIES: List[str] = [
+    "Argentina", "Australia", "Belgium", "Brazil", "Canada", "China",
+    "Denmark", "France", "Germany", "Hong Kong", "India", "Ireland",
+    "Italy", "Japan", "Mexico", "Netherlands", "New Zealand", "Norway",
+    "Philippines", "Poland", "Russia", "South Africa", "South Korea",
+    "Spain", "Sweden", "Switzerland", "Thailand", "Turkey",
+    "United Kingdom", "United States",
+]
+
+_FALLBACK_YEARS: List[str] = [
+    "2026", "2025", "2024", "2023", "2022", "2021", "2020", "2019", "2018", "2017",
+    "2016", "2015", "2014", "2013", "2012", "2011", "2010", "2009", "2008", "2007",
+    "2006", "2005", "2004", "2003", "2002", "2001", "2000",
+    "1990", "1980", "1970", "1960", "1950", "1940", "1930", "1920", "1910",
+]
+
+_FALLBACK_SERVICES: List[Dict[str, str]] = [
+    {"id": "netflix", "name": "Netflix"},
+    {"id": "prime", "name": "PrimeVideo"},
+    {"id": "disney", "name": "Disney+"},
+    {"id": "apple", "name": "AppleTV+"},
+    {"id": "now", "name": "NowTV"},
+    {"id": "hbo", "name": "HBOMax"},
+]
+
+_FALLBACK_SCORES: List[int] = list(range(1, 11))
+
 
 class DomainUnreachableError(RuntimeError):
     def __init__(self, message: str, domain: str = "") -> None:
@@ -32,7 +88,7 @@ class StreamNotFoundError(RuntimeError):
 
 
 class StreamingCommunityClient:
-    """Gestisce auto-discovery dominio, browsing, ricerca, stagioni/episodi e flussi HLS VixCloud."""
+    """Gestisce auto-discovery dominio, browsing, ricerca, filtri archivio, stagioni/episodi e flussi HLS VixCloud."""
 
     def __init__(self) -> None:
         self.session = requests.Session()
@@ -48,6 +104,9 @@ class StreamingCommunityClient:
         ).strip().lower()
         self._cdn_url: str = f"https://cdn.{self._domain}"
         self._last_domain_check: float = float(cfg.get("streaming_community_domain_checked_at") or 0)
+        self._filters_cache: Optional[Tuple[float, Dict[str, Any]]] = None
+        self._genre_id_by_name: Dict[str, str] = {}
+        self._service_val_by_name: Dict[str, str] = {}
 
     @property
     def domain(self) -> str:
@@ -65,6 +124,7 @@ class StreamingCommunityClient:
         else:
             self._domain = str(cfg.get("streaming_community_domain") or DEFAULT_SC_DOMAIN).strip().lower()
             self._cdn_url = f"https://cdn.{self._domain}"
+        self._filters_cache = None
         save_local_config(cfg)
         return self._domain
 
@@ -88,7 +148,6 @@ class StreamingCommunityClient:
         try:
             r = self.session.get(TELEGRAM_CHANNEL_URL, timeout=8)
             if r.status_code == 200 and r.text:
-                # L'ordine nel feed t.me/s/ va dal vecchio al piu' recente: invertiamo per provare l'ultimo per primo
                 raw_matches = re.findall(
                     r"streamingcommunity[a-z0-9\-]*\.[a-z]{2,10}",
                     r.text,
@@ -127,6 +186,7 @@ class StreamingCommunityClient:
         self._domain = chosen
         self._cdn_url = f"https://cdn.{chosen}"
         self._last_domain_check = now
+        self._filters_cache = None
         cfg["streaming_community_domain"] = chosen
         cfg["streaming_community_domain_checked_at"] = int(now)
         save_local_config(cfg)
@@ -169,6 +229,13 @@ class StreamingCommunityClient:
 
     def _serialize_title(self, raw: Dict[str, Any]) -> Dict[str, Any]:
         imgs = raw.get("images") or []
+        raw_genres = raw.get("genres") or []
+        genres_out: List[str] = []
+        for g in raw_genres:
+            if isinstance(g, dict) and g.get("name"):
+                genres_out.append(str(g["name"]))
+            elif isinstance(g, str) and g.strip():
+                genres_out.append(g.strip())
         return {
             "source": "movies_tv",
             "id": raw.get("id"),
@@ -179,8 +246,248 @@ class StreamingCommunityClient:
             "sub_ita": bool(raw.get("sub_ita")),
             "seasons_count": int(raw.get("seasons_count") or 0),
             "last_air_date": raw.get("last_air_date") or raw.get("last_air_date_it") or "",
+            "release_date": raw.get("release_date") or raw.get("last_air_date") or "",
+            "genres": genres_out,
             "poster_url": self._build_image_url(imgs, ("poster", "cover", "cover_mobile", "background")),
             "backdrop_url": self._build_image_url(imgs, ("background", "cover", "poster")),
+        }
+
+    def get_filters(self, force: bool = False) -> Dict[str, Any]:
+        """Recupera dal vivo i filtri da /it/archive (generi con ID, paesi, anni, servizi, valutazioni) con fallback fedele."""
+        now_m = time.monotonic()
+        if not force and self._filters_cache is not None and (now_m - self._filters_cache[0]) < 300.0:
+            return self._filters_cache[1]
+
+        genres: List[Dict[str, str]] = []
+        countries: List[str] = []
+        years: List[str] = []
+        services: List[Dict[str, str]] = []
+
+        try:
+            page = self._fetch_inertia_page("/it/archive")
+            props = page.get("props") or {}
+
+            raw_genres = props.get("genres") or []
+            if isinstance(raw_genres, list):
+                for g in raw_genres:
+                    if isinstance(g, dict) and g.get("name"):
+                        gid = str(g.get("id") or g.get("slug") or g["name"]).strip()
+                        gname = str(g["name"]).strip()
+                        genres.append({"id": gid, "name": gname})
+                    elif isinstance(g, str) and g.strip():
+                        genres.append({"id": g.strip(), "name": g.strip()})
+
+            raw_countries = props.get("countries") or []
+            if isinstance(raw_countries, list):
+                for c in raw_countries:
+                    if isinstance(c, dict):
+                        cname = str(c.get("name") or c.get("label") or c.get("code") or "").strip()
+                        if cname:
+                            countries.append(cname)
+                    elif isinstance(c, str) and c.strip():
+                        countries.append(c.strip())
+
+            raw_years = props.get("years") or []
+            if isinstance(raw_years, list):
+                for y in raw_years:
+                    ys = str(y.get("year") if isinstance(y, dict) else y).strip()
+                    if ys:
+                        years.append(ys)
+
+            for sk in ("services", "providers", "streamingServices", "platforms"):
+                raw_srv = props.get(sk)
+                if isinstance(raw_srv, list) and raw_srv:
+                    for sv in raw_srv:
+                        if isinstance(sv, dict):
+                            sname = str(sv.get("name") or sv.get("label") or sv.get("slug") or "").strip()
+                            sid = str(sv.get("slug") or sv.get("id") or sname).strip()
+                            if sname:
+                                services.append({"id": sid, "name": sname})
+                        elif isinstance(sv, str) and sv.strip():
+                            services.append({"id": sv.strip().lower(), "name": sv.strip()})
+                    break
+        except Exception:
+            pass
+
+        if not genres:
+            genres = [{"id": str(g["id"]), "name": str(g["name"])} for g in _FALLBACK_GENRES]
+        if not countries:
+            countries = list(_FALLBACK_COUNTRIES)
+        if not years:
+            years = list(_FALLBACK_YEARS)
+        if not services:
+            services = [dict(s) for s in _FALLBACK_SERVICES]
+
+        self._genre_id_by_name = {}
+        for g in genres:
+            self._genre_id_by_name[g["name"].lower()] = g["id"]
+            self._genre_id_by_name[g["id"].lower()] = g["id"]
+
+        self._service_val_by_name = {}
+        for s in services:
+            self._service_val_by_name[s["name"].lower()] = s["id"]
+            self._service_val_by_name[s["id"].lower()] = s["id"]
+
+        result = {
+            "ok": True,
+            "domain": self._domain,
+            "types": [
+                {"id": "tv", "name": "Serie TV"},
+                {"id": "movie", "name": "Film"},
+            ],
+            "genres": genres,
+            "countries": countries,
+            "years": years,
+            "scores": list(_FALLBACK_SCORES),
+            "services": services,
+        }
+        self._filters_cache = (now_m, result)
+        return result
+
+    def get_archive(
+        self,
+        query: str = "",
+        media_type: str = "",
+        genre: str = "",
+        country: str = "",
+        year: str = "",
+        score: str = "",
+        service: str = "",
+        sort: str = "",
+        page: int = 1,
+        limit: int = 24,
+    ) -> Dict[str, Any]:
+        """Esplora l'archivio StreamingCommunity con tutti i filtri e paginazione (Carica altri)."""
+        p = max(1, int(page or 1))
+        lim = max(12, min(60, int(limit or 24)))
+        offset = (p - 1) * lim
+
+        if genre and not self._genre_id_by_name:
+            try:
+                self.get_filters()
+            except Exception:
+                pass
+
+        q_clean = str(query or "").strip()
+        t_clean = str(media_type or "").strip().lower()
+        c_clean = str(country or "").strip()
+        y_clean = str(year or "").strip()
+        sc_clean = str(score or "").strip()
+        srv_clean = str(service or "").strip()
+        sort_clean = str(sort or "").strip()
+        genre_tokens = [g.strip() for g in str(genre or "").split(",") if g.strip()]
+
+        resolved_genres: List[str] = []
+        for gt in genre_tokens:
+            resolved_genres.append(self._genre_id_by_name.get(gt.lower(), gt))
+
+        resolved_service = self._service_val_by_name.get(srv_clean.lower(), srv_clean) if srv_clean else ""
+
+        params_list: List[Tuple[str, str]] = [("lang", "it"), ("offset", str(offset))]
+        if q_clean:
+            params_list.append(("q", q_clean))
+        if t_clean in ("movie", "tv"):
+            params_list.append(("type", t_clean))
+        for rg in resolved_genres:
+            params_list.append(("genre[]", rg))
+        if c_clean:
+            params_list.append(("country", c_clean))
+        if y_clean:
+            params_list.append(("year", y_clean))
+        if sc_clean:
+            params_list.append(("score", sc_clean))
+        if resolved_service:
+            params_list.append(("service", resolved_service))
+        if sort_clean:
+            params_list.append(("sort", sort_clean))
+
+        qs = urllib.parse.urlencode(params_list)
+        raw_rows: List[Dict[str, Any]] = []
+        total = 0
+        has_more = False
+
+        # 1) Endpoint JSON /api/archive (usato nativamente da StreamingCommunity per filtri e scroll infinito)
+        api_ok = False
+        for retry in (True, False):
+            try:
+                r = self.session.get(
+                    f"{self.base_url()}/api/archive?{qs}",
+                    headers={
+                        "Accept": "application/json, text/plain, */*",
+                        "X-Requested-With": "XMLHttpRequest",
+                        "Referer": f"{self.base_url()}/it/archive",
+                    },
+                    timeout=10,
+                )
+                if r.status_code == 200 and r.content:
+                    data = r.json()
+                    if isinstance(data, dict):
+                        cand = data.get("records") or data.get("titles") or data.get("data") or []
+                        if isinstance(cand, list):
+                            raw_rows = [x for x in cand if isinstance(x, dict)]
+                            total = int(data.get("total") or data.get("totalCount") or 0)
+                            if total > 0:
+                                has_more = (offset + len(raw_rows)) < total
+                            else:
+                                has_more = len(raw_rows) >= min(lim, 20)
+                            api_ok = True
+                            break
+                if r.status_code >= 500 and retry:
+                    self.resolve_domain_from_telegram(force=True)
+                    continue
+                break
+            except requests.RequestException:
+                if retry:
+                    self.resolve_domain_from_telegram(force=True)
+                    continue
+                break
+            except Exception:
+                break
+
+        # 2) Fallback pagina Inertia /it/archive?...
+        if not api_ok:
+            inertia_params = list(params_list)
+            if p > 1:
+                inertia_params.append(("page", str(p)))
+            page_data = self._fetch_inertia_page(f"/it/archive?{urllib.parse.urlencode(inertia_params)}")
+            props = page_data.get("props") or {}
+            cand = props.get("titles") or props.get("records") or []
+            if isinstance(cand, dict) and isinstance(cand.get("data"), list):
+                raw_rows = [x for x in cand["data"] if isinstance(x, dict)]
+                total = int(cand.get("total") or 0)
+                has_more = bool(cand.get("next_page_url")) or (
+                    total > 0 and (offset + len(raw_rows)) < total
+                )
+            elif isinstance(cand, list):
+                raw_rows = [x for x in cand if isinstance(x, dict)]
+                total = int(props.get("totalCount") or props.get("total") or 0)
+                has_more = (offset + len(raw_rows)) < total if total > 0 else len(raw_rows) >= min(lim, 20)
+
+        titles = [self._serialize_title(t) for t in raw_rows]
+
+        # Eventuale affinamento lato client se qualche filtro non è stato applicato dal server
+        if t_clean in ("movie", "tv"):
+            typed = [t for t in titles if (t["type"] == "tv" if t_clean == "tv" else t["type"] != "tv")]
+            if typed or not titles:
+                titles = typed
+        if sc_clean:
+            try:
+                min_sc = float(sc_clean)
+                scored = [t for t in titles if t.get("score") is not None and float(t["score"]) >= min_sc]
+                if scored:
+                    titles = scored
+            except Exception:
+                pass
+
+        return {
+            "ok": True,
+            "domain": self._domain,
+            "page": p,
+            "offset": offset,
+            "limit": lim,
+            "total": total,
+            "has_more": has_more,
+            "titles": titles,
         }
 
     def get_home(self) -> Dict[str, Any]:
@@ -263,7 +570,7 @@ class StreamingCommunityClient:
         iframe_page_url = f"{self.base_url()}/it/iframe/{int(title_id)}{qs}"
         try:
             rw = self.session.get(iframe_page_url, timeout=10)
-        except requests.RequestException as exc:
+        except requests.RequestException:
             self.resolve_domain_from_telegram(force=True)
             iframe_page_url = f"{self.base_url()}/it/iframe/{int(title_id)}{qs}"
             rw = self.session.get(iframe_page_url, timeout=10)
@@ -343,7 +650,6 @@ def rewrite_m3u8_for_proxy(
             out_lines.append(line)
             continue
         if st.startswith("#"):
-            # Riscrive URI="..." dentro #EXT-X-MEDIA, #EXT-X-KEY, #EXT-X-MAP, #EXT-X-I-FRAME-STREAM-INF
             rewritten = re.sub(
                 r'URI="([^"]+)"',
                 lambda m: f'URI="{_wrap(m.group(1))}"',

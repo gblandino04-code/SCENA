@@ -1,0 +1,85 @@
+/* Barra persistente WatchParty sopra il player (§5.6, §6: height 36px) */
+.bar {
+  height: var(--wp-bar-height);
+  padding: 0 12px;
+  border-radius: 6px;
+  background-color: var(--card-bg-color);
+  border: 1px solid var(--accent-fg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.barWarning {
+  border-color: var(--warning-color);
+}
+
+.barError {
+  border-color: var(--destructive-color);
+}
+
+.left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--success-color);
+  flex-shrink: 0;
+}
+
+.dotWarning {
+  background-color: var(--warning-color);
+}
+
+.dotError {
+  background-color: var(--destructive-color);
+}
+
+.code {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary-text-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.roleBadge {
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  background-color: var(--primary-color);
+  color: var(--primary-color-text);
+  white-space: nowrap;
+}
+
+.statusText {
+  font-size: 12px;
+  color: var(--tertiary-text-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.smallBtn {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}

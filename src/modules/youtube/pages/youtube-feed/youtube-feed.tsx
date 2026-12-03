@@ -13,6 +13,7 @@ import {
   MessageSquare,
   Plus,
   Radio,
+  RefreshCw,
   Search,
   Settings,
   Trash2,
@@ -62,7 +63,6 @@ export function YouTubePage() {
   const committedSearch = useAppShellStore((s) => s.committedSearch);
   const clearSearch = useAppShellStore((s) => s.clearSearch);
 
-  // FreeTube: Tendenze in alto come homepage predefinita; Iscrizioni apre su Ultimi video
   const [section, setSection] = useState<YouTubeSidebarSection>('trending');
   const [subsViewMode, setSubsViewMode] = useState<SubsViewMode>('feed');
   const [contentTab, setContentTab] = useState<YouTubeContentTab>('videos');
@@ -72,11 +72,12 @@ export function YouTubePage() {
   const [channelSearchCommitted, setChannelSearchCommitted] = useState('');
   const [selectedPlaylistId, setSelectedPlaylistId] = useState('');
   const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [playlistFeedback, setPlaylistFeedback] = useState('');
   const [historyFilter, setHistoryFilter] = useState('');
   const [importNotice, setImportNotice] = useState('');
+  const [syncNotice, setSyncNotice] = useState('');
   const [ytAuthModalOpen, setYtAuthModalOpen] = useState(false);
 
-  // Supporta navigazione diretta a un profilo canale via /youtube?channel=<id> (es. dal Player)
   useEffect(() => {
     const chParam = (searchParams.get('channel') || '').trim();
     if (chParam) {
@@ -86,7 +87,6 @@ export function YouTubePage() {
     }
   }, [searchParams]);
 
-  // Quando parte una nuova ricerca globale dalla barra in alto, chiudi il profilo canale per mostrare i risultati
   useEffect(() => {
     if (committedSearch) {
       setActiveChannelId('');
@@ -124,7 +124,7 @@ export function YouTubePage() {
   );
   const subsFeedQuery = useYouTubeSubscriptionsFeed(
     contentTab,
-    hasSubs,
+    hasSubs || isYtAuthenticated,
     !isGlobalSearching && !activeChannelId && section === 'subscriptions' && subsViewMode === 'feed'
   );
   const channelQuery = useYouTubeChannel(activeChannelId, contentTab, Boolean(activeChannelId));
@@ -135,6 +135,7 @@ export function YouTubePage() {
 
   const {
     toggleSubscription,
+    syncAccountSubscriptions,
     createPlaylist,
     deletePlaylist,
     togglePlaylistVideo,
@@ -237,14 +238,38 @@ export function YouTubePage() {
     });
   };
 
+  const handleSyncYouTubeSubs = () => {
+    setSyncNotice('');
+    syncAccountSubscriptions.mutate(undefined, {
+      onSuccess: (res) => {
+        setSyncNotice(`Sincronizzati ${res.synced} canali dal tuo account YouTube.`);
+      },
+      onError: (err) => {
+        setSyncNotice(err instanceof Error ? err.message : 'Errore sincronizzazione iscrizioni YouTube.');
+      },
+    });
+  };
+
   const handleCreatePlaylist = (e: FormEvent) => {
     e.preventDefault();
     const nm = newPlaylistName.trim();
-    if (!nm) return;
+    setPlaylistFeedback('');
+    if (!nm) {
+      setPlaylistFeedback('Scrivi prima il nome della playlist.');
+      return;
+    }
     createPlaylist.mutate(nm, {
       onSuccess: (res) => {
         setNewPlaylistName('');
-        setSelectedPlaylistId(res.playlist.id);
+        if (res.playlist?.id) {
+          setSelectedPlaylistId(res.playlist.id);
+        }
+        setPlaylistFeedback(`Playlist «${res.playlist?.name || nm}» creata.`);
+      },
+      onError: (err) => {
+        setPlaylistFeedback(
+          err instanceof Error ? err.message : 'Impossibile creare la playlist.'
+        );
       },
     });
   };
@@ -293,7 +318,7 @@ export function YouTubePage() {
   };
 
   const renderVideoGrid = (videos: IYouTubeVideo[], playlistContextId?: string, isHistoryList = false) => {
-    const targetPl = playlists[0];
+    const targetPl = activePlaylist || playlists[0];
     return (
       <div className={styles.grid}>
         {videos.map((video) => {
@@ -304,7 +329,7 @@ export function YouTubePage() {
             video.views_text,
             video.published_text,
           ].filter(Boolean);
-          const inWatchLater = Boolean(targetPl?.videos.some((v) => v.id === video.id));
+          const inTargetPl = Boolean(targetPl?.videos.some((v) => v.id === video.id));
           const channelTarget = video.author_id || video.author;
           return (
             <div key={video.id} className={styles.videoCardWrap}>
@@ -359,10 +384,10 @@ export function YouTubePage() {
                       type="button"
                       className={styles.miniAction}
                       onClick={() => togglePlaylistVideo.mutate({ playlistId: targetPl.id, video })}
-                      title={inWatchLater ? `Rimuovi da ${targetPl.name}` : `Aggiungi a ${targetPl.name}`}
+                      title={inTargetPl ? `Rimuovi da ${targetPl.name}` : `Aggiungi a ${targetPl.name}`}
                     >
                       <ListVideo size={11} />
-                      {inWatchLater ? 'In playlist' : '+ Playlist'}
+                      {inTargetPl ? 'In playlist' : '+ Playlist'}
                     </button>
                   ) : null}
                 </div>
@@ -440,7 +465,6 @@ export function YouTubePage() {
     );
   };
 
-  // Sidebar esatta stile FreeTube: Tendenze in alto (homepage), Iscrizioni, Playlist, Cronologia, Impostazioni
   const navItems: Array<{ id: YouTubeSidebarSection; label: string; icon: typeof Flame; count?: number }> = [
     { id: 'trending', label: 'Tendenze', icon: Flame },
     { id: 'subscriptions', label: 'Iscrizioni', icon: Tv, count: subscriptions.length },
@@ -470,9 +494,8 @@ export function YouTubePage() {
 
   return (
     <div className={styles.layout}>
-      {/* Sidebar stile FreeTube: Tendenze, Iscrizioni, Playlist, Cronologia, Impostazioni */}
-      <aside className={styles.ytSidebar} aria-label="Menu YouTube FreeTube">
-        <span className={styles.ytNavTitle}>FreeTube</span>
+      <aside className={styles.ytSidebar} aria-label="Menu YouTube">
+        <span className={styles.ytNavTitle}>YouTube</span>
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = !activeChannelId && !isGlobalSearching && section === item.id;
@@ -500,8 +523,26 @@ export function YouTubePage() {
         <div style={{ marginTop: 'auto', paddingTop: 12, borderTop: '1px solid var(--border-subtle-color)', display: 'flex', flexDirection: 'column', gap: 6 }}>
           {isYtAuthenticated ? (
             <>
-              <div style={{ fontSize: 12, color: 'var(--secondary-text-color)', padding: '0 6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {ytAuth?.account_name || 'Account YouTube'}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '2px 6px',
+                  fontSize: 12,
+                  color: 'var(--primary-text-color)',
+                }}
+              >
+                {ytAuth?.account_avatar ? (
+                  <img
+                    src={ytAuth.account_avatar}
+                    alt=""
+                    style={{ width: 22, height: 22, borderRadius: '50%', objectFit: 'cover', flexShrink: 0 }}
+                  />
+                ) : null}
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {ytAuth?.account_name || 'Account YouTube'}
+                </span>
               </div>
               <button
                 type="button"
@@ -516,27 +557,23 @@ export function YouTubePage() {
           ) : (
             <button
               type="button"
-              className={styles.ytNavBtn}
+              className="sc-btn-primary"
+              style={{ height: 34, width: '100%', justifyContent: 'center', fontSize: 12.5 }}
               onClick={() => setYtAuthModalOpen(true)}
-              title="Accedi con codice dispositivo (sblocca video +18)"
+              title="Accedi con codice dispositivo (sincronizza seguiti, cronologia, commenti e like)"
             >
-              <KeyRound size={15} />
-              <span>Accedi (+18)</span>
+              <KeyRound size={14} />
+              <span>Accedi con codice</span>
             </button>
           )}
         </div>
       </aside>
 
       <div className={styles.main}>
-        {/* Vista Profilo Canale stile FreeTube (Banner, Avatar, Handle, Iscritti, Bio, Video | Video brevi | Dal vivo | Post) */}
         {activeChannelId ? (
           <>
             <div className={styles.headerRow}>
-              <button
-                type="button"
-                className="sc-btn-secondary"
-                onClick={closeChannelView}
-              >
+              <button type="button" className="sc-btn-secondary" onClick={closeChannelView}>
                 <ArrowLeft size={14} />
                 Torna indietro
               </button>
@@ -608,27 +645,24 @@ export function YouTubePage() {
                 {contentTab === 'posts'
                   ? renderPostsList(channelQuery.data.posts || [])
                   : (channelQuery.data.videos || []).length === 0 ? (
-                      <ErrorCard
-                        variant="empty"
-                        title="Nessun contenuto in questa scheda"
-                        detail="Questo canale non ha contenuti in questa sezione. Prova un'altra scheda (Video, Video brevi, Dal vivo, Post)."
-                        primaryLabel="Vai a Video"
-                        onPrimary={() => setContentTab('videos')}
-                      />
-                    ) : (
-                      renderVideoGrid(channelQuery.data.videos)
-                    )}
+                    <ErrorCard
+                      variant="empty"
+                      title="Nessun contenuto in questa scheda"
+                      detail="Questo canale non ha contenuti in questa sezione. Prova un'altra scheda (Video, Video brevi, Dal vivo, Post)."
+                      primaryLabel="Vai a Video"
+                      onPrimary={() => setContentTab('videos')}
+                    />
+                  ) : (
+                    renderVideoGrid(channelQuery.data.videos)
+                  )}
               </>
             ) : null}
           </>
         ) : isGlobalSearching || section === 'trending' ? (
-          /* Homepage Tendenze & Ricerca globale (con risultati Canali + Video stile FreeTube) */
           <>
             <div className={styles.headerRow}>
               <div>
-                <h1>
-                  {isGlobalSearching ? `YouTube · «${committedSearch}»` : 'Tendenze'}
-                </h1>
+                <h1>{isGlobalSearching ? `YouTube · «${committedSearch}»` : 'Tendenze'}</h1>
                 {!isGlobalSearching ? (
                   <p className={styles.dim}>
                     Homepage YouTube · Clicca il nome di un canale o cercalo per aprire il profilo completo.
@@ -691,11 +725,17 @@ export function YouTubePage() {
             )}
           </>
         ) : section === 'subscriptions' ? (
-          /* Sezione Iscrizioni (rinominata da Canali): canali seguiti, ricerca canali e feed iscrizioni */
           <>
             <div className={styles.headerRow}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-                <h1>Iscrizioni ({subscriptions.length})</h1>
+                <div>
+                  <h1>Iscrizioni ({subscriptions.length})</h1>
+                  {isYtAuthenticated ? (
+                    <p className={styles.dim}>
+                      Sincronizzate dal tuo account YouTube ({ytAuth?.account_name || 'Connesso'})
+                    </p>
+                  ) : null}
+                </div>
                 <div className={styles.topTabs} role="tablist" aria-label="Vista Iscrizioni">
                   <button
                     type="button"
@@ -745,30 +785,57 @@ export function YouTubePage() {
                     </button>
                   </form>
                 )}
-                {!hasSubs ? (
+
+                {isYtAuthenticated ? (
                   <button
                     type="button"
                     className="sc-btn-secondary"
-                    onClick={handleImportFreeTube}
-                    disabled={importFreeTube.isPending}
+                    onClick={handleSyncYouTubeSubs}
+                    disabled={syncAccountSubscriptions.isPending}
+                    title="Aggiorna la lista dei canali seguiti dal tuo account YouTube"
                   >
-                    <Download size={14} />
-                    Importa da FreeTube
+                    <RefreshCw size={14} />
+                    {syncAccountSubscriptions.isPending ? 'Sincronizzo…' : 'Sincronizza YouTube'}
                   </button>
-                ) : null}
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="sc-btn-primary"
+                      onClick={() => setYtAuthModalOpen(true)}
+                    >
+                      <KeyRound size={14} />
+                      Accedi con codice
+                    </button>
+                    {!hasSubs ? (
+                      <button
+                        type="button"
+                        className="sc-btn-secondary"
+                        onClick={handleImportFreeTube}
+                        disabled={importFreeTube.isPending}
+                      >
+                        <Download size={14} />
+                        Importa da FreeTube
+                      </button>
+                    ) : null}
+                  </>
+                )}
               </div>
             </div>
 
+            {syncNotice ? <p style={{ fontSize: 12, color: 'var(--accent-fg)' }}>{syncNotice}</p> : null}
             {importNotice ? <p style={{ fontSize: 12, color: 'var(--accent-fg)' }}>{importNotice}</p> : null}
 
             {subsViewMode === 'feed' ? (
-              !hasSubs ? (
+              !hasSubs && !isYtAuthenticated ? (
                 <ErrorCard
                   variant="empty"
                   title="Nessuna iscrizione salvata"
-                  detail="Iscriviti a uno o più canali oppure importa automaticamente il tuo profilo da FreeTube."
-                  primaryLabel="Importa da FreeTube"
-                  onPrimary={handleImportFreeTube}
+                  detail="Accedi al tuo account YouTube con codice dispositivo per sincronizzare tutti i tuoi canali seguiti, oppure importa il profilo da FreeTube."
+                  primaryLabel="Accedi con codice YouTube"
+                  onPrimary={() => setYtAuthModalOpen(true)}
+                  secondaryLabel="Importa da FreeTube"
+                  onSecondary={handleImportFreeTube}
                 />
               ) : subsFeedQuery.error ? (
                 <ErrorCard
@@ -787,8 +854,8 @@ export function YouTubePage() {
                   variant="empty"
                   title="Nessun contenuto recente"
                   detail="Nessun elemento trovato per questa scheda nei tuoi canali seguiti."
-                  primaryLabel="Vai a Video"
-                  onPrimary={() => setContentTab('videos')}
+                  primaryLabel={isYtAuthenticated ? 'Sincronizza YouTube' : 'Vai a Video'}
+                  onPrimary={() => (isYtAuthenticated ? handleSyncYouTubeSubs() : setContentTab('videos'))}
                 />
               ) : (
                 renderVideoGrid(subsFeedQuery.data?.videos || [])
@@ -825,10 +892,18 @@ export function YouTubePage() {
                 {subscriptions.length === 0 ? (
                   <ErrorCard
                     variant="empty"
-                    title="Non segui ancora nessun canale"
-                    detail="Cerca un canale qui sopra oppure importa automaticamente le tue iscrizioni da FreeTube."
-                    primaryLabel="Importa da FreeTube"
-                    onPrimary={handleImportFreeTube}
+                    title={
+                      isYtAuthenticated
+                        ? 'Nessun canale trovato sul tuo account YouTube'
+                        : 'Non segui ancora nessun canale'
+                    }
+                    detail={
+                      isYtAuthenticated
+                        ? 'Premi «Sincronizza YouTube» per ricaricare i canali a cui sei iscritto su YouTube.'
+                        : 'Accedi con il codice dispositivo YouTube oppure cerca un canale qui sopra.'
+                    }
+                    primaryLabel={isYtAuthenticated ? 'Sincronizza YouTube' : 'Accedi con codice'}
+                    onPrimary={() => (isYtAuthenticated ? handleSyncYouTubeSubs() : setYtAuthModalOpen(true))}
                   />
                 ) : (
                   <div className={styles.channelsGrid}>{subscriptions.map(renderChannelCard)}</div>
@@ -845,15 +920,30 @@ export function YouTubePage() {
                   type="text"
                   className={styles.input}
                   value={newPlaylistName}
-                  onChange={(e) => setNewPlaylistName(e.target.value)}
-                  placeholder="Nuova playlist…"
+                  onChange={(e) => {
+                    setNewPlaylistName(e.target.value);
+                    if (playlistFeedback) setPlaylistFeedback('');
+                  }}
+                  placeholder="Nome nuova playlist…"
+                  maxLength={64}
                 />
-                <button type="submit" className="sc-btn-primary" style={{ height: 34 }}>
+                <button
+                  type="submit"
+                  className="sc-btn-primary"
+                  style={{ height: 34 }}
+                  disabled={createPlaylist.isPending}
+                >
                   <Plus size={14} />
-                  Crea
+                  {createPlaylist.isPending ? 'Creo…' : 'Crea'}
                 </button>
               </form>
             </div>
+
+            {playlistFeedback ? (
+              <p style={{ fontSize: 12, color: createPlaylist.isError ? 'var(--destructive-color)' : 'var(--accent-fg)' }}>
+                {playlistFeedback}
+              </p>
+            ) : null}
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {playlists.map((pl) => (
@@ -933,7 +1023,7 @@ export function YouTubePage() {
               <ErrorCard
                 variant="empty"
                 title="Cronologia YouTube vuota"
-                detail="I video YouTube che guardi in SCENA vengono salvati automaticamente qui (puoi anche importarli da FreeTube)."
+                detail="I video YouTube che guardi in SCENA vengono salvati automaticamente qui (e sul tuo account YouTube se sei connesso)."
                 primaryLabel="Importa da FreeTube"
                 onPrimary={handleImportFreeTube}
               />
@@ -942,29 +1032,39 @@ export function YouTubePage() {
             )}
           </>
         ) : (
-          /* Impostazioni FreeTube */
           <section className={`ft-card ${styles.settingsGrid}`}>
-            <h1>Impostazioni YouTube (FreeTube)</h1>
+            <h1>Impostazioni YouTube</h1>
 
             <div className={styles.settingRow}>
               <div>
                 <strong>Account YouTube (Accesso con codice stile Twixy)</strong>
                 <p className={styles.dim}>
                   {isYtAuthenticated
-                    ? `Connesso come ${ytAuth?.account_name || 'Account YouTube'}${ytAuth?.account_handle ? ` (${ytAuth.account_handle})` : ''} — Video +18 sbloccati.`
-                    : 'Accedi con codice dispositivo per sbloccare video con limiti di età (+18) e rimuovere i filtri.'}
+                    ? `Connesso come ${ytAuth?.account_name || 'Account YouTube'}${ytAuth?.account_handle ? ` (${ytAuth.account_handle})` : ''} — Seguiti, cronologia, commenti e Mi piace sincronizzati.`
+                    : 'Accedi con codice dispositivo per sincronizzare i seguiti, aggiornare la cronologia su YouTube, commentare, mettere Mi piace e sbloccare i video +18.'}
                 </p>
               </div>
               {isYtAuthenticated ? (
-                <button
-                  type="button"
-                  className="sc-btn-secondary"
-                  onClick={() => logoutYouTube.mutate()}
-                  disabled={logoutYouTube.isPending}
-                >
-                  <LogOut size={14} />
-                  Disconnetti
-                </button>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="sc-btn-secondary"
+                    onClick={handleSyncYouTubeSubs}
+                    disabled={syncAccountSubscriptions.isPending}
+                  >
+                    <RefreshCw size={14} />
+                    {syncAccountSubscriptions.isPending ? 'Sincronizzo…' : 'Sincronizza seguiti'}
+                  </button>
+                  <button
+                    type="button"
+                    className="sc-btn-secondary"
+                    onClick={() => logoutYouTube.mutate()}
+                    disabled={logoutYouTube.isPending}
+                  >
+                    <LogOut size={14} />
+                    Disconnetti
+                  </button>
+                </div>
               ) : (
                 <button
                   type="button"
@@ -976,6 +1076,7 @@ export function YouTubePage() {
                 </button>
               )}
             </div>
+            {syncNotice ? <p style={{ fontSize: 12, color: 'var(--accent-fg)' }}>{syncNotice}</p> : null}
 
             <div className={styles.settingRow}>
               <div>
@@ -984,7 +1085,7 @@ export function YouTubePage() {
               </div>
               <button
                 type="button"
-                className="sc-btn-primary"
+                className="sc-btn-secondary"
                 onClick={handleImportFreeTube}
                 disabled={importFreeTube.isPending}
               >
@@ -1098,6 +1199,9 @@ export function YouTubePage() {
       <YouTubeAuthModal
         open={ytAuthModalOpen}
         onClose={() => setYtAuthModalOpen(false)}
+        onSuccess={() => {
+          setSyncNotice('Account YouTube collegato e iscrizioni sincronizzate.');
+        }}
       />
     </div>
   );

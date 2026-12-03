@@ -3,8 +3,10 @@ import { scenaClient } from '@/shared/api-client/scenaClient';
 import type {
   IYouTubeChannelSummary,
   IYouTubeFreeTubeSettings,
+  IYouTubeStoreState,
   IYouTubeVideo,
   YouTubeContentTab,
+  YouTubeRating,
 } from '@/shared/types/scena.types';
 import { youtubeKeys } from './youtubeKeys';
 
@@ -59,6 +61,24 @@ export function useYouTubeChannelSearch(query: string, enabled = true) {
   });
 }
 
+export function useYouTubeVideoEngagement(videoId: string, enabled = true) {
+  return useQuery({
+    queryKey: [...youtubeKeys.all, 'engagement', videoId] as const,
+    queryFn: () => scenaClient.getYouTubeVideoEngagement(videoId),
+    enabled: enabled && Boolean(videoId),
+    staleTime: 30_000,
+  });
+}
+
+export function useYouTubeComments(videoId: string, enabled = true) {
+  return useQuery({
+    queryKey: [...youtubeKeys.all, 'comments', videoId] as const,
+    queryFn: () => scenaClient.getYouTubeComments(videoId),
+    enabled: enabled && Boolean(videoId),
+    staleTime: 60_000,
+  });
+}
+
 export function useYouTubeMutations() {
   const queryClient = useQueryClient();
   const invalidateAll = () => {
@@ -67,7 +87,21 @@ export function useYouTubeMutations() {
 
   const toggleSubscription = useMutation({
     mutationFn: (channel: IYouTubeChannelSummary) => scenaClient.toggleYouTubeSubscription(channel),
-    onSuccess: () => {
+    onSuccess: (res) => {
+      queryClient.setQueryData<IYouTubeStoreState>(youtubeKeys.state(), (prev) =>
+        prev ? { ...prev, subscriptions: res.subscriptions } : prev
+      );
+      invalidateAll();
+      queryClient.invalidateQueries({ queryKey: [...youtubeKeys.all, 'subs-feed'] });
+    },
+  });
+
+  const syncAccountSubscriptions = useMutation({
+    mutationFn: () => scenaClient.syncYouTubeAccountSubscriptions(),
+    onSuccess: (res) => {
+      queryClient.setQueryData<IYouTubeStoreState>(youtubeKeys.state(), (prev) =>
+        prev ? { ...prev, subscriptions: res.subscriptions, account_subscriptions: res.subscriptions } : prev
+      );
       invalidateAll();
       queryClient.invalidateQueries({ queryKey: [...youtubeKeys.all, 'subs-feed'] });
     },
@@ -75,23 +109,43 @@ export function useYouTubeMutations() {
 
   const createPlaylist = useMutation({
     mutationFn: (name: string) => scenaClient.createYouTubePlaylist(name),
-    onSuccess: invalidateAll,
+    onSuccess: (res) => {
+      queryClient.setQueryData<IYouTubeStoreState>(youtubeKeys.state(), (prev) =>
+        prev ? { ...prev, playlists: res.playlists } : prev
+      );
+      invalidateAll();
+    },
   });
 
   const deletePlaylist = useMutation({
     mutationFn: (id: string) => scenaClient.deleteYouTubePlaylist(id),
-    onSuccess: invalidateAll,
+    onSuccess: (res) => {
+      queryClient.setQueryData<IYouTubeStoreState>(youtubeKeys.state(), (prev) =>
+        prev ? { ...prev, playlists: res.playlists } : prev
+      );
+      invalidateAll();
+    },
   });
 
   const togglePlaylistVideo = useMutation({
     mutationFn: (vars: { playlistId: string; video: IYouTubeVideo }) =>
       scenaClient.toggleYouTubePlaylistVideo(vars.playlistId, vars.video),
-    onSuccess: invalidateAll,
+    onSuccess: (res) => {
+      queryClient.setQueryData<IYouTubeStoreState>(youtubeKeys.state(), (prev) =>
+        prev ? { ...prev, playlists: res.playlists } : prev
+      );
+      invalidateAll();
+    },
   });
 
   const clearHistory = useMutation({
     mutationFn: (videoId?: string) => scenaClient.clearYouTubeHistory(videoId || ''),
-    onSuccess: invalidateAll,
+    onSuccess: (res) => {
+      queryClient.setQueryData<IYouTubeStoreState>(youtubeKeys.state(), (prev) =>
+        prev ? { ...prev, history: res.history } : prev
+      );
+      invalidateAll();
+    },
   });
 
   const updateSettings = useMutation({
@@ -110,6 +164,7 @@ export function useYouTubeMutations() {
     onSuccess: () => {
       invalidateAll();
       queryClient.invalidateQueries({ queryKey: [...youtubeKeys.all, 'home'] });
+      queryClient.invalidateQueries({ queryKey: [...youtubeKeys.all, 'subs-feed'] });
     },
   });
 
@@ -121,8 +176,25 @@ export function useYouTubeMutations() {
     },
   });
 
+  const rateVideo = useMutation({
+    mutationFn: (vars: { videoId: string; rating: YouTubeRating }) =>
+      scenaClient.rateYouTubeVideo(vars.videoId, vars.rating),
+    onSuccess: (_data, vars) => {
+      queryClient.invalidateQueries({ queryKey: [...youtubeKeys.all, 'engagement', vars.videoId] });
+    },
+  });
+
+  const postComment = useMutation({
+    mutationFn: (vars: { videoId: string; text: string }) =>
+      scenaClient.postYouTubeComment(vars.videoId, vars.text),
+    onSuccess: (_data, vars) => {
+      queryClient.invalidateQueries({ queryKey: [...youtubeKeys.all, 'comments', vars.videoId] });
+    },
+  });
+
   return {
     toggleSubscription,
+    syncAccountSubscriptions,
     createPlaylist,
     deletePlaylist,
     togglePlaylistVideo,
@@ -130,5 +202,7 @@ export function useYouTubeMutations() {
     updateSettings,
     logoutYouTube,
     importFreeTube,
+    rateVideo,
+    postComment,
   };
 }

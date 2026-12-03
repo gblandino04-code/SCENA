@@ -1,8 +1,9 @@
 import { create } from 'zustand';
-import type { ScenaTheme } from '@/shared/types/scena.types';
+import type { PlayerExitBehavior, ScenaTheme } from '@/shared/types/scena.types';
 
 export interface IAppShellUiState {
   theme: ScenaTheme;
+  playerExitBehavior: PlayerExitBehavior;
   sidebarExpanded: boolean;
   searchInput: string;
   committedSearch: string;
@@ -11,7 +12,9 @@ export interface IAppShellUiState {
   startupProgress: number;
   backendError: string | null;
   setTheme: (theme: ScenaTheme) => void;
+  setPlayerExitBehavior: (behavior: PlayerExitBehavior) => void;
   toggleSidebar: () => void;
+  setSidebarExpanded: (expanded: boolean) => void;
   setSearchInput: (value: string) => void;
   commitSearch: (value: string) => void;
   clearSearch: () => void;
@@ -23,6 +26,7 @@ export interface IAppShellUiState {
 
 const INITIAL_STATE = {
   theme: 'dark' as ScenaTheme,
+  playerExitBehavior: 'mini_player' as PlayerExitBehavior,
   sidebarExpanded: true,
   searchInput: '',
   committedSearch: '',
@@ -36,7 +40,7 @@ export function applyThemeToDocument(theme: ScenaTheme): void {
   const root = document.documentElement;
   root.classList.remove('dark', 'black', 'light');
   root.classList.add(theme);
-  window.scena?.setNativeTheme(theme).catch(() => {});
+  window.scena?.setNativeTheme(theme).catch(() => { });
 }
 
 export const useAppShellStore = create<IAppShellUiState>()((set) => ({
@@ -45,7 +49,9 @@ export const useAppShellStore = create<IAppShellUiState>()((set) => ({
     applyThemeToDocument(theme);
     set({ theme });
   },
+  setPlayerExitBehavior: (playerExitBehavior) => set({ playerExitBehavior }),
   toggleSidebar: () => set((s) => ({ sidebarExpanded: !s.sidebarExpanded })),
+  setSidebarExpanded: (sidebarExpanded) => set({ sidebarExpanded }),
   setSearchInput: (searchInput) => set({ searchInput }),
   commitSearch: (value) => set({ searchInput: value, committedSearch: value.trim() }),
   clearSearch: () => set({ searchInput: '', committedSearch: '' }),

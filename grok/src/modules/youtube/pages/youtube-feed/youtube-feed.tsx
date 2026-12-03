@@ -1,0 +1,1104 @@
+import { type FormEvent, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  Bell,
+  BellOff,
+  Clock,
+  Download,
+  Film,
+  Flame,
+  KeyRound,
+  ListVideo,
+  LogOut,
+  MessageSquare,
+  Plus,
+  Radio,
+  Search,
+  Settings,
+  Trash2,
+  Tv,
+  Users,
+  Video,
+} from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useBookmarkMutations, useBookmarks } from '@/modules/bookmarks';
+import { buildPlayerUrl } from '@/modules/player';
+import { ErrorCard } from '@/shared/components/ErrorCard';
+import { MediaCard } from '@/shared/components/MediaCard';
+import { SkeletonGrid } from '@/shared/components/SkeletonGrid';
+import { useWatchHistory, useWatchHistoryMutations } from '@/shared/hooks/useWatchHistory';
+import { useAppShellStore } from '@/shared/store/appShell.store';
+import { formatDuration } from '@/shared/utils/format';
+import type {
+  IYouTubeChannelSummary,
+  IYouTubePost,
+  IYouTubeVideo,
+  YouTubeContentTab,
+  YouTubeSidebarSection,
+} from '@/shared/types/scena.types';
+import {
+  useYouTubeChannel,
+  useYouTubeChannelSearch,
+  useYouTubeFeed,
+  useYouTubeMutations,
+  useYouTubeState,
+  useYouTubeSubscriptionsFeed,
+} from '../../hooks/useYouTube';
+import { YouTubeAuthModal } from '../../components/YouTubeAuthModal';
+import styles from './youtube-feed.module.css';
+
+const TOP_TABS: Array<{ id: YouTubeContentTab; label: string; icon: typeof Video }> = [
+  { id: 'videos', label: 'Video', icon: Video },
+  { id: 'shorts', label: 'Video brevi', icon: Film },
+  { id: 'live', label: 'Dal vivo', icon: Radio },
+  { id: 'posts', label: 'Post', icon: MessageSquare },
+];
+
+type SubsViewMode = 'channels' | 'feed';
+
+export function YouTubePage() {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const committedSearch = useAppShellStore((s) => s.committedSearch);
+  const clearSearch = useAppShellStore((s) => s.clearSearch);
+
+  // FreeTube: Tendenze in alto come homepage predefinita; Iscrizioni apre su Ultimi video
+  const [section, setSection] = useState<YouTubeSidebarSection>('trending');
+  const [subsViewMode, setSubsViewMode] = useState<SubsViewMode>('feed');
+  const [contentTab, setContentTab] = useState<YouTubeContentTab>('videos');
+  const [activeChannelId, setActiveChannelId] = useState('');
+  const [showFullChannelDesc, setShowFullChannelDesc] = useState(false);
+  const [channelQueryInput, setChannelQueryInput] = useState('');
+  const [channelSearchCommitted, setChannelSearchCommitted] = useState('');
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState('');
+  const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [historyFilter, setHistoryFilter] = useState('');
+  const [importNotice, setImportNotice] = useState('');
+  const [ytAuthModalOpen, setYtAuthModalOpen] = useState(false);
+
+  // Supporta navigazione diretta a un profilo canale via /youtube?channel=<id> (es. dal Player)
+  useEffect(() => {
+    const chParam = (searchParams.get('channel') || '').trim();
+    if (chParam) {
+      setActiveChannelId(chParam);
+      setContentTab('videos');
+      setShowFullChannelDesc(false);
+    }
+  }, [searchParams]);
+
+  // Quando parte una nuova ricerca globale dalla barra in alto, chiudi il profilo canale per mostrare i risultati
+  useEffect(() => {
+    if (committedSearch) {
+      setActiveChannelId('');
+    }
+  }, [committedSearch]);
+
+  const stateQuery = useYouTubeState();
+  const ytState = stateQuery.data;
+  const subscriptions = ytState?.subscriptions || [];
+  const playlists = ytState?.playlists || [];
+  const history = ytState?.history || [];
+  const ytSettings = ytState?.settings;
+  const ytAuth = ytState?.auth;
+  const isYtAuthenticated = Boolean(ytAuth?.authenticated);
+
+  const isGlobalSearching = Boolean(committedSearch);
+  const hasSubs = subscriptions.length > 0;
+
+  const visibleTopTabs = useMemo(
+    () =>
+      TOP_TABS.filter((t) => {
+        if (t.id === 'shorts' && ytSettings?.hideShorts) return false;
+        if (t.id === 'live' && ytSettings?.hideLive) return false;
+        if (t.id === 'posts' && ytSettings?.hidePosts) return false;
+        return true;
+      }),
+    [ytSettings?.hideShorts, ytSettings?.hideLive, ytSettings?.hidePosts]
+  );
+
+  const homeOrSearchQuery = useYouTubeFeed(
+    committedSearch,
+    contentTab,
+    isGlobalSearching || (!activeChannelId && section === 'trending'),
+    ytSettings?.region || 'IT'
+  );
+  const subsFeedQuery = useYouTubeSubscriptionsFeed(
+    contentTab,
+    hasSubs,
+    !isGlobalSearching && !activeChannelId && section === 'subscriptions' && subsViewMode === 'feed'
+  );
+  const channelQuery = useYouTubeChannel(activeChannelId, contentTab, Boolean(activeChannelId));
+  const channelSearchQuery = useYouTubeChannelSearch(
+    channelSearchCommitted,
+    !activeChannelId && section === 'subscriptions' && Boolean(channelSearchCommitted)
+  );
+
+  const {
+    toggleSubscription,
+    createPlaylist,
+    deletePlaylist,
+    togglePlaylistVideo,
+    clearHistory,
+    updateSettings,
+    logoutYouTube,
+    importFreeTube,
+  } = useYouTubeMutations();
+
+  const { data: bookmarksData } = useBookmarks();
+  const { upsert, remove } = useBookmarkMutations();
+  const { data: ytBackendHistory } = useWatchHistory('youtube');
+  const { remove: removeBackendHistory, clear: clearBackendHistory } = useWatchHistoryMutations();
+  const ytProgressById = useMemo(() => {
+    const map = new Map<string, { progress_sec: number; duration_sec: number }>();
+    for (const item of ytBackendHistory?.items || []) {
+      if (item.media_id) {
+        map.set(item.media_id, {
+          progress_sec: Number(item.progress_sec || 0),
+          duration_sec: Number(item.duration_sec || 0),
+        });
+      }
+    }
+    return map;
+  }, [ytBackendHistory?.items]);
+  const savedBookmarkIds = new Set((bookmarksData?.items || []).map((b) => b.id));
+  const subscribedIds = useMemo(() => new Set(subscriptions.map((s) => s.id)), [subscriptions]);
+
+  const activePlaylist = useMemo(
+    () => playlists.find((p) => p.id === selectedPlaylistId) || playlists[0] || null,
+    [playlists, selectedPlaylistId]
+  );
+
+  const handleOpenVideo = (video: IYouTubeVideo, fromHistory = false) => {
+    const saved = ytProgressById.get(video.id);
+    const savedSec = saved?.progress_sec || video.progress_sec || 0;
+    navigate(
+      buildPlayerUrl({
+        source: 'youtube',
+        mediaId: video.id,
+        title: video.title,
+        subtitle: video.author,
+        coverUrl: video.thumbnail_url,
+        startPosSec: fromHistory && savedSec > 5 ? savedSec : undefined,
+      })
+    );
+  };
+
+  const handleToggleBookmark = (video: IYouTubeVideo) => {
+    const id = `youtube:${video.id}`;
+    if (savedBookmarkIds.has(id)) {
+      remove.mutate(id);
+    } else {
+      upsert.mutate({
+        id,
+        source: 'youtube',
+        media_id: video.id,
+        title: video.title,
+        aspect: '16:9',
+        cover_url: video.thumbnail_url,
+        category: 'saved',
+      });
+    }
+  };
+
+  const openChannelView = (channelIdOrName: string) => {
+    const target = String(channelIdOrName || '').trim();
+    if (!target) return;
+    setActiveChannelId(target);
+    setContentTab('videos');
+    setShowFullChannelDesc(false);
+    if (searchParams.has('channel')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('channel');
+      setSearchParams(next, { replace: true });
+    }
+  };
+
+  const closeChannelView = () => {
+    setActiveChannelId('');
+    setShowFullChannelDesc(false);
+    if (searchParams.has('channel')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('channel');
+      setSearchParams(next, { replace: true });
+    }
+  };
+
+  const handleImportFreeTube = () => {
+    setImportNotice('');
+    importFreeTube.mutate(undefined, {
+      onSuccess: (res) => {
+        setImportNotice(
+          `Importati da FreeTube: ${res.imported.subscriptions} iscrizioni, ${res.imported.playlists} playlist, ${res.imported.history} elementi cronologia.`
+        );
+      },
+      onError: (err) => {
+        setImportNotice(err instanceof Error ? err.message : 'Impossibile importare da FreeTube.');
+      },
+    });
+  };
+
+  const handleCreatePlaylist = (e: FormEvent) => {
+    e.preventDefault();
+    const nm = newPlaylistName.trim();
+    if (!nm) return;
+    createPlaylist.mutate(nm, {
+      onSuccess: (res) => {
+        setNewPlaylistName('');
+        setSelectedPlaylistId(res.playlist.id);
+      },
+    });
+  };
+
+  const renderPostsList = (posts: IYouTubePost[]) => {
+    if (posts.length === 0) {
+      return (
+        <ErrorCard
+          variant="empty"
+          title="Nessun post della community trovato"
+          detail="I post vengono caricati dai canali a cui sei iscritto o dal canale aperto."
+          primaryLabel="Vai alle Iscrizioni"
+          onPrimary={() => {
+            closeChannelView();
+            setSection('subscriptions');
+          }}
+        />
+      );
+    }
+    return (
+      <div className={styles.postsList}>
+        {posts.map((p) => (
+          <article key={p.id} className={`ft-card ${styles.postCard}`}>
+            <div className={styles.postHeader}>
+              {p.avatar_url ? <img className={styles.postAvatar} src={p.avatar_url} alt={p.author} /> : null}
+              <div>
+                <button
+                  type="button"
+                  className={styles.channelNameBtn}
+                  onClick={() => openChannelView(p.author_id || p.author)}
+                >
+                  {p.author}
+                </button>
+                <p className={styles.dim}>
+                  {p.published_text}
+                  {p.likes_text ? ` · 👍 ${p.likes_text}` : ''}
+                </p>
+              </div>
+            </div>
+            {p.text ? <p className={styles.postText}>{p.text}</p> : null}
+            {p.image_url ? <img className={styles.postImg} src={p.image_url} alt="" loading="lazy" /> : null}
+          </article>
+        ))}
+      </div>
+    );
+  };
+
+  const renderVideoGrid = (videos: IYouTubeVideo[], playlistContextId?: string, isHistoryList = false) => {
+    const targetPl = playlists[0];
+    return (
+      <div className={styles.grid}>
+        {videos.map((video) => {
+          const savedProg = ytProgressById.get(video.id);
+          const savedSec = savedProg?.progress_sec || video.progress_sec || 0;
+          const metaParts = [
+            isHistoryList && savedSec > 5 ? `Riprendi da ${formatDuration(savedSec)}` : '',
+            video.views_text,
+            video.published_text,
+          ].filter(Boolean);
+          const inWatchLater = Boolean(targetPl?.videos.some((v) => v.id === video.id));
+          const channelTarget = video.author_id || video.author;
+          return (
+            <div key={video.id} className={styles.videoCardWrap}>
+              <MediaCard
+                title={video.title}
+                subtitle={video.author}
+                meta={metaParts.join(' · ')}
+                thumbnailUrl={video.thumbnail_url}
+                badgeText={video.duration_text}
+                isLive={video.is_live}
+                isBookmarked={savedBookmarkIds.has(`youtube:${video.id}`)}
+                onOpen={() => handleOpenVideo(video, isHistoryList)}
+                onToggleBookmark={() => handleToggleBookmark(video)}
+              />
+              <div className={styles.cardQuickRow}>
+                {channelTarget ? (
+                  <button
+                    type="button"
+                    className={styles.authorLink}
+                    onClick={() => openChannelView(channelTarget)}
+                    title={`Apri profilo YouTube di ${video.author || channelTarget}`}
+                  >
+                    {video.author || 'Apri canale'}
+                  </button>
+                ) : (
+                  <span className={styles.dim}>YouTube</span>
+                )}
+                <div style={{ display: 'flex', gap: 4 }}>
+                  {playlistContextId ? (
+                    <button
+                      type="button"
+                      className={styles.miniAction}
+                      onClick={() => togglePlaylistVideo.mutate({ playlistId: playlistContextId, video })}
+                      title="Rimuovi dalla playlist"
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  ) : isHistoryList ? (
+                    <button
+                      type="button"
+                      className={styles.miniAction}
+                      onClick={() => {
+                        clearHistory.mutate(video.id);
+                        removeBackendHistory.mutate(`youtube:${video.id}`);
+                      }}
+                      title="Rimuovi dalla cronologia"
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  ) : targetPl ? (
+                    <button
+                      type="button"
+                      className={styles.miniAction}
+                      onClick={() => togglePlaylistVideo.mutate({ playlistId: targetPl.id, video })}
+                      title={inWatchLater ? `Rimuovi da ${targetPl.name}` : `Aggiungi a ${targetPl.name}`}
+                    >
+                      <ListVideo size={11} />
+                      {inWatchLater ? 'In playlist' : '+ Playlist'}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const renderTopTabsBar = () => (
+    <div className={styles.topTabs} role="tablist" aria-label="Tipo contenuti YouTube">
+      {visibleTopTabs.map((tab) => {
+        const Icon = tab.icon;
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={contentTab === tab.id}
+            className={`${styles.topTabBtn} ${contentTab === tab.id ? styles.topTabBtnActive : ''}`}
+            onClick={() => setContentTab(tab.id)}
+          >
+            <Icon size={14} />
+            <span>{tab.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const renderChannelCard = (ch: IYouTubeChannelSummary) => {
+    const isSub = subscribedIds.has(ch.id);
+    const metaLine = [ch.handle, ch.subscribers_text].filter(Boolean).join(' · ');
+    return (
+      <article key={ch.id} className={`ft-card ${styles.channelCard}`}>
+        <button
+          type="button"
+          className={styles.channelAvatarBtn}
+          onClick={() => openChannelView(ch.id || ch.name)}
+          aria-label={`Apri canale ${ch.name}`}
+        >
+          {ch.avatar_url ? (
+            <img className={styles.channelAvatar} src={ch.avatar_url} alt={ch.name} loading="lazy" />
+          ) : (
+            <div className={styles.channelAvatar} />
+          )}
+        </button>
+        <div className={styles.channelInfo}>
+          <button
+            type="button"
+            className={styles.channelNameBtn}
+            onClick={() => openChannelView(ch.id || ch.name)}
+          >
+            {ch.name}
+          </button>
+          {metaLine ? <span className={styles.dim}>{metaLine}</span> : null}
+          {ch.description ? (
+            <span className={styles.dim} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {ch.description}
+            </span>
+          ) : null}
+        </div>
+        <button
+          type="button"
+          className={isSub ? 'sc-btn-secondary' : 'sc-btn-primary'}
+          style={{ height: 30, padding: '0 10px', fontSize: 12 }}
+          onClick={() => toggleSubscription.mutate(ch)}
+        >
+          {isSub ? <BellOff size={13} /> : <Bell size={13} />}
+          {isSub ? 'Iscritto' : 'Iscriviti'}
+        </button>
+      </article>
+    );
+  };
+
+  // Sidebar esatta stile FreeTube: Tendenze in alto (homepage), Iscrizioni, Playlist, Cronologia, Impostazioni
+  const navItems: Array<{ id: YouTubeSidebarSection; label: string; icon: typeof Flame; count?: number }> = [
+    { id: 'trending', label: 'Tendenze', icon: Flame },
+    { id: 'subscriptions', label: 'Iscrizioni', icon: Tv, count: subscriptions.length },
+    { id: 'playlists', label: 'Playlist', icon: ListVideo, count: playlists.length },
+    { id: 'history', label: 'Cronologia', icon: Clock, count: history.length },
+    { id: 'settings', label: 'Impostazioni', icon: Settings },
+  ];
+
+  const feedVideos = homeOrSearchQuery.data?.videos || [];
+  const feedPosts = homeOrSearchQuery.data?.posts || [];
+  const searchChannels =
+    isGlobalSearching && 'channels' in (homeOrSearchQuery.data || {})
+      ? (homeOrSearchQuery.data as { channels?: IYouTubeChannelSummary[] }).channels || []
+      : [];
+
+  const filteredHistory = useMemo(() => {
+    const q = historyFilter.trim().toLowerCase();
+    if (!q) return history;
+    return history.filter((v) => v.title.toLowerCase().includes(q) || v.author.toLowerCase().includes(q));
+  }, [history, historyFilter]);
+
+  const channelMetaParts = useMemo(() => {
+    const ch = channelQuery.data?.channel;
+    if (!ch) return [];
+    return [ch.handle, ch.subscribers_text, ch.video_count_text].filter(Boolean);
+  }, [channelQuery.data?.channel]);
+
+  return (
+    <div className={styles.layout}>
+      {/* Sidebar stile FreeTube: Tendenze, Iscrizioni, Playlist, Cronologia, Impostazioni */}
+      <aside className={styles.ytSidebar} aria-label="Menu YouTube FreeTube">
+        <span className={styles.ytNavTitle}>FreeTube</span>
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = !activeChannelId && !isGlobalSearching && section === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className={`${styles.ytNavBtn} ${active ? styles.ytNavBtnActive : ''}`}
+              onClick={() => {
+                closeChannelView();
+                if (isGlobalSearching) clearSearch();
+                if (item.id === 'subscriptions') setSubsViewMode('feed');
+                setSection(item.id);
+              }}
+            >
+              <Icon size={16} />
+              <span>{item.label}</span>
+              {typeof item.count === 'number' && item.count > 0 ? (
+                <span className={styles.ytNavCount}>{item.count}</span>
+              ) : null}
+            </button>
+          );
+        })}
+
+        <div style={{ marginTop: 'auto', paddingTop: 12, borderTop: '1px solid var(--border-subtle-color)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {isYtAuthenticated ? (
+            <>
+              <div style={{ fontSize: 12, color: 'var(--secondary-text-color)', padding: '0 6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {ytAuth?.account_name || 'Account YouTube'}
+              </div>
+              <button
+                type="button"
+                className={styles.ytNavBtn}
+                onClick={() => logoutYouTube.mutate()}
+                title="Disconnetti account YouTube"
+              >
+                <LogOut size={15} />
+                <span>Disconnetti</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className={styles.ytNavBtn}
+              onClick={() => setYtAuthModalOpen(true)}
+              title="Accedi con codice dispositivo (sblocca video +18)"
+            >
+              <KeyRound size={15} />
+              <span>Accedi (+18)</span>
+            </button>
+          )}
+        </div>
+      </aside>
+
+      <div className={styles.main}>
+        {/* Vista Profilo Canale stile FreeTube (Banner, Avatar, Handle, Iscritti, Bio, Video | Video brevi | Dal vivo | Post) */}
+        {activeChannelId ? (
+          <>
+            <div className={styles.headerRow}>
+              <button
+                type="button"
+                className="sc-btn-secondary"
+                onClick={closeChannelView}
+              >
+                <ArrowLeft size={14} />
+                Torna indietro
+              </button>
+              {renderTopTabsBar()}
+            </div>
+
+            {channelQuery.isLoading ? (
+              <SkeletonGrid variant="video" count={8} />
+            ) : channelQuery.error ? (
+              <ErrorCard
+                variant="offline"
+                title="Impossibile caricare il profilo canale"
+                detail={channelQuery.error instanceof Error ? channelQuery.error.message : 'Errore YouTube.'}
+                primaryLabel="Riprova"
+                onPrimary={() => channelQuery.refetch()}
+              />
+            ) : channelQuery.data ? (
+              <>
+                <section className="ft-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {channelQuery.data.channel.banner_url ? (
+                    <img className={styles.channelBanner} src={channelQuery.data.channel.banner_url} alt="" />
+                  ) : null}
+                  <div className={styles.channelHero}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
+                      {channelQuery.data.channel.avatar_url ? (
+                        <img
+                          className={styles.channelAvatarLg}
+                          src={channelQuery.data.channel.avatar_url}
+                          alt={channelQuery.data.channel.name}
+                        />
+                      ) : (
+                        <div className={styles.channelAvatarLg} />
+                      )}
+                      <div style={{ minWidth: 0 }}>
+                        <h1>{channelQuery.data.channel.name}</h1>
+                        {channelMetaParts.length > 0 ? (
+                          <p className={styles.dim}>{channelMetaParts.join(' · ')}</p>
+                        ) : null}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className={subscribedIds.has(channelQuery.data.channel.id) ? 'sc-btn-secondary' : 'sc-btn-primary'}
+                      onClick={() => toggleSubscription.mutate(channelQuery.data.channel)}
+                    >
+                      {subscribedIds.has(channelQuery.data.channel.id) ? <BellOff size={14} /> : <Bell size={14} />}
+                      {subscribedIds.has(channelQuery.data.channel.id) ? 'Annulla iscrizione' : 'Iscriviti'}
+                    </button>
+                  </div>
+                  {channelQuery.data.channel.description ? (
+                    <p className={styles.channelDesc}>
+                      {showFullChannelDesc || channelQuery.data.channel.description.length <= 220
+                        ? channelQuery.data.channel.description
+                        : `${channelQuery.data.channel.description.slice(0, 220)}…`}
+                      {channelQuery.data.channel.description.length > 220 ? (
+                        <button
+                          type="button"
+                          className="sc-btn-link"
+                          style={{ marginLeft: 6 }}
+                          onClick={() => setShowFullChannelDesc((v) => !v)}
+                        >
+                          {showFullChannelDesc ? 'Mostra meno' : 'Mostra tutto'}
+                        </button>
+                      ) : null}
+                    </p>
+                  ) : null}
+                </section>
+
+                {contentTab === 'posts'
+                  ? renderPostsList(channelQuery.data.posts || [])
+                  : (channelQuery.data.videos || []).length === 0 ? (
+                      <ErrorCard
+                        variant="empty"
+                        title="Nessun contenuto in questa scheda"
+                        detail="Questo canale non ha contenuti in questa sezione. Prova un'altra scheda (Video, Video brevi, Dal vivo, Post)."
+                        primaryLabel="Vai a Video"
+                        onPrimary={() => setContentTab('videos')}
+                      />
+                    ) : (
+                      renderVideoGrid(channelQuery.data.videos)
+                    )}
+              </>
+            ) : null}
+          </>
+        ) : isGlobalSearching || section === 'trending' ? (
+          /* Homepage Tendenze & Ricerca globale (con risultati Canali + Video stile FreeTube) */
+          <>
+            <div className={styles.headerRow}>
+              <div>
+                <h1>
+                  {isGlobalSearching ? `YouTube · «${committedSearch}»` : 'Tendenze'}
+                </h1>
+                {!isGlobalSearching ? (
+                  <p className={styles.dim}>
+                    Homepage YouTube · Clicca il nome di un canale o cercalo per aprire il profilo completo.
+                  </p>
+                ) : null}
+              </div>
+
+              <div className={styles.filterControls}>
+                {renderTopTabsBar()}
+                {isGlobalSearching ? (
+                  <button type="button" className="sc-btn-link" onClick={clearSearch}>
+                    Pulisci ricerca
+                  </button>
+                ) : null}
+              </div>
+            </div>
+
+            {homeOrSearchQuery.error ? (
+              <ErrorCard
+                variant="offline"
+                title="Impossibile caricare YouTube"
+                detail={
+                  homeOrSearchQuery.error instanceof Error
+                    ? homeOrSearchQuery.error.message
+                    : 'Impossibile contattare YouTube.'
+                }
+                primaryLabel="Riprova"
+                onPrimary={() => homeOrSearchQuery.refetch()}
+              />
+            ) : homeOrSearchQuery.isLoading ? (
+              <SkeletonGrid variant="video" count={12} />
+            ) : contentTab === 'posts' ? (
+              renderPostsList(feedPosts)
+            ) : (
+              <>
+                {isGlobalSearching && searchChannels.length > 0 ? (
+                  <section className={styles.searchChannelsBlock}>
+                    <h2 className={styles.sectionHeading}>Canali ({searchChannels.length})</h2>
+                    <div className={styles.channelsGrid}>{searchChannels.map(renderChannelCard)}</div>
+                  </section>
+                ) : null}
+
+                {feedVideos.length === 0 && searchChannels.length === 0 ? (
+                  <ErrorCard
+                    variant="empty"
+                    title="Nessun contenuto trovato"
+                    detail="Prova a cambiare scheda in alto (Video, Video brevi, Dal vivo, Post) oppure cambia ricerca."
+                    primaryLabel="Mostra Video"
+                    onPrimary={() => setContentTab('videos')}
+                  />
+                ) : feedVideos.length > 0 ? (
+                  <>
+                    {isGlobalSearching && searchChannels.length > 0 ? (
+                      <h2 className={styles.sectionHeading}>Video</h2>
+                    ) : null}
+                    {renderVideoGrid(feedVideos)}
+                  </>
+                ) : null}
+              </>
+            )}
+          </>
+        ) : section === 'subscriptions' ? (
+          /* Sezione Iscrizioni (rinominata da Canali): canali seguiti, ricerca canali e feed iscrizioni */
+          <>
+            <div className={styles.headerRow}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <h1>Iscrizioni ({subscriptions.length})</h1>
+                <div className={styles.topTabs} role="tablist" aria-label="Vista Iscrizioni">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={subsViewMode === 'feed'}
+                    className={`${styles.topTabBtn} ${subsViewMode === 'feed' ? styles.topTabBtnActive : ''}`}
+                    onClick={() => setSubsViewMode('feed')}
+                  >
+                    <Video size={14} />
+                    <span>Ultimi video</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={subsViewMode === 'channels'}
+                    className={`${styles.topTabBtn} ${subsViewMode === 'channels' ? styles.topTabBtnActive : ''}`}
+                    onClick={() => setSubsViewMode('channels')}
+                  >
+                    <Tv size={14} />
+                    <span>Canali seguiti</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className={styles.filterControls}>
+                {subsViewMode === 'feed' ? (
+                  renderTopTabsBar()
+                ) : (
+                  <form
+                    style={{ display: 'flex', gap: 8 }}
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      setChannelSearchCommitted(channelQueryInput.trim());
+                    }}
+                  >
+                    <input
+                      type="search"
+                      className={styles.input}
+                      value={channelQueryInput}
+                      onChange={(e) => setChannelQueryInput(e.target.value)}
+                      placeholder="Cerca canale YouTube (@handle o nome)…"
+                      style={{ width: 270 }}
+                    />
+                    <button type="submit" className="sc-btn-primary" style={{ height: 34 }}>
+                      <Search size={14} />
+                      Cerca
+                    </button>
+                  </form>
+                )}
+                {!hasSubs ? (
+                  <button
+                    type="button"
+                    className="sc-btn-secondary"
+                    onClick={handleImportFreeTube}
+                    disabled={importFreeTube.isPending}
+                  >
+                    <Download size={14} />
+                    Importa da FreeTube
+                  </button>
+                ) : null}
+              </div>
+            </div>
+
+            {importNotice ? <p style={{ fontSize: 12, color: 'var(--accent-fg)' }}>{importNotice}</p> : null}
+
+            {subsViewMode === 'feed' ? (
+              !hasSubs ? (
+                <ErrorCard
+                  variant="empty"
+                  title="Nessuna iscrizione salvata"
+                  detail="Iscriviti a uno o più canali oppure importa automaticamente il tuo profilo da FreeTube."
+                  primaryLabel="Importa da FreeTube"
+                  onPrimary={handleImportFreeTube}
+                />
+              ) : subsFeedQuery.error ? (
+                <ErrorCard
+                  variant="offline"
+                  title="Impossibile caricare il feed iscrizioni"
+                  detail={subsFeedQuery.error instanceof Error ? subsFeedQuery.error.message : 'Errore YouTube.'}
+                  primaryLabel="Riprova"
+                  onPrimary={() => subsFeedQuery.refetch()}
+                />
+              ) : subsFeedQuery.isLoading ? (
+                <SkeletonGrid variant="video" count={12} />
+              ) : contentTab === 'posts' ? (
+                renderPostsList(subsFeedQuery.data?.posts || [])
+              ) : (subsFeedQuery.data?.videos || []).length === 0 ? (
+                <ErrorCard
+                  variant="empty"
+                  title="Nessun contenuto recente"
+                  detail="Nessun elemento trovato per questa scheda nei tuoi canali seguiti."
+                  primaryLabel="Vai a Video"
+                  onPrimary={() => setContentTab('videos')}
+                />
+              ) : (
+                renderVideoGrid(subsFeedQuery.data?.videos || [])
+              )
+            ) : (
+              <>
+                {channelSearchCommitted ? (
+                  <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <h2>Risultati canali per «{channelSearchCommitted}»</h2>
+                      <button
+                        type="button"
+                        className="sc-btn-link"
+                        onClick={() => {
+                          setChannelQueryInput('');
+                          setChannelSearchCommitted('');
+                        }}
+                      >
+                        Chiudi ricerca
+                      </button>
+                    </div>
+                    {channelSearchQuery.isLoading ? (
+                      <p className={styles.dim}>Ricerca canali…</p>
+                    ) : (channelSearchQuery.data?.channels || []).length === 0 ? (
+                      <p className={styles.dim}>Nessun canale trovato.</p>
+                    ) : (
+                      <div className={styles.channelsGrid}>
+                        {(channelSearchQuery.data?.channels || []).map(renderChannelCard)}
+                      </div>
+                    )}
+                  </section>
+                ) : null}
+
+                {subscriptions.length === 0 ? (
+                  <ErrorCard
+                    variant="empty"
+                    title="Non segui ancora nessun canale"
+                    detail="Cerca un canale qui sopra oppure importa automaticamente le tue iscrizioni da FreeTube."
+                    primaryLabel="Importa da FreeTube"
+                    onPrimary={handleImportFreeTube}
+                  />
+                ) : (
+                  <div className={styles.channelsGrid}>{subscriptions.map(renderChannelCard)}</div>
+                )}
+              </>
+            )}
+          </>
+        ) : section === 'playlists' ? (
+          <>
+            <div className={styles.headerRow}>
+              <h1>Playlist ({playlists.length})</h1>
+              <form style={{ display: 'flex', gap: 8 }} onSubmit={handleCreatePlaylist}>
+                <input
+                  type="text"
+                  className={styles.input}
+                  value={newPlaylistName}
+                  onChange={(e) => setNewPlaylistName(e.target.value)}
+                  placeholder="Nuova playlist…"
+                />
+                <button type="submit" className="sc-btn-primary" style={{ height: 34 }}>
+                  <Plus size={14} />
+                  Crea
+                </button>
+              </form>
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {playlists.map((pl) => (
+                <button
+                  key={pl.id}
+                  type="button"
+                  className={`${styles.topTabBtn} ${activePlaylist?.id === pl.id ? styles.topTabBtnActive : ''}`}
+                  style={{ border: '1px solid var(--border-subtle-color)' }}
+                  onClick={() => setSelectedPlaylistId(pl.id)}
+                >
+                  <ListVideo size={13} />
+                  {pl.name} ({pl.videos.length})
+                </button>
+              ))}
+            </div>
+
+            {activePlaylist ? (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <h2>{activePlaylist.name}</h2>
+                  {playlists.length > 1 ? (
+                    <button
+                      type="button"
+                      className="sc-btn-destructive"
+                      style={{ height: 30, fontSize: 12 }}
+                      onClick={() => deletePlaylist.mutate(activePlaylist.id)}
+                    >
+                      <Trash2 size={13} />
+                      Elimina playlist
+                    </button>
+                  ) : null}
+                </div>
+                {activePlaylist.videos.length === 0 ? (
+                  <ErrorCard
+                    variant="empty"
+                    title="Playlist vuota"
+                    detail="Usa il pulsante «+ Playlist» sotto qualsiasi video YouTube per aggiungerlo qui."
+                    primaryLabel="Vai a Tendenze"
+                    onPrimary={() => setSection('trending')}
+                  />
+                ) : (
+                  renderVideoGrid(activePlaylist.videos, activePlaylist.id)
+                )}
+              </>
+            ) : null}
+          </>
+        ) : section === 'history' ? (
+          <>
+            <div className={styles.headerRow}>
+              <h1>Cronologia ({history.length})</h1>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  type="search"
+                  className={styles.input}
+                  value={historyFilter}
+                  onChange={(e) => setHistoryFilter(e.target.value)}
+                  placeholder="Filtra cronologia…"
+                />
+                {history.length > 0 ? (
+                  <button
+                    type="button"
+                    className="sc-btn-destructive"
+                    style={{ height: 34 }}
+                    onClick={() => {
+                      clearHistory.mutate('');
+                      clearBackendHistory.mutate('youtube');
+                    }}
+                  >
+                    <Trash2 size={14} />
+                    Svuota
+                  </button>
+                ) : null}
+              </div>
+            </div>
+
+            {filteredHistory.length === 0 ? (
+              <ErrorCard
+                variant="empty"
+                title="Cronologia YouTube vuota"
+                detail="I video YouTube che guardi in SCENA vengono salvati automaticamente qui (puoi anche importarli da FreeTube)."
+                primaryLabel="Importa da FreeTube"
+                onPrimary={handleImportFreeTube}
+              />
+            ) : (
+              renderVideoGrid(filteredHistory, undefined, true)
+            )}
+          </>
+        ) : (
+          /* Impostazioni FreeTube */
+          <section className={`ft-card ${styles.settingsGrid}`}>
+            <h1>Impostazioni YouTube (FreeTube)</h1>
+
+            <div className={styles.settingRow}>
+              <div>
+                <strong>Account YouTube (Accesso con codice stile Twixy)</strong>
+                <p className={styles.dim}>
+                  {isYtAuthenticated
+                    ? `Connesso come ${ytAuth?.account_name || 'Account YouTube'}${ytAuth?.account_handle ? ` (${ytAuth.account_handle})` : ''} — Video +18 sbloccati.`
+                    : 'Accedi con codice dispositivo per sbloccare video con limiti di età (+18) e rimuovere i filtri.'}
+                </p>
+              </div>
+              {isYtAuthenticated ? (
+                <button
+                  type="button"
+                  className="sc-btn-secondary"
+                  onClick={() => logoutYouTube.mutate()}
+                  disabled={logoutYouTube.isPending}
+                >
+                  <LogOut size={14} />
+                  Disconnetti
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="sc-btn-primary"
+                  onClick={() => setYtAuthModalOpen(true)}
+                >
+                  <KeyRound size={14} />
+                  Accedi con codice
+                </button>
+              )}
+            </div>
+
+            <div className={styles.settingRow}>
+              <div>
+                <strong>Importa profilo FreeTube locale</strong>
+                <p className={styles.dim}>Importa iscrizioni, playlist e cronologia da %APPDATA%\FreeTube.</p>
+              </div>
+              <button
+                type="button"
+                className="sc-btn-primary"
+                onClick={handleImportFreeTube}
+                disabled={importFreeTube.isPending}
+              >
+                <Download size={14} />
+                {importFreeTube.isPending ? 'Importazione…' : 'Importa da FreeTube'}
+              </button>
+            </div>
+            {importNotice ? <p style={{ fontSize: 12, color: 'var(--accent-fg)' }}>{importNotice}</p> : null}
+
+            {ytSettings ? (
+              <>
+                <div className={styles.settingRow}>
+                  <span>Regione feed / tendenze</span>
+                  <select
+                    className={styles.select}
+                    value={ytSettings.region}
+                    onChange={(e) => updateSettings.mutate({ region: e.target.value })}
+                  >
+                    <option value="IT">Italia (IT)</option>
+                    <option value="US">Stati Uniti (US)</option>
+                    <option value="GB">Regno Unito (GB)</option>
+                    <option value="DE">Germania (DE)</option>
+                    <option value="FR">Francia (FR)</option>
+                    <option value="ES">Spagna (ES)</option>
+                    <option value="JP">Giappone (JP)</option>
+                  </select>
+                </div>
+
+                <div className={styles.settingRow}>
+                  <span>Qualità video predefinita</span>
+                  <select
+                    className={styles.select}
+                    value={ytSettings.defaultQuality}
+                    onChange={(e) => updateSettings.mutate({ defaultQuality: e.target.value })}
+                  >
+                    <option value="2160">4K (2160p)</option>
+                    <option value="1440">1440p</option>
+                    <option value="1080">Full HD (1080p)</option>
+                    <option value="720">HD (720p)</option>
+                    <option value="480">480p</option>
+                    <option value="360">360p</option>
+                  </select>
+                </div>
+
+                <label className={styles.settingRow}>
+                  <span>Riproduzione automatica (Autoplay)</span>
+                  <input
+                    type="checkbox"
+                    checked={ytSettings.autoplay}
+                    onChange={(e) => updateSettings.mutate({ autoplay: e.target.checked })}
+                  />
+                </label>
+
+                <label className={styles.settingRow}>
+                  <span>Salva video visti nella cronologia locale</span>
+                  <input
+                    type="checkbox"
+                    checked={ytSettings.rememberHistory}
+                    onChange={(e) => updateSettings.mutate({ rememberHistory: e.target.checked })}
+                  />
+                </label>
+
+                <label className={styles.settingRow}>
+                  <span>Nascondi scheda «Video brevi» (Shorts)</span>
+                  <input
+                    type="checkbox"
+                    checked={ytSettings.hideShorts}
+                    onChange={(e) => updateSettings.mutate({ hideShorts: e.target.checked })}
+                  />
+                </label>
+
+                <label className={styles.settingRow}>
+                  <span>Nascondi scheda «Dal vivo»</span>
+                  <input
+                    type="checkbox"
+                    checked={ytSettings.hideLive}
+                    onChange={(e) => updateSettings.mutate({ hideLive: e.target.checked })}
+                  />
+                </label>
+
+                <label className={styles.settingRow}>
+                  <span>Nascondi scheda «Post»</span>
+                  <input
+                    type="checkbox"
+                    checked={ytSettings.hidePosts}
+                    onChange={(e) => updateSettings.mutate({ hidePosts: e.target.checked })}
+                  />
+                </label>
+
+                <label className={styles.settingRow}>
+                  <span>Usa sempre player embed YouTube No-Cookie (se i flussi diretti falliscono)</span>
+                  <input
+                    type="checkbox"
+                    checked={ytSettings.useEmbedFallback}
+                    onChange={(e) => updateSettings.mutate({ useEmbedFallback: e.target.checked })}
+                  />
+                </label>
+              </>
+            ) : null}
+
+            <div className={styles.dim} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Users size={13} />
+              <span>
+                Iscrizioni: {subscriptions.length} · Playlist: {playlists.length} · Cronologia: {history.length}
+              </span>
+            </div>
+          </section>
+        )}
+      </div>
+
+      <YouTubeAuthModal
+        open={ytAuthModalOpen}
+        onClose={() => setYtAuthModalOpen(false)}
+      />
+    </div>
+  );
+}

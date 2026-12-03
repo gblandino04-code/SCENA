@@ -1,0 +1,457 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.headerRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.headerMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.subtitle {
+  font-size: 12px;
+  color: var(--tertiary-text-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tabBtn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--card-bg-color);
+  color: var(--secondary-text-color);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.tabBtn:hover {
+  border-color: var(--accent-fg);
+  color: var(--primary-text-color);
+}
+
+.tabBtnActive {
+  background-color: var(--primary-color);
+  border-color: var(--primary-color);
+  color: var(--primary-color-text);
+}
+
+.tabBtnActive:hover {
+  color: var(--primary-color-text);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Voce Bookmark (§5.5: .ft-card, padding 12px, gap 12px) */
+.row {
+  padding: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.rowLeft {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.cover2x3 {
+  width: 48px;
+  height: 64px;
+  border-radius: 4px;
+  object-fit: cover;
+  background-color: var(--search-bar-color);
+  flex-shrink: 0;
+}
+
+.cover16x9 {
+  width: 88px;
+  height: 50px;
+  border-radius: 4px;
+  object-fit: cover;
+  background-color: var(--search-bar-color);
+  flex-shrink: 0;
+}
+
+.coverFallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tertiary-text-color);
+  font-size: 11px;
+}
+
+.info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.titleRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--primary-text-color);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Badge verde piatto (§5.5) */
+.releaseBadge {
+  padding: 2px 7px;
+  border-radius: 4px;
+  background-color: var(--success-color);
+  color: var(--primary-color-text);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.trackingPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--search-bar-color);
+  color: var(--accent-fg);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.meta {
+  font-size: 12px;
+  color: var(--tertiary-text-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.epTrackerRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.seasonSelect {
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--search-bar-color);
+  color: var(--primary-text-color);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.seasonSelect:hover,
+.seasonSelect:focus {
+  border-color: var(--accent-fg);
+  outline: none;
+}
+
+.epCounterLabel {
+  font-size: 12px;
+  color: var(--secondary-text-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.epStatusNew {
+  padding: 2px 7px;
+  border-radius: 4px;
+  background-color: rgba(46, 125, 50, 0.24);
+  border: 1px solid #2e7d32;
+  color: #81c784;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.epStatusZero {
+  padding: 2px 7px;
+  border-radius: 4px;
+  background-color: var(--search-bar-color);
+  border: 1px solid var(--border-subtle-color);
+  color: var(--tertiary-text-color);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.epBtnGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.epStepBtn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--search-bar-color);
+  color: var(--primary-text-color);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.epStepBtn:hover:not(:disabled) {
+  border-color: var(--accent-fg);
+}
+
+.epStepBtn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.epPlusBtn {
+  background-color: var(--primary-color);
+  border-color: var(--primary-color);
+  color: var(--primary-color-text);
+}
+
+.epPlusBtn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.errorBanner {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid #d32f2f;
+  background-color: rgba(211, 47, 47, 0.14);
+  color: var(--primary-text-color);
+  font-size: 13px;
+}
+
+.liveSection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.liveSectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.liveSectionTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--primary-text-color);
+  margin: 0;
+}
+
+.liveDotIcon {
+  color: #ef4444;
+}
+
+.liveCountPill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background-color: rgba(239, 68, 68, 0.18);
+  color: #f87171;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.liveGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 12px;
+}
+
+.liveCard {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.liveThumbBtn {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: none;
+  padding: 0;
+  background-color: var(--search-bar-color);
+  overflow: hidden;
+}
+
+.liveThumbImg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.liveThumbFallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tertiary-text-color);
+  font-size: 13px;
+}
+
+.liveBadge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background-color: #d32f2f;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.liveViewersBadge {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background-color: rgba(0, 0, 0, 0.78);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.liveCardBody {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.liveCardTop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.liveAvatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.liveMetaCol {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.liveNameBtn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--primary-text-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.liveNameBtn:hover {
+  color: var(--accent-fg);
+}
+
+.liveGame {
+  font-size: 11px;
+  color: var(--tertiary-text-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.unfavBtn {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle-color);
+  background: transparent;
+  color: #f59e0b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.unfavBtn:hover {
+  border-color: #d32f2f;
+  color: #ef4444;
+}
+
+.liveStreamTitle {
+  font-size: 12px;
+  color: var(--secondary-text-color);
+  margin: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.35;
+}

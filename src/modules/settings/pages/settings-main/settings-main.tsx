@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useWatchPartyState } from '@/modules/watch-party';
 import { useWatchHistory, useWatchHistoryMutations, watchHistoryKeys } from '@/shared/hooks/useWatchHistory';
 import { useAppShellStore } from '@/shared/store/appShell.store';
-import type { ICoreUpdateStatus, ScenaTheme } from '@/shared/types/scena.types';
+import type { ICoreUpdateStatus, PlayerExitBehavior, ScenaTheme } from '@/shared/types/scena.types';
 import { useSettings, useSettingsMutations } from '../../hooks/useSettings';
 import { useSettingsUiStore } from '../../stores/settings.store';
 import styles from './settings-main.module.css';
@@ -25,9 +25,15 @@ function formatCacheBytes(bytes: number): string {
 }
 
 const THEMES: Array<{ value: ScenaTheme; label: string; desc: string }> = [
+  { value: 'light', label: 'Chiaro', desc: 'Soft Paper Gray (FreeTube Light)' },
   { value: 'dark', label: 'Scuro', desc: 'Charcoal Matte (FreeTube Dark)' },
   { value: 'black', label: 'Nero', desc: 'True OLED Black' },
-  { value: 'light', label: 'Chiaro', desc: 'Soft Paper Gray (FreeTube Light)' },
+];
+
+const EXIT_BEHAVIORS: Array<{ value: PlayerExitBehavior; label: string; desc: string }> = [
+  { value: 'mini_player', label: 'Mini-player', desc: 'Riduce il video in basso a destra (trascinabile)' },
+  { value: 'system_pip', label: 'PiP di sistema', desc: 'Apre il Picture-in-Picture del sistema operativo' },
+  { value: 'stop', label: 'Ferma', desc: 'Interrompe e chiude subito la riproduzione' },
 ];
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -41,6 +47,8 @@ const SOURCE_LABELS: Record<string, string> = {
 export function SettingsPage() {
   const theme = useAppShellStore((s) => s.theme);
   const setTheme = useAppShellStore((s) => s.setTheme);
+  const playerExitBehavior = useAppShellStore((s) => s.playerExitBehavior);
+  const setPlayerExitBehavior = useAppShellStore((s) => s.setPlayerExitBehavior);
 
   const overrideDraft = useSettingsUiStore((s) => s.overrideDraft);
   const statusMessage = useSettingsUiStore((s) => s.statusMessage);
@@ -80,7 +88,7 @@ export function SettingsPage() {
           setStartupNotifySupported(Boolean(res.supported));
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }, []);
 
   useEffect(() => {
@@ -97,7 +105,7 @@ export function SettingsPage() {
           }
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }, []);
 
   const historyEnabledMap: Record<string, boolean> = {
@@ -171,7 +179,7 @@ export function SettingsPage() {
   };
 
   useEffect(() => {
-    window.scena?.getCoreUpdateStatus?.().then((st) => setCoreUpdate(st)).catch(() => {});
+    window.scena?.getCoreUpdateStatus?.().then((st) => setCoreUpdate(st)).catch(() => { });
     return window.scena?.onCoreUpdateStatus?.((st) => setCoreUpdate(st));
   }, []);
 
@@ -200,6 +208,9 @@ export function SettingsPage() {
       setOverrideDraft(data.settings.streaming_community_override || '');
       setWpLinkBase(data.settings.watch_party_link_base_url || '');
       setCatalogUrl(data.settings.store_catalog_url || '');
+      if (data.settings.player_exit_behavior) {
+        setPlayerExitBehavior(data.settings.player_exit_behavior);
+      }
       const cb = data.settings.watch_party_custom_broker;
       if (cb) {
         setBrokerHost(cb.host || '');
@@ -207,7 +218,7 @@ export function SettingsPage() {
         setBrokerUser(cb.username || '');
       }
     }
-  }, [data?.settings, setOverrideDraft]);
+  }, [data?.settings, setOverrideDraft, setPlayerExitBehavior]);
 
   const handleSaveLinks = (e: FormEvent) => {
     e.preventDefault();
@@ -219,7 +230,7 @@ export function SettingsPage() {
       return;
     }
     if (cleanCat && !cleanCat.startsWith('https://')) {
-      setLinksNotice('L\'URL del catalogo Store deve iniziare con https://.');
+      setLinksNotice("L'URL del catalogo Store deve iniziare con https://.");
       return;
     }
     updateSettings.mutate(
@@ -260,6 +271,11 @@ export function SettingsPage() {
     updateSettings.mutate({ theme: nextTheme });
   };
 
+  const handleSelectExitBehavior = (nextBehavior: PlayerExitBehavior) => {
+    setPlayerExitBehavior(nextBehavior);
+    updateSettings.mutate({ player_exit_behavior: nextBehavior });
+  };
+
   const handleSaveOverride = (e: FormEvent) => {
     e.preventDefault();
     updateSettings.mutate(
@@ -297,7 +313,7 @@ export function SettingsPage() {
       <section className={`ft-card ${styles.section}`}>
         <h2>Tema interfaccia</h2>
         <p className={styles.helper}>
-          Scegli una delle tre palette ufficiali SCENA ispirate a FreeTube. Il cambio è istantaneo e sincronizzato con la barra superiore.
+          Scegli una delle tre palette ufficiali SCENA (Chiaro, Scuro o Nero OLED). Il cambio è istantaneo.
         </p>
         <div className={styles.themeOptions} role="radiogroup" aria-label="Tema applicazione">
           {THEMES.map((item) => (
@@ -308,6 +324,28 @@ export function SettingsPage() {
               aria-checked={theme === item.value}
               className={`${styles.themeCard} ${theme === item.value ? styles.themeCardActive : ''}`}
               onClick={() => handleSelectTheme(item.value)}
+            >
+              <strong>{item.label}</strong>
+              <span className={styles.themeCardSub}>{item.desc}</span>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section className={`ft-card ${styles.section}`}>
+        <h2>Quando esco dal video</h2>
+        <p className={styles.helper}>
+          Scegli come comportarsi su tutti i moduli (Twitch, YouTube, Sport, Anime, Film &amp; Serie TV) quando cambi pagina senza premere «Chiudi».
+        </p>
+        <div className={styles.themeOptions} role="radiogroup" aria-label="Comportamento uscita dal video">
+          {EXIT_BEHAVIORS.map((item) => (
+            <button
+              key={item.value}
+              type="button"
+              role="radio"
+              aria-checked={playerExitBehavior === item.value}
+              className={`${styles.themeCard} ${playerExitBehavior === item.value ? styles.themeCardActive : ''}`}
+              onClick={() => handleSelectExitBehavior(item.value)}
             >
               <strong>{item.label}</strong>
               <span className={styles.themeCardSub}>{item.desc}</span>
@@ -536,7 +574,7 @@ export function SettingsPage() {
       <section className={`ft-card ${styles.section}`}>
         <h2>Notifiche nuovi episodi all&apos;avvio del PC</h2>
         <p className={styles.helper}>
-          Avvia SCENA in background all&apos;accensione di Windows per controllare i nuovi episodi dei tuoi Bookmark e mostrare una notifica in basso a destra (si chiude automaticamente se non cliccata).
+          Avvia SCENA in background all&apos;accensione di Windows per controllare i nuovi episodi di serie TV e anime <strong>in corso</strong> nei tuoi Bookmark (nessuna notifica per serie già concluse che stai recuperando pian piano).
         </p>
         <div className={styles.row} style={{ flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
           <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: startupNotifySupported ? 'pointer' : 'not-allowed' }}>
@@ -586,7 +624,7 @@ export function SettingsPage() {
         </p>
         <div className={styles.row} style={{ flexWrap: 'wrap' }}>
           <span className={styles.domainBadge}>
-            Versione Core: v{coreUpdate?.currentVersion || '0.1.0'}
+            Versione Core: v{coreUpdate?.currentVersion || '0.1.5'}
           </span>
           <button
             type="button"
