@@ -227,6 +227,37 @@ class StreamingCommunityClient:
                 return by_type[pt]
         return next(iter(by_type.values()), "")
 
+    def _build_exact_image_url(self, images: List[Dict[str, Any]], pref_types: Tuple[str, ...]) -> str:
+        by_type = {}
+        for img in images or []:
+            t = str(img.get("type") or "").lower()
+            fn = str(img.get("filename") or "").strip()
+            if t and fn and t not in by_type:
+                by_type[t] = f"{self._cdn_url}/images/{fn}"
+        for pt in pref_types:
+            if pt in by_type:
+                return by_type[pt]
+        return ""
+
+    @staticmethod
+    def _extract_names_list(raw_list: Any) -> List[str]:
+        out: List[str] = []
+        seen = set()
+        if isinstance(raw_list, dict):
+            raw_list = [raw_list]
+        if not isinstance(raw_list, list):
+            return out
+        for item in raw_list:
+            name = ""
+            if isinstance(item, dict):
+                name = str(item.get("name") or item.get("full_name") or item.get("label") or "").strip()
+            elif isinstance(item, str):
+                name = item.strip()
+            if name and name.lower() not in seen:
+                seen.add(name.lower())
+                out.append(name)
+        return out
+
     def _serialize_title(self, raw: Dict[str, Any]) -> Dict[str, Any]:
         imgs = raw.get("images") or []
         raw_genres = raw.get("genres") or []
@@ -249,7 +280,12 @@ class StreamingCommunityClient:
             "release_date": raw.get("release_date") or raw.get("last_air_date") or "",
             "genres": genres_out,
             "poster_url": self._build_image_url(imgs, ("poster", "cover", "cover_mobile", "background")),
-            "backdrop_url": self._build_image_url(imgs, ("background", "cover", "poster")),
+            "cover_url": self._build_image_url(imgs, ("cover", "background", "cover_mobile", "poster")),
+            "backdrop_url": self._build_image_url(imgs, ("background", "cover", "cover_mobile", "poster")),
+            "logo_url": self._build_exact_image_url(imgs, ("logo",)),
+            "views": int(raw.get("views") or 0),
+            "runtime": int(raw.get("runtime") or 0),
+            "age": raw.get("age"),
         }
 
     def get_filters(self, force: bool = False) -> Dict[str, Any]:
@@ -525,6 +561,211 @@ class StreamingCommunityClient:
             "titles": [self._serialize_title(t) for t in (props.get("titles") or [])],
         }
 
+
+    @staticmethod
+    def _extract_youtube_id(raw_val: Any) -> str:
+        s = str(raw_val or "").strip()
+        if not s:
+            return ""
+        if re.fullmatch(r"[A-Za-z0-9_-]{11}", s):
+            return s
+        m = re.search(r"(?:youtube(?:-nocookie)?\.com/(?:watch\?v=|embed/|shorts/)|youtu\.be/)([A-Za-z0-9_-]{11})", s)
+        if m:
+            return m.group(1)
+        m2 = re.search(r"[?&]v=([A-Za-z0-9_-]{11})", s)
+        return m2.group(1) if m2 else ""
+
+    def _extract_trailers_from_payload(self, *sources: Any) -> List[Dict[str, str]]:
+        out: List[Dict[str, str]] = []
+        seen = set()
+        for src in sources:
+            if not src:
+                continue
+            items = src if isinstance(src, list) else [src]
+            for tr in items:
+                yt_id = ""
+                name = "Trailer"
+                if isinstance(tr, str):
+                    yt_id = self._extract_youtube_id(tr)
+                elif isinstance(tr, dict):
+                    for key in ("youtube_id", "youtubeId", "video_id", "videoId", "yt_id", "key", "url", "embed_url", "src"):
+                        yt_id = self._extract_youtube_id(tr.get(key))
+                        if yt_id:
+                            break
+                    name = str(tr.get("name") or tr.get("title") or "Trailer").strip() or "Trailer"
+                if yt_id and yt_id not in seen:
+                    seen.add(yt_id)
+                    out.append({"youtube_id": yt_id, "name": name})
+        return out
+
+    def _search_youtube_trailer_fallback(self, title: str, year: str = "", is_tv: bool = False) -> List[Dict[str, str]]:
+        clean = str(title or "").strip()
+        if not clean:
+            return []
+        kind_it = "serie tv" if is_tv else "film"
+        queries = [
+            f"{clean} {year} trailer ufficiale italiano".strip(),
+            f"{clean} {kind_it} official trailer".strip(),
+        ]
+        found: List[Dict[str, str]] = []
+        seen = set()
+        for q in queries:
+            if len(found) >= 2:
+                break
+            try:
+                r = requests.get(
+                    f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(q)}",
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+                        "Accept-Language": "it-IT,it;q=0.9,en;q=0.8",
+                    },
+                    timeout=4.5,
+                )
+                if r.status_code != 200 or not r.text:
+                    continue
+                # Cerca prima coppie videoRenderer (videoId + titolo) per scegliere risultati realmente pertinenti
+                vr_matches = re.findall(
+                    r'"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})".*?"title":\{"runs":\[\{"text":"([^"]{1,160})"',
+                    r.text,
+                )
+                for vid, vtitle in vr_matches:
+                    if vid in seen:
+                        continue
+                    t_low = vtitle.lower()
+                    if "trailer" in t_low or "teaser" in t_low or clean.lower()[:6] in t_low:
+                        seen.add(vid)
+                        clean_vt = vtitle.encode("utf-8").decode("unicode_escape", errors="ignore")
+                        found.append({"youtube_id": vid, "name": clean_vt or "Trailer"})
+                        if len(found) >= 2:
+                            break
+                if not found:
+                    for vid in re.findall(r'"videoId":"([A-Za-z0-9_-]{11})"', r.text):
+                        if vid not in seen:
+                            seen.add(vid)
+                            found.append({"youtube_id": vid, "name": "Trailer"})
+                            if len(found) >= 2:
+                                break
+            except Exception:
+                continue
+        return found
+
+    def _fetch_related_titles(self, title_id: int, props: Dict[str, Any], t_raw: Dict[str, Any]) -> List[Dict[str, Any]]:
+        related_raw: List[Dict[str, Any]] = []
+
+        # 1) Cerca nei props Inertia in tutte le chiavi note
+        for cand in (
+            props.get("related"),
+            props.get("relatedTitles"),
+            props.get("related_titles"),
+            props.get("similar"),
+            t_raw.get("related"),
+            t_raw.get("related_titles"),
+        ):
+            if isinstance(cand, list) and cand:
+                related_raw.extend(cand)
+                break
+
+        if not related_raw:
+            sliders = props.get("sliders") or []
+            if isinstance(sliders, list):
+                preferred_sl = next(
+                    (
+                        s for s in sliders
+                        if isinstance(s, dict)
+                        and (s.get("titles") or s.get("data"))
+                        and any(k in str(s.get("name") or s.get("label") or "").lower() for k in ("related", "correlat", "similar", "piacere"))
+                    ),
+                    None,
+                )
+                if preferred_sl is None:
+                    preferred_sl = next((s for s in sliders if isinstance(s, dict) and (s.get("titles") or s.get("data"))), None)
+                if preferred_sl:
+                    related_raw.extend(preferred_sl.get("titles") or preferred_sl.get("data") or [])
+
+        # 2) Prova gli endpoint API dedicati di StreamingCommunity
+        if not related_raw:
+            for ep in (
+                f"{self.base_url()}/api/titles/{int(title_id)}/related",
+                f"{self.base_url()}/it/api/titles/{int(title_id)}/related",
+            ):
+                try:
+                    rr = self.session.get(ep, headers={"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"}, timeout=3.5)
+                    if rr.status_code == 200:
+                        js = rr.json()
+                        if isinstance(js, list) and js:
+                            related_raw.extend(js)
+                            break
+                        if isinstance(js, dict):
+                            arr = js.get("titles") or js.get("related") or js.get("data")
+                            if isinstance(arr, list) and arr:
+                                related_raw.extend(arr)
+                                break
+                except Exception:
+                    continue
+
+        related: List[Dict[str, Any]] = []
+        seen_rel = {int(title_id)}
+        for r in related_raw:
+            if not isinstance(r, dict) or not r.get("id"):
+                continue
+            try:
+                rid = int(r["id"])
+            except Exception:
+                continue
+            if rid in seen_rel:
+                continue
+            seen_rel.add(rid)
+            related.append(self._serialize_title(r))
+            if len(related) >= 18:
+                break
+
+        # 3) Fallback garantito tramite archivio StreamingCommunity per stesso tipo + primo genere
+        if not related and hasattr(self, "get_archive"):
+            media_type = str(t_raw.get("type") or "movie")
+            raw_genres = t_raw.get("genres") or []
+            genre_id = ""
+            for g in raw_genres:
+                if isinstance(g, dict) and (g.get("id") or g.get("name")):
+                    genre_id = str(g.get("id") or g.get("name") or "").strip()
+                    break
+                if isinstance(g, str) and g.strip():
+                    genre_id = g.strip()
+                    break
+            for g_arg in ([genre_id, ""] if genre_id else [""]):
+                try:
+                    arch = self.get_archive(media_type=media_type, genre=g_arg, limit=20)
+                    for item in arch.get("titles") or []:
+                        rid = int(item.get("id") or 0)
+                        if rid and rid not in seen_rel:
+                            seen_rel.add(rid)
+                            related.append(item)
+                            if len(related) >= 18:
+                                break
+                    if related:
+                        break
+                except Exception:
+                    continue
+
+        # 4) Ultimo fallback: titoli dello stesso tipo dalla home di StreamingCommunity
+        if not related:
+            media_type = str(t_raw.get("type") or "movie")
+            try:
+                hm = self.get_home()
+                for sl in hm.get("sliders") or []:
+                    for item in sl.get("titles") or []:
+                        rid = int(item.get("id") or 0)
+                        if rid and rid not in seen_rel and str(item.get("type") or "") == media_type:
+                            seen_rel.add(rid)
+                            related.append(item)
+                            if len(related) >= 18:
+                                break
+                    if len(related) >= 18:
+                        break
+            except Exception:
+                pass
+
+        return related[:18]
+
     def get_title_detail(self, title_id: int, slug: str, season_number: Optional[int] = None) -> Dict[str, Any]:
         path = f"/it/titles/{int(title_id)}-{slug}"
         if season_number is not None:
@@ -553,11 +794,41 @@ class StreamingCommunityClient:
             }
             for ep in (loaded_season.get("episodes") or [])
         ]
+        cast = self._extract_names_list(t_raw.get("main_actors") or t_raw.get("actors") or t_raw.get("cast"))
+        directors = self._extract_names_list(t_raw.get("directors") or t_raw.get("creators"))
+        countries = self._extract_names_list(t_raw.get("countries") or t_raw.get("country"))
+
+        trailers = self._extract_trailers_from_payload(
+            t_raw.get("trailers"),
+            t_raw.get("trailer"),
+            props.get("trailers"),
+            props.get("trailer"),
+            t_raw.get("videos"),
+        )
+        if not trailers:
+            rel_year = ""
+            m_yr = re.search(r"(\d{4})", str(t_raw.get("release_date") or t_raw.get("last_air_date") or ""))
+            if m_yr:
+                rel_year = m_yr.group(1)
+            trailers = self._search_youtube_trailer_fallback(
+                str(t_raw.get("name") or slug.replace("-", " ")),
+                year=rel_year,
+                is_tv=(str(t_raw.get("type") or "") == "tv"),
+            )
+
+        related = self._fetch_related_titles(title_id, props, t_raw)
+
         out = self._serialize_title(t_raw)
         out.update({
             "plot": str(t_raw.get("plot") or ""),
             "status": str(t_raw.get("status") or ""),
             "quality": str(t_raw.get("quality") or ""),
+            "original_name": str(t_raw.get("original_name") or ""),
+            "cast": cast,
+            "directors": directors,
+            "countries": countries,
+            "trailers": trailers,
+            "related": related[:24],
             "seasons": seasons,
             "current_season": int(loaded_season.get("number") or (seasons[0]["number"] if seasons else 0)),
             "episodes": episodes,

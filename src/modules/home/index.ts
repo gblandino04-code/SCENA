@@ -1,1 +1,1 @@
-export { HomePage } from './pages/home-selector';
+export { HomePage } from './pages/home-dashboard/home-dashboard';

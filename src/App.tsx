@@ -103,10 +103,12 @@ function ScenaWorkspace() {
   const { installModule } = useStoreActions();
   const { joinRoom, leaveRoom } = useWatchPartyActions();
   const [pendingDeepLink, setPendingDeepLink] = useState<ParsedWatchPartyDeepLink | null>(null);
+  const [deepLinkNick, setDeepLinkNick] = useState('');
   const [wpModulePrompt, setWpModulePrompt] = useState<WatchPartyMediaCheck | null>(null);
   const [coreUpdate, setCoreUpdate] = useState<ICoreUpdateStatus | null>(null);
   const [coreUpdateDismissed, setCoreUpdateDismissed] = useState(false);
   const isInActiveRoom = Boolean(wpState && wpState.room_code && wpState.status !== 'disconnected');
+  const isWpGuest = Boolean(isInActiveRoom && wpState && !wpState.is_leader);
   const [wpInstallError, setWpInstallError] = useState<string | null>(null);
   const storeOverviewRef = useRef(storeOverview);
 
@@ -223,7 +225,11 @@ function ScenaWorkspace() {
     const handleUrl = (rawUrl: string | null) => {
       if (!rawUrl) return;
       const parsed = parseWatchPartyDeepLink(rawUrl);
-      if (parsed) setPendingDeepLink(parsed);
+      if (parsed) {
+        const saved = String(settingsData?.settings?.watch_party_nickname || '').trim();
+        setDeepLinkNick(saved && saved !== 'Utente' ? saved : '');
+        setPendingDeepLink(parsed);
+      }
     };
     window.scena?.consumeDeepLink?.().then(handleUrl).catch(() => { });
     return window.scena?.onDeepLink?.(handleUrl);
@@ -308,6 +314,35 @@ function ScenaWorkspace() {
     });
   }, [backendReady, navigate, location.pathname, location.search]);
 
+  // WatchParty Ospite: resta sempre confinato alla stanza WatchParty / player del Leader
+  useEffect(() => {
+    if (!backendReady || !isWpGuest) return;
+    const allowed = location.pathname === '/watch-party' || location.pathname === '/player';
+    if (!allowed) {
+      const curPlayerUrl = usePlayerUiStore.getState().activePlayerUrl;
+      navigate(curPlayerUrl || '/watch-party', { replace: true });
+      return;
+    }
+    // Se l'ospite entra in stanza mentre il Leader sta già trasmettendo un contenuto, aprilo subito
+    const cm = wpState?.current_media;
+    if (location.pathname === '/watch-party' && cm?.source && cm?.media_id) {
+      const check = checkWatchPartyMediaAccess(cm, storeOverviewRef.current);
+      if (check.status === 'ready') {
+        navigate(check.playerUrl, { replace: true });
+      } else {
+        setWpInstallError(null);
+        setWpModulePrompt(check);
+      }
+    }
+  }, [
+    backendReady,
+    isWpGuest,
+    location.pathname,
+    wpState?.current_media?.source,
+    wpState?.current_media?.media_id,
+    navigate,
+  ]);
+
   const handleCheckAllUpdates = useCallback(async () => {
     try {
       await Promise.allSettled([
@@ -360,6 +395,9 @@ function ScenaWorkspace() {
       isWatchPartyActive={isInActiveRoom}
       updatingModuleId={installModule.isPending ? String(installModule.variables || '') : ''}
       onCheckAllUpdates={handleCheckAllUpdates}
+      onDownloadCoreUpdate={() => {
+        window.scena?.downloadCoreUpdate?.().catch(() => { });
+      }}
       onInstallCoreUpdate={() => {
         window.scena?.installCoreUpdate?.().catch(() => { });
       }}
@@ -399,10 +437,10 @@ function ScenaWorkspace() {
               {coreUpdate?.status === 'downloaded'
                 ? isInActiveRoom
                   ? 'Aggiornamento scaricato. Il riavvio è sospeso finché sei in una stanza Watch Party.'
-                  : 'L’aggiornamento è stato scaricato ed è pronto per essere installato.'
+                  : 'L’aggiornamento è stato scaricato ed è pronto. Clicca «Installa e riavvia» quando vuoi (non parte mai da solo alla chiusura).'
                 : coreUpdate?.status === 'downloading'
                   ? `Download in corso (${coreUpdate.progress || 0}%)…`
-                  : 'È disponibile una nuova versione dell’app SCENA. Download automatico avviato…'}
+                  : 'È disponibile una nuova versione di SCENA. Scegli «Scarica ora» per iniziare il download oppure «Più tardi» per continuare con la versione attuale.'}
             </p>
 
             {coreUpdate?.status === 'downloading' ? (
@@ -445,8 +483,19 @@ function ScenaWorkspace() {
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button type="button" className="sc-btn-secondary" onClick={() => setCoreUpdateDismissed(true)}>
-                Più tardi
+                {coreUpdate?.status === 'downloading' ? 'Nascondi' : 'Più tardi'}
               </button>
+              {coreUpdate?.status === 'available' ? (
+                <button
+                  type="button"
+                  className="sc-btn-primary"
+                  onClick={() => {
+                    window.scena?.downloadCoreUpdate?.().catch(() => { });
+                  }}
+                >
+                  Scarica ora
+                </button>
+              ) : null}
               {coreUpdate?.status === 'downloaded' ? (
                 <button
                   type="button"
@@ -457,7 +506,7 @@ function ScenaWorkspace() {
                     window.scena?.installCoreUpdate?.().catch(() => { });
                   }}
                 >
-                  Riavvia e aggiorna
+                  Installa e riavvia
                 </button>
               ) : null}
             </div>
@@ -478,44 +527,76 @@ function ScenaWorkspace() {
             zIndex: 9999,
           }}
         >
-          <div className="ft-card" style={{ padding: 24, maxWidth: 440, width: '90%', display: 'grid', gap: 16 }}>
+          <form
+            className="ft-card"
+            style={{ padding: 24, maxWidth: 440, width: '90%', display: 'grid', gap: 14 }}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const target = pendingDeepLink;
+              const chosenNick =
+                deepLinkNick.trim() ||
+                (settingsData?.settings?.watch_party_nickname && settingsData.settings.watch_party_nickname !== 'Utente'
+                  ? settingsData.settings.watch_party_nickname
+                  : 'Partecipante');
+              setPendingDeepLink(null);
+              if (deepLinkNick.trim()) {
+                scenaClient.updateSettings({ watch_party_nickname: chosenNick }).catch(() => { });
+              }
+              if (isInActiveRoom) {
+                try {
+                  await leaveRoom.mutateAsync();
+                } catch {
+                  // procedi comunque con il join della nuova stanza
+                }
+              }
+              joinRoom.mutate({
+                invite: target.invite,
+                nickname: chosenNick,
+              });
+              navigate('/watch-party');
+            }}
+          >
             <h2 style={{ margin: 0, fontSize: 18 }}>
               {isInActiveRoom
                 ? `Uscire dalla stanza attuale ed entrare in quella di ${pendingDeepLink.nick}?`
                 : `Entrare nella stanza di ${pendingDeepLink.nick}?`}
             </h2>
             <p style={{ margin: 0, fontSize: 13, opacity: 0.82 }}>
-              Il link contiene l&apos;invito cifrato della stanza Watch Party. Conferma solo se proviene da un amico fidato.
+              Il link contiene l&apos;invito cifrato della stanza Watch Party. Scegli il tuo nome prima di entrare.
             </p>
+            <label style={{ display: 'grid', gap: 6, fontSize: 12.5, fontWeight: 600 }}>
+              <span>Il tuo nome nella stanza</span>
+              <input
+                type="text"
+                value={deepLinkNick}
+                onChange={(e) => setDeepLinkNick(e.target.value)}
+                placeholder="Inserisci il tuo nome (es. Marco)…"
+                maxLength={32}
+                autoFocus
+                style={{
+                  height: 36,
+                  padding: '0 10px',
+                  borderRadius: 6,
+                  border: '1px solid var(--border-subtle-color)',
+                  backgroundColor: 'var(--search-bar-color)',
+                  color: 'var(--primary-text-color)',
+                  fontSize: 13.5,
+                }}
+              />
+            </label>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button type="button" className="sc-btn-secondary" onClick={() => setPendingDeepLink(null)}>
                 Annulla
               </button>
               <button
-                type="button"
+                type="submit"
                 className="sc-btn-primary"
                 disabled={joinRoom.isPending || leaveRoom.isPending}
-                onClick={async () => {
-                  const target = pendingDeepLink;
-                  setPendingDeepLink(null);
-                  if (isInActiveRoom) {
-                    try {
-                      await leaveRoom.mutateAsync();
-                    } catch {
-                      // procedi comunque con il join della nuova stanza
-                    }
-                  }
-                  joinRoom.mutate({
-                    invite: target.invite,
-                    nickname: settingsData?.settings?.watch_party_nickname || 'Partecipante',
-                  });
-                  navigate('/watch-party');
-                }}
               >
-                {isInActiveRoom ? 'Esci ed entra' : 'Entra'}
+                {isInActiveRoom ? 'Esci ed entra' : 'Entra nella stanza'}
               </button>
             </div>
-          </div>
+          </form>
         </div>
       ) : null}
       {wpModulePrompt ? (
@@ -535,7 +616,7 @@ function ScenaWorkspace() {
           <div className="ft-card" style={{ padding: 24, maxWidth: 460, width: '92%', display: 'grid', gap: 14 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
               <img
-                src={resolveModuleIcon(wpModulePrompt.source, false)}
+                src={['anime', 'sport', 'movies_tv', 'twitch', 'youtube'].includes(wpModulePrompt.source) ? `./icons/${wpModulePrompt.source}.png?v=2` : resolveModuleIcon(wpModulePrompt.source, false)}
                 alt={wpModulePrompt.moduleName}
                 style={{ width: 44, height: 44, borderRadius: 12, objectFit: 'contain' }}
               />

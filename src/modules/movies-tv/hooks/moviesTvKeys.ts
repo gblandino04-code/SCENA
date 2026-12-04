@@ -6,4 +6,6 @@ export const moviesTvKeys = {
   archive: (filters: Record<string, string | number | undefined>) =>
     [...moviesTvKeys.all, 'archive', filters] as const,
   search: (query: string) => [...moviesTvKeys.all, 'search', query] as const,
+  detail: (titleId: number, slug: string, season?: number) =>
+    [...moviesTvKeys.all, 'detail', titleId, slug, season ?? 'default'] as const,
 } as const;

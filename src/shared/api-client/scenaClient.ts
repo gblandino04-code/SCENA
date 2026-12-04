@@ -42,13 +42,16 @@ import type {
   ITwitchVod,
   ITwixySettings,
   IWatchHistoryItem,
+  ISkipSegmentsResponse,
   IWatchHistoryResponse,
   IWatchPartySseMessage,
   IWatchPartyState,
   IYouTubeAuthStatus,
   IYouTubeChannelSummary,
   IYouTubeComment,
+  IYouTubeCommentRepliesResponse,
   IYouTubeCommentsResponse,
+  IYouTubeDownloadOptionsResponse,
   IYouTubeDeviceAuthPoll,
   IYouTubeDeviceAuthStart,
   IYouTubeFreeTubeSettings,
@@ -183,6 +186,20 @@ class ScenaApiClient {
       });
     }
     return window.scena.youtube;
+  }
+
+  public async getYouTubeRecommendedHome(
+    tab: YouTubeContentTab = 'videos',
+    continuation = ''
+  ): Promise<{ ok: true; tab?: string; region?: string; videos: IYouTubeVideo[]; posts?: IYouTubePost[]; continuation?: string; has_more?: boolean }> {
+    const bridge = this.requireYouTubeBridge();
+    if (!bridge.getRecommendedHome) {
+      const fallback = await this.getYouTubeHome(tab);
+      return { ...fallback, continuation: '', has_more: false };
+    }
+    const res = await bridge.getRecommendedHome(tab, continuation);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
   }
 
   public async getYouTubeHome(tab: YouTubeContentTab = 'videos'): Promise<{ ok: true; tab?: string; videos: IYouTubeVideo[]; posts?: IYouTubePost[] }> {
@@ -336,14 +353,56 @@ class ScenaApiClient {
   public async postYouTubeComment(videoId: string, text: string): Promise<{ ok: true; comment: IYouTubeComment }> {
     const bridge = this.requireYouTubeBridge();
     if (!bridge.postVideoComment) {
-      throw new ScenaApiException({
-        ok: false,
-        error_code: 'IPC_UNAVAILABLE',
-        message: 'Invio commenti non disponibile.',
-        retryable: false,
-      });
+      throw new ScenaApiException({ ok: false, error_code: 'IPC_UNAVAILABLE', message: 'Invio commenti non disponibile.', retryable: false });
     }
     const res = await bridge.postVideoComment(videoId, text);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async getYouTubeCommentReplies(videoId: string, commentId: string, continuation = ''): Promise<IYouTubeCommentRepliesResponse> {
+    const bridge = this.requireYouTubeBridge();
+    if (!bridge.getCommentReplies) return { ok: true, video_id: videoId, comment_id: commentId, replies: [] };
+    const res = await bridge.getCommentReplies(videoId, commentId, continuation);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async replyYouTubeComment(videoId: string, commentId: string, replyParams: string, text: string): Promise<{ ok: true; reply: IYouTubeComment }> {
+    const bridge = this.requireYouTubeBridge();
+    if (!bridge.replyToComment) throw new ScenaApiException({ ok: false, error_code: 'IPC_UNAVAILABLE', message: 'Risposta ai commenti non disponibile.', retryable: false });
+    const res = await bridge.replyToComment(videoId, commentId, replyParams, text);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async likeYouTubeComment(videoId: string, commentId: string, likeAction: string, liked: boolean): Promise<{ ok: true; comment_id: string; liked: boolean }> {
+    const bridge = this.requireYouTubeBridge();
+    if (!bridge.likeComment) throw new ScenaApiException({ ok: false, error_code: 'IPC_UNAVAILABLE', message: 'Mi piace ai commenti non disponibile.', retryable: false });
+    const res = await bridge.likeComment(videoId, commentId, likeAction, liked);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async deleteYouTubeComment(
+    videoId: string,
+    commentId: string,
+    deleteAction = '',
+    parentCommentId = ''
+  ): Promise<{ ok: true; comment_id: string; local_only?: boolean }> {
+    const bridge = this.requireYouTubeBridge();
+    if (!bridge.deleteComment) {
+      throw new ScenaApiException({ ok: false, error_code: 'IPC_UNAVAILABLE', message: 'Eliminazione commenti non disponibile.', retryable: false });
+    }
+    const res = await bridge.deleteComment(videoId, commentId, deleteAction, parentCommentId);
+    if (!res.ok) throw new ScenaApiException(res);
+    return res;
+  }
+
+  public async getYouTubeDownloadOptions(videoId: string): Promise<IYouTubeDownloadOptionsResponse> {
+    const bridge = this.requireYouTubeBridge();
+    if (!bridge.getDownloadOptions) throw new ScenaApiException({ ok: false, error_code: 'IPC_UNAVAILABLE', message: 'Funzione download YouTube non disponibile.', retryable: false });
+    const res = await bridge.getDownloadOptions(videoId);
     if (!res.ok) throw new ScenaApiException(res);
     return res;
   }
@@ -753,20 +812,29 @@ class ScenaApiClient {
     return this.request('POST', '/api/v1/bookmarks/mark-seen', { id });
   }
 
-  public updateBookmarkWatched(
-    id: string,
-    delta = 1,
-    markAll = false,
-    reset = false,
-    season?: number
-  ): Promise<IBookmarksResponse> {
-    return this.request('POST', '/api/v1/bookmarks/watched', {
-      id,
-      delta,
-      mark_all: markAll,
-      reset,
-      ...(typeof season === 'number' ? { season } : {}),
-    });
+  public updateBookmarkWatched(id: string, delta = 1, markAll = false, reset = false, season?: number): Promise<IBookmarksResponse> {
+    return this.request('POST', '/api/v1/bookmarks/watched', { id, delta, mark_all: markAll, reset, ...(typeof season === 'number' ? { season } : {}) });
+  }
+
+  public updateBookmarkProgress(
+    payload: { id: string; progress_sec: number; duration_sec: number; season_number?: number | null; episode_number?: number | null; episode_id?: number | null; completed?: boolean; force?: boolean },
+    useKeepalive = false
+  ): Promise<IBookmarksResponse & { updated?: boolean }> {
+    if (useKeepalive && this.isConfigured()) {
+      return fetch(`${this.baseUrl}/api/v1/bookmarks/progress`, {
+        method: 'POST',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json', 'X-Scena-Token': this.token },
+        body: JSON.stringify(payload),
+      })
+        .then((r) => r.json())
+        .catch(() => ({ ok: true, items: [], new_releases_count: 0, last_check_ts: 0, checking: false }));
+    }
+    return this.request('POST', '/api/v1/bookmarks/progress', payload);
+  }
+
+  public setBookmarkWatchedState(id: string, watchedState: 'in_progress' | 'watched'): Promise<IBookmarksResponse> {
+    return this.request('POST', '/api/v1/bookmarks/watched-state', { id, watched_state: watchedState });
   }
 
   /* --- WatchParty --- */
@@ -837,6 +905,26 @@ class ScenaApiClient {
     return () => {
       es.close();
     };
+  }
+
+  /* --- Skip Segments (Intro Skip & SponsorBlock) --- */
+  public getSkipSegments(params: {
+    source: string;
+    mediaId: string;
+    title?: string;
+    season?: number;
+    episode?: number;
+    duration?: number;
+  }): Promise<ISkipSegmentsResponse> {
+    const qs = new URLSearchParams({
+      source: params.source,
+      media_id: params.mediaId,
+    });
+    if (params.title) qs.set('title', params.title);
+    if (params.season && params.season > 0) qs.set('season', String(params.season));
+    if (params.episode && params.episode > 0) qs.set('episode', String(params.episode));
+    if (params.duration && params.duration > 0) qs.set('duration', String(Math.round(params.duration)));
+    return this.request('GET', `/api/v1/skip-segments?${qs.toString()}`);
   }
 
   /* --- Cronologia visualizzazioni per app --- */
@@ -926,7 +1014,7 @@ class ScenaApiClient {
 
   public getStoreModuleIconUrl(moduleId: string): string {
     if (!this.isConfigured() || !moduleId) return '';
-    return `${this.baseUrl}/api/v1/store/icon?id=${encodeURIComponent(moduleId)}&token=${encodeURIComponent(this.token)}`;
+    return `${this.baseUrl}/api/v1/store/icon?id=${encodeURIComponent(moduleId)}&token=${encodeURIComponent(this.token)}&v=2`;
   }
 
   public getGenericModuleHome(moduleId: string): Promise<{ ok: true; items: Array<Record<string, unknown>> }> {
@@ -943,3 +1031,4 @@ class ScenaApiClient {
 }
 
 export const scenaClient = new ScenaApiClient();
+

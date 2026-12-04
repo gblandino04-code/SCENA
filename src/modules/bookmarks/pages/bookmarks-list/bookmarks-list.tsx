@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, BellRing, Pin, PinOff, Play, Radio, RefreshCw, Star, Trash2, Users } from 'lucide-react';
+import { Bell, BellRing, Check, Pin, PinOff, Play, Radio, RefreshCw, RotateCcw, Star, Trash2, Users } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { buildPlayerUrl } from '@/modules/player';
 import { scenaClient } from '@/shared/api-client/scenaClient';
@@ -12,13 +12,14 @@ import { type BookmarkFilterTab, useBookmarksUiStore } from '../../stores/bookma
 import styles from './bookmarks-list.module.css';
 
 const FILTER_TABS: Array<{ id: BookmarkFilterTab; label: string }> = [
-  { id: 'all', label: 'Tutti' },
+  { id: 'all', label: 'In corso' },
   { id: 'anime', label: 'Anime' },
   { id: 'movies', label: 'Film' },
   { id: 'tv', label: 'Serie TV' },
   { id: 'sport', label: 'Sport' },
   { id: 'twitch', label: 'Twitch' },
   { id: 'youtube', label: 'YouTube' },
+  { id: 'watched', label: 'Visti' },
 ];
 
 function isTvBookmark(item: IBookmarkItem): boolean {
@@ -30,7 +31,13 @@ function isTvBookmark(item: IBookmarkItem): boolean {
   return false;
 }
 
+function isWatchedBookmark(item: IBookmarkItem): boolean {
+  return item.watched_state === 'watched';
+}
+
 function matchesTab(item: IBookmarkItem, tab: BookmarkFilterTab): boolean {
+  if (tab === 'watched') return isWatchedBookmark(item);
+  if (isWatchedBookmark(item)) return false;
   if (tab === 'all') return true;
   if (tab === 'anime') return item.source === 'anime';
   if (tab === 'tv') return isTvBookmark(item);
@@ -51,7 +58,7 @@ export function BookmarksPage() {
   const setActiveTab = useBookmarksUiStore((s) => s.setActiveTab);
 
   const { data, isLoading, error, refetch } = useBookmarks();
-  const { upsert, remove, togglePin, checkNow, markSeen, updateWatched } = useBookmarkMutations();
+  const { upsert, remove, togglePin, checkNow, markSeen, updateWatched, setWatchedState } = useBookmarkMutations();
 
   const twitchFavsQuery = useQuery({
     queryKey: ['twitch', 'favorites'],
@@ -89,13 +96,14 @@ export function BookmarksPage() {
   };
 
   const tabCounts: Record<BookmarkFilterTab, number> = {
-    all: items.length,
+    all: items.filter((it) => matchesTab(it, 'all')).length,
     anime: items.filter((it) => matchesTab(it, 'anime')).length,
     movies: items.filter((it) => matchesTab(it, 'movies')).length,
     tv: items.filter((it) => matchesTab(it, 'tv')).length,
     sport: items.filter((it) => matchesTab(it, 'sport')).length,
     twitch: items.filter((it) => matchesTab(it, 'twitch')).length + allLiveFavorites.length,
     youtube: items.filter((it) => matchesTab(it, 'youtube')).length,
+    watched: items.filter((it) => matchesTab(it, 'watched')).length,
   };
 
   const filtered = items
@@ -126,25 +134,88 @@ export function BookmarksPage() {
     );
   };
 
-  const handleWatch = (item: IBookmarkItem) => {
-    const isEpisodic = item.source === 'anime' || isTvBookmark(item);
-    if (item.has_new_release && !isEpisodic) {
-      markSeen.mutate(item.id);
+  const resolveNextEpisodeInfo = (item: IBookmarkItem) => {
+    const isTv = isTvBookmark(item);
+    const isEpisodic = item.source === 'anime' || isTv;
+    const extra = item.extra || {};
+    const trackedSeason = Math.max(1, item.tracked_season || Number(extra.seasonNumber || 1) || 1);
+    const knownEps = Math.max(0, item.known_episodes || 0);
+    const watchedEps = Math.max(0, item.watched_episodes ?? 0);
+    const curEp = item.current_episode;
+
+    if (!isEpisodic) {
+      return {
+        isEpisodic: false,
+        season: undefined as number | undefined,
+        episode: undefined as number | undefined,
+        episodeId: undefined as number | undefined,
+        startPosSec: !isWatchedBookmark(item) && item.progress_sec > 3 ? item.progress_sec : 0,
+      };
     }
-    const params = new URLSearchParams({
-      source: item.source,
-      mediaId: item.media_id,
-      title: item.title,
-    });
+
+    // Primo episodio non visto: es. S2 5/6 -> episodio 6
+    const nextUnseenEp =
+      knownEps > 0
+        ? watchedEps < knownEps
+          ? watchedEps + 1
+          : knownEps
+        : watchedEps > 0
+          ? watchedEps + 1
+          : 1;
+
+    // Se l'utente ha gia iniziato proprio questo episodio (es. S2 E6 a 3:00), riprendi da quel minutaggio!
+    const epKey = `s${trackedSeason}:e${nextUnseenEp}`;
+    const epProg = item.episode_progress?.[epKey];
+    const isSameAsCurrent =
+      curEp &&
+      (curEp.season || trackedSeason) === trackedSeason &&
+      curEp.episode === nextUnseenEp;
+
+    let startSec = 0;
+    let epId: number | undefined = undefined;
+    if (!isWatchedBookmark(item)) {
+      if (epProg && !epProg.completed && epProg.progress_sec > 3) {
+        startSec = epProg.progress_sec;
+      } else if (isSameAsCurrent && item.progress_sec > 3) {
+        startSec = item.progress_sec;
+      }
+      if (isSameAsCurrent && curEp?.episode_id) {
+        epId = curEp.episode_id;
+      } else if (
+        Number(extra.seasonNumber || trackedSeason) === trackedSeason &&
+        Number(extra.episodeNumber || 0) === nextUnseenEp &&
+        extra.episodeId
+      ) {
+        epId = Number(extra.episodeId);
+      }
+    }
+
+    return {
+      isEpisodic: true,
+      season: trackedSeason,
+      episode: nextUnseenEp,
+      episodeId: epId,
+      startPosSec: startSec,
+    };
+  };
+
+  const handleWatch = (item: IBookmarkItem) => {
+    const isTv = isTvBookmark(item);
+    const info = resolveNextEpisodeInfo(item);
+    if (item.has_new_release && !info.isEpisodic) markSeen.mutate(item.id);
+    const extra = item.extra || {};
+    const mediaId =
+      item.source === 'anime' && info.episode
+        ? `${item.slug || item.media_id.split(':')[0]}:${info.episode}`
+        : item.media_id;
+    const params = new URLSearchParams({ source: item.source, mediaId, title: item.title });
     if (item.slug) params.set('slug', item.slug);
     if (item.cover_url) params.set('coverUrl', item.cover_url);
-    if (item.progress_sec > 0) params.set('startPosSec', String(item.progress_sec));
-    const extra = item.extra || {};
+    if (info.startPosSec > 0) params.set('startPosSec', String(info.startPosSec));
     if (extra.type) params.set('mediaType', String(extra.type));
-    const effectiveSeason = item.tracked_season || extra.seasonNumber;
-    if (effectiveSeason && isTvBookmark(item)) params.set('seasonNumber', String(effectiveSeason));
-    if (extra.episodeId) params.set('episodeId', String(extra.episodeId));
-    if (extra.episodeNumber) params.set('episodeNumber', String(extra.episodeNumber));
+    if (info.season && isTv) params.set('seasonNumber', String(info.season));
+    if (info.episodeId) params.set('episodeId', String(info.episodeId));
+    if (info.episode) params.set('episodeNumber', String(info.episode));
     if (extra.lang) params.set('lang', String(extra.lang));
     if (extra.sportType) params.set('sportType', String(extra.sportType));
     if (extra.vodId) params.set('vodId', String(extra.vodId));
@@ -353,6 +424,23 @@ export function BookmarksPage() {
                 ? Math.max(0, item.unseen_episodes)
                 : Math.max(0, knownEps - watchedEps);
             const isPinned = Boolean(item.pinned);
+            const isWatched = isWatchedBookmark(item);
+            const nextInfo = resolveNextEpisodeInfo(item);
+            const watchBtnLabel = isWatched
+              ? 'Riguarda'
+              : showEpTracker && nextInfo.episode
+                ? nextInfo.startPosSec > 3
+                  ? isTv
+                    ? `Continua S${nextInfo.season || trackedSeason} · E${nextInfo.episode} (${formatDuration(nextInfo.startPosSec)})`
+                    : `Continua Ep. ${nextInfo.episode} (${formatDuration(nextInfo.startPosSec)})`
+                  : unseenEps > 0 || watchedEps > 0
+                    ? isTv
+                      ? `Continua S${nextInfo.season || trackedSeason} · E${nextInfo.episode}`
+                      : `Continua Ep. ${nextInfo.episode}`
+                    : 'Guarda'
+                : nextInfo.startPosSec > 3
+                  ? `Riprendi (${formatDuration(nextInfo.startPosSec)})`
+                  : 'Guarda';
 
             return (
               <article key={item.id} className={`ft-card ${styles.row} ${isPinned ? styles.rowPinned : ''}`}>
@@ -434,7 +522,11 @@ export function BookmarksPage() {
                           {knownEps > 0 ? ' ep.' : ' visti'}
                         </span>
                         <span className={unseenEps > 0 ? styles.epStatusNew : styles.epStatusZero}>
-                          {unseenEps > 0 ? `+${unseenEps} da vedere` : '0 nuovi'}
+                          {unseenEps > 0
+                            ? `+${unseenEps} da vedere`
+                            : item.series_status === 'ongoing' && knownEps > 0
+                              ? 'In attesa di nuovi episodi'
+                              : '0 nuovi'}
                         </span>
                         <div className={styles.epBtnGroup}>
                           {watchedEps > 0 ? (
@@ -502,9 +594,19 @@ export function BookmarksPage() {
                       {item.track_releases ? 'Tracking' : 'Segui uscite'}
                     </button>
                   ) : null}
+                  <button
+                    type="button"
+                    className="sc-btn-secondary"
+                    onClick={() => setWatchedState.mutate({ id: item.id, watchedState: isWatched ? 'in_progress' : 'watched' })}
+                    title={isWatched ? 'Riporta nei contenuti in corso' : 'Segna come Visto (sposta nella scheda Visti)'}
+                    aria-label={isWatched ? 'Riporta in corso' : 'Segna come Visto'}
+                    style={isWatched ? { height: 34, padding: '0 10px', fontSize: 12 } : { height: 34, minWidth: 34, padding: '0 9px', fontWeight: 700 }}
+                  >
+                    {isWatched ? <><RotateCcw size={13} />Riporta in corso</> : <><Check size={14} />V</>}
+                  </button>
                   <button type="button" className="sc-btn-primary" onClick={() => handleWatch(item)}>
                     <Play size={14} />
-                    Guarda
+                    {watchBtnLabel}
                   </button>
                   <button
                     type="button"

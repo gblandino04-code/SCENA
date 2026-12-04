@@ -205,5 +205,37 @@ export function useBookmarkMutations() {
     },
   });
 
-  return { upsert, remove, togglePin, checkNow, markSeen, updateWatched };
+  const setWatchedState = useMutation({
+    mutationFn: (payload: { id: string; watchedState: 'in_progress' | 'watched' }) =>
+      scenaClient.setBookmarkWatchedState(payload.id, payload.watchedState),
+    onMutate: async (payload) => {
+      await queryClient.cancelQueries({ queryKey: bookmarkKeys.list() });
+      const prev = queryClient.getQueryData<IBookmarksResponse>(bookmarkKeys.list());
+      if (prev) {
+        const nowSec = Math.floor(Date.now() / 1000);
+        const nextItems = prev.items.map((it) =>
+          it.id === payload.id
+            ? {
+                ...it,
+                watched_state: payload.watchedState,
+                completed_at: payload.watchedState === 'watched' ? nowSec : null,
+                notify_new_release: payload.watchedState === 'watched' ? false : it.notify_new_release,
+                updated_at: nowSec,
+              }
+            : it
+        );
+        queryClient.setQueryData<IBookmarksResponse>(bookmarkKeys.list(), { ...prev, items: nextItems });
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) queryClient.setQueryData<IBookmarksResponse>(bookmarkKeys.list(), ctx.prev);
+    },
+    onSuccess: (data) => {
+      if (data && Array.isArray(data.items)) queryClient.setQueryData<IBookmarksResponse>(bookmarkKeys.list(), data);
+      else queryClient.invalidateQueries({ queryKey: bookmarkKeys.all });
+    },
+  });
+
+  return { upsert, remove, togglePin, checkNow, markSeen, updateWatched, setWatchedState };
 }

@@ -1,0 +1,1789 @@
+/**
+ * SCENA Electron Main Process
+ * - Avvia il backend Python 3.12 su 127.0.0.1:0 con token segreto 256-bit
+ * - Sblocca autoplay audio Chromium per stream Twitch/HLS
+ * - Instrada i flussi YouTube (HLS, MP4 e split adaptive) tramite proxy locale con supporto Range
+ */
+
+const { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, Notification, screen, session, shell } = require('electron');
+const { spawn, spawnSync } = require('child_process');
+const crypto = require('crypto');
+const fs = require('fs');
+const http = require('http');
+const https = require('https');
+const os = require('os');
+const path = require('path');
+
+let autoUpdater = null;
+try {
+  ({ autoUpdater } = require('electron-updater'));
+} catch (_) {
+  autoUpdater = null;
+}
+
+const PROJECT_ROOT = path.resolve(__dirname, '..');
+const BACKEND_TOKEN = crypto.randomBytes(32).toString('hex');
+const CONTROL_TOKEN = crypto.randomBytes(24).toString('hex');
+const STARTED_IN_BACKGROUND = process.argv.includes('--background');
+let controlServer = null;
+let controlPort = 0;
+let rendererReady = false;
+let ytNativePipActive = false;
+let ytNativePipSilentExit = false;
+let ytNativePipWatchdog = null;
+let backgroundExitTimer = null;
+let releaseNotifyTimer = null;
+const notifiedReleaseKeys = new Set();
+
+if (process.platform === 'win32') {
+  try {
+    app.setAppUserModelId('app.scena.desktop');
+  } catch (_) { }
+}
+
+let cachedYouTubeService = null;
+let cachedYouTubePath = '';
+
+function resolvePortableBaseDir() {
+  if (process.env.PORTABLE_EXECUTABLE_DIR && String(process.env.PORTABLE_EXECUTABLE_DIR).trim()) {
+    return path.join(String(process.env.PORTABLE_EXECUTABLE_DIR).trim(), 'SCENA_Data');
+  }
+  if (process.env.SCENA_PORTABLE === '1') {
+    const base = app.isPackaged ? path.dirname(process.execPath) : PROJECT_ROOT;
+    return path.join(base, 'SCENA_Data');
+  }
+  if (app.isPackaged) {
+    const exeDir = path.dirname(process.execPath);
+    if (fs.existsSync(path.join(exeDir, 'portable.flag')) || fs.existsSync(path.join(exeDir, 'SCENA_Data'))) {
+      return path.join(exeDir, 'SCENA_Data');
+    }
+  }
+  return '';
+}
+
+const PORTABLE_BASE_DIR = resolvePortableBaseDir();
+const IS_PORTABLE_MODE = Boolean(PORTABLE_BASE_DIR);
+
+if (IS_PORTABLE_MODE) {
+  try {
+    const profileDir = path.join(PORTABLE_BASE_DIR, 'electron_profile');
+    fs.mkdirSync(profileDir, { recursive: true });
+    app.setPath('userData', profileDir);
+  } catch (_) { }
+}
+
+function getRuntimePaths() {
+  const isPackaged = Boolean(app.isPackaged);
+  const resourcesDir = isPackaged ? process.resourcesPath : PROJECT_ROOT;
+  const userBase = IS_PORTABLE_MODE ? PORTABLE_BASE_DIR : isPackaged ? app.getPath('userData') : PROJECT_ROOT;
+  const dataDir = path.join(userBase, 'data');
+  const modulesDir = process.env.SCENA_MODULES_DIR
+    ? path.resolve(process.env.SCENA_MODULES_DIR)
+    : isPackaged || IS_PORTABLE_MODE
+      ? path.join(userBase, 'modules')
+      : path.join(dataDir, 'modules');
+  const configPath = path.join(userBase, 'config.local.json');
+  const bundledExeCandidates = [
+    path.join(resourcesDir, 'backend', 'scena_backend', 'scena_backend.exe'),
+    path.join(resourcesDir, 'backend', 'scena_backend.exe'),
+  ];
+  const backendExe = bundledExeCandidates.find((p) => fs.existsSync(p)) || '';
+  const binDir = path.join(resourcesDir, 'bin');
+  return { isPackaged, isPortable: IS_PORTABLE_MODE, resourcesDir, dataDir, modulesDir, configPath, backendExe, binDir };
+}
+
+function loadYouTubeModule(forceReload = false) {
+  const rp = getRuntimePaths();
+  let resolvedEntry = '';
+  const devSrcEntry = !app.isPackaged ? path.join(PROJECT_ROOT, 'modules_src', 'youtube', 'youtube_service.js') : '';
+  const activeFile = path.join(rp.modulesDir, 'youtube', 'active.json');
+
+  try {
+    if (devSrcEntry && fs.existsSync(devSrcEntry)) {
+      resolvedEntry = devSrcEntry;
+    } else {
+      if (!fs.existsSync(activeFile)) {
+        cachedYouTubeService = null;
+        cachedYouTubePath = '';
+        return null;
+      }
+      const activeMeta = JSON.parse(fs.readFileSync(activeFile, 'utf-8'));
+      const ver = String(activeMeta?.active || '').trim();
+      if (!ver) return null;
+      const modDir = path.join(rp.modulesDir, 'youtube', ver);
+      const mfPath = path.join(modDir, 'manifest.json');
+      if (!fs.existsSync(mfPath)) return null;
+      const mf = JSON.parse(fs.readFileSync(mfPath, 'utf-8'));
+      const entryRel = String(mf?.entry?.electron || 'youtube_service.js').trim();
+      resolvedEntry = path.resolve(modDir, entryRel);
+      if (!resolvedEntry.startsWith(path.resolve(modDir) + path.sep) || !fs.existsSync(resolvedEntry)) {
+        return null;
+      }
+    }
+    if (!forceReload && cachedYouTubeService && cachedYouTubePath === resolvedEntry) {
+      return cachedYouTubeService;
+    }
+    try {
+      delete require.cache[require.resolve(resolvedEntry)];
+    } catch (_) { }
+    const svc = require(resolvedEntry);
+    if (svc && typeof svc.setYoutubeiLoader === 'function') {
+      svc.setYoutubeiLoader(() => import('youtubei.js'));
+    }
+    cachedYouTubeService = svc;
+    cachedYouTubePath = resolvedEntry;
+    return svc;
+  } catch (_) {
+    cachedYouTubeService = null;
+    cachedYouTubePath = '';
+    return null;
+  }
+}
+
+function callYouTubeModule(method, ...args) {
+  const svc = loadYouTubeModule();
+  if (!svc || typeof svc[method] !== 'function') {
+    return {
+      ok: false,
+      error_code: 'MODULE_NOT_INSTALLED',
+      message: 'Installa o aggiorna il modulo YouTube dallo Store per usare questa funzione.',
+      retryable: false,
+    };
+  }
+  return svc[method](...args);
+}
+
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
+let mainWindow = null;
+let pyProc = null;
+let backendReadyPromise = null;
+let backendInfo = null;
+let pendingDeepLinkUrl = null;
+let watchPartyActive = false;
+let coreUpdateTimer = null;
+let coreUpdateState = {
+  status: 'idle',
+  currentVersion: app.getVersion() || '0.1.0',
+  availableVersion: '',
+  progress: 0,
+  message: '',
+  releaseNotes: '',
+  releaseName: '',
+  releaseDate: '',
+};
+
+function formatReleaseNotes(raw) {
+  if (!raw) return '';
+  let text = '';
+  if (typeof raw === 'string') {
+    text = raw;
+  } else if (Array.isArray(raw)) {
+    text = raw
+      .map((entry) => {
+        if (!entry) return '';
+        if (typeof entry === 'string') return entry;
+        const ver = entry.version ? `v${entry.version}\n` : '';
+        return `${ver}${String(entry.note || '')}`;
+      })
+      .filter(Boolean)
+      .join('\n\n');
+  }
+  return text
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
+    .replace(/<li[^>]*>/gi, '• ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function broadcastCoreUpdateState(patch) {
+  coreUpdateState = {
+    ...coreUpdateState,
+    currentVersion: app.getVersion() || '0.1.0',
+    ...patch,
+  };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('scena:core-update-status', coreUpdateState);
+  }
+}
+
+function isWatchPartyActiveAsync() {
+  if (watchPartyActive) return Promise.resolve(true);
+  if (!backendInfo || !backendInfo.port || !backendInfo.token) {
+    return Promise.resolve(false);
+  }
+  return new Promise((resolve) => {
+    const req = http.get(
+      {
+        hostname: '127.0.0.1',
+        port: backendInfo.port,
+        path: '/api/v1/watchparty/state',
+        headers: { 'X-Scena-Token': backendInfo.token },
+        timeout: 1500,
+      },
+      (res) => {
+        let body = '';
+        res.on('data', (chunk) => {
+          body += chunk.toString('utf-8');
+        });
+        res.on('end', () => {
+          try {
+            const parsed = JSON.parse(body);
+            resolve(Boolean(parsed && parsed.room_code && parsed.status && parsed.status !== 'disconnected'));
+          } catch (_) {
+            resolve(false);
+          }
+        });
+      }
+    );
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
+
+function setupCoreAutoUpdater() {
+  if (IS_PORTABLE_MODE) {
+    broadcastCoreUpdateState({
+      status: 'dev',
+      message: `Modalità Portable attiva (dati salvati in ${PORTABLE_BASE_DIR}).`,
+    });
+    return;
+  }
+  if (!app.isPackaged || !autoUpdater) {
+    broadcastCoreUpdateState({
+      status: 'dev',
+      message: 'Auto-updater attivo solo nella build installata (.exe).',
+    });
+    return;
+  }
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = false;
+  autoUpdater.allowPrerelease = false;
+
+  autoUpdater.on('checking-for-update', () => {
+    broadcastCoreUpdateState({ status: 'checking', message: 'Controllo aggiornamenti SCENA…' });
+  });
+  autoUpdater.on('update-available', (info) => {
+    const ver = String(info?.version || '');
+    const notes = formatReleaseNotes(info?.releaseNotes);
+    broadcastCoreUpdateState({
+      status: 'available',
+      availableVersion: ver,
+      progress: 0,
+      releaseNotes: notes || coreUpdateState.releaseNotes,
+      releaseName: String(info?.releaseName || (ver ? `SCENA v${ver}` : '')),
+      releaseDate: String(info?.releaseDate || ''),
+      message: ver
+        ? `Nuova versione SCENA ${ver} disponibile. Scegli «Scarica ora» per iniziare il download.`
+        : 'Aggiornamento disponibile. Scegli «Scarica ora» per iniziare il download.',
+    });
+  });
+  autoUpdater.on('download-progress', (prog) => {
+    const pct = Math.max(0, Math.min(100, Math.round(Number(prog?.percent || 0))));
+    broadcastCoreUpdateState({
+      status: 'downloading',
+      progress: pct,
+      message: `Download aggiornamento SCENA (${pct}%)…`,
+    });
+  });
+  autoUpdater.on('update-downloaded', (info) => {
+    const ver = String(info?.version || coreUpdateState.availableVersion || '');
+    const notes = formatReleaseNotes(info?.releaseNotes);
+    broadcastCoreUpdateState({
+      status: 'downloaded',
+      availableVersion: ver,
+      progress: 100,
+      releaseNotes: notes || coreUpdateState.releaseNotes,
+      releaseName: String(info?.releaseName || coreUpdateState.releaseName || (ver ? `SCENA v${ver}` : '')),
+      releaseDate: String(info?.releaseDate || coreUpdateState.releaseDate || ''),
+      message: ver
+        ? `SCENA ${ver} scaricato e pronto. Clicca «Installa e riavvia» quando vuoi (nessuna installazione automatica alla chiusura).`
+        : 'Aggiornamento scaricato e pronto. Clicca «Installa e riavvia» quando vuoi.',
+    });
+  });
+  autoUpdater.on('update-not-available', () => {
+    broadcastCoreUpdateState({
+      status: 'not-available',
+      availableVersion: '',
+      progress: 0,
+      releaseNotes: '',
+      releaseName: '',
+      releaseDate: '',
+      message: 'SCENA è già aggiornato all’ultima versione.',
+    });
+  });
+  autoUpdater.on('error', (err) => {
+    broadcastCoreUpdateState({
+      status: 'error',
+      message: err?.message ? `Controllo aggiornamenti non riuscito: ${err.message}` : 'Errore controllo aggiornamenti.',
+    });
+  });
+
+  setTimeout(() => {
+    autoUpdater.checkForUpdates().catch(() => { });
+  }, 3_500);
+  coreUpdateTimer = setInterval(() => {
+    autoUpdater.checkForUpdates().catch(() => { });
+  }, 6 * 60 * 60 * 1000);
+}
+
+function extractWatchPartyDeepLink(argv) {
+  if (!Array.isArray(argv)) return null;
+  const hit = argv.find(
+    (arg) => typeof arg === 'string' && arg.length <= 420 && arg.trim().toLowerCase().startsWith('scena://wp/')
+  );
+  return hit ? hit.trim() : null;
+}
+
+function registerDeepLinkProtocol() {
+  if (process.defaultApp && process.argv.length >= 2) {
+    app.setAsDefaultProtocolClient('scena', process.execPath, [path.resolve(process.argv[1])]);
+  } else {
+    app.setAsDefaultProtocolClient('scena');
+  }
+}
+
+function dispatchDeepLink(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string' || rawUrl.length > 420) return;
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
+    pendingDeepLinkUrl = null;
+    mainWindow.webContents.send('scena:deep-link', rawUrl);
+  } else {
+    pendingDeepLinkUrl = rawUrl;
+  }
+}
+
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+  app.quit();
+} else {
+  pendingDeepLinkUrl = extractWatchPartyDeepLink(process.argv);
+  app.on('second-instance', (_event, commandLine) => {
+    const url = extractWatchPartyDeepLink(commandLine);
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+    if (url) dispatchDeepLink(url);
+  });
+}
+
+function emitStartupStatus(message, progress) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('scena:startup-status', { message, progress });
+  }
+}
+
+function wrapBackendMediaProxy(rawUrl, kind = 'media') {
+  if (!rawUrl || !backendInfo || typeof rawUrl !== 'string') return rawUrl;
+  const mediaBase = backendInfo.mediaBaseUrl || backendInfo.baseUrl;
+  if (rawUrl.startsWith(backendInfo.baseUrl) || rawUrl.startsWith(mediaBase)) return rawUrl;
+  if (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) return rawUrl;
+
+  const endpoint = kind === 'hls' ? '/api/v1/proxy/hls' : '/api/v1/proxy/media';
+  const params = new URLSearchParams({
+    url: rawUrl,
+    referer: 'https://www.youtube.com/',
+    origin: 'https://www.youtube.com',
+    token: backendInfo.token,
+  });
+  return `${mediaBase}${endpoint}?${params.toString()}`;
+}
+
+function startBackend() {
+  if (backendReadyPromise) return backendReadyPromise;
+
+  backendReadyPromise = new Promise((resolve, reject) => {
+    const rp = getRuntimePaths();
+    process.env.SCENA_DATA_DIR = rp.dataDir;
+    emitStartupStatus('Avvio backend SCENA locale…', 25);
+
+    const pathSep = process.platform === 'win32' ? ';' : ':';
+    const nextPath = fs.existsSync(rp.binDir)
+      ? `${rp.binDir}${pathSep}${process.env.PATH || ''}`
+      : process.env.PATH || '';
+
+    const env = {
+      ...process.env,
+      PATH: nextPath,
+      SCENA_BACKEND_TOKEN: BACKEND_TOKEN,
+      SCENA_DATA_DIR: rp.dataDir,
+      SCENA_MODULES_DIR: rp.modulesDir,
+      SCENA_CONFIG_PATH: rp.configPath,
+      SCENA_RESOURCES_DIR: rp.resourcesDir,
+      SCENA_CORE_VERSION: app.getVersion() || '0.1.0',
+      PYTHONUNBUFFERED: '1',
+    };
+
+    const useBundledExe = Boolean(rp.backendExe && (rp.isPackaged || process.env.SCENA_USE_BUNDLED_BACKEND === '1'));
+    const spawnCmd = useBundledExe ? rp.backendExe : 'python';
+    const spawnArgs = useBundledExe ? [] : ['-m', 'backend.server'];
+    const spawnCwd = useBundledExe ? path.dirname(rp.backendExe) : PROJECT_ROOT;
+
+    pyProc = spawn(spawnCmd, spawnArgs, {
+      cwd: spawnCwd,
+      env,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    let stdoutBuf = '';
+    let stderrBuf = '';
+    let settled = false;
+
+    const timeoutMs = useBundledExe ? 28000 : 18000;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error(`Timeout avvio backend (${Math.round(timeoutMs / 1000)}s). ${stderrBuf.trim()}`));
+      }
+    }, timeoutMs);
+
+    pyProc.stdout.on('data', (chunk) => {
+      if (settled) return;
+      stdoutBuf += chunk.toString('utf-8');
+      const nl = stdoutBuf.indexOf('\n');
+      if (nl >= 0) {
+        clearTimeout(timer);
+        const line = stdoutBuf.slice(0, nl).trim();
+        try {
+          const hs = JSON.parse(line);
+          const host = hs.host || '127.0.0.1';
+          backendInfo = {
+            baseUrl: `http://${host}:${hs.port}`,
+            mediaBaseUrl: `http://${host}:${hs.media_port || hs.port}`,
+            port: hs.port,
+            mediaPort: hs.media_port || hs.port,
+            token: BACKEND_TOKEN,
+            python: hs.python || '3.12',
+          };
+          settled = true;
+          emitStartupStatus('Connessione ai servizi locali…', 85);
+          writeRemoteControlState();
+          resolve(backendInfo);
+        } catch (err) {
+          settled = true;
+          reject(new Error(`Handshake backend non valido: ${line}`));
+        }
+      }
+    });
+
+    pyProc.stderr.on('data', (chunk) => {
+      stderrBuf += chunk.toString('utf-8');
+    });
+
+    pyProc.on('error', (err) => {
+      if (!settled) {
+        clearTimeout(timer);
+        settled = true;
+        reject(new Error(`Impossibile avviare python: ${err.message}`));
+      }
+    });
+
+    pyProc.on('exit', (code) => {
+      if (!settled) {
+        clearTimeout(timer);
+        settled = true;
+        reject(new Error(`Backend Python terminato (codice ${code}): ${stderrBuf.trim()}`));
+      }
+    });
+  });
+
+  return backendReadyPromise;
+}
+
+function stopBackend(syncTreeKill = false) {
+  if (pyProc) {
+    const pid = pyProc.pid;
+    try {
+      if (process.platform === 'win32' && pid && syncTreeKill) {
+        spawnSync('taskkill', ['/F', '/T', '/PID', String(pid)], {
+          windowsHide: true,
+          timeout: 4500,
+        });
+      } else if (!pyProc.killed) {
+        pyProc.kill();
+        if (process.platform === 'win32' && pid) {
+          spawn('taskkill', ['/F', '/T', '/PID', String(pid)], {
+            windowsHide: true,
+            stdio: 'ignore',
+          });
+        }
+      }
+    } catch (_) { }
+  }
+  pyProc = null;
+}
+
+const activeYtDownloads = new Map();
+
+function findFfmpegBinary() {
+  const rp = getRuntimePaths();
+  const exeName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+  const candidates = [
+    path.join(rp.binDir, exeName),
+    path.join(rp.dataDir, 'bin', exeName),
+    path.join(rp.modulesDir, 'youtube', 'bin', exeName),
+    path.join(rp.modulesDir, 'twitch', 'bin', exeName),
+    path.join(rp.resourcesDir, exeName),
+    path.join(PROJECT_ROOT, 'build_assets', 'bin', exeName),
+    path.join(PROJECT_ROOT, 'vendor', 'ffmpeg', exeName),
+    path.join(PROJECT_ROOT, 'vendor', 'twixy', exeName),
+  ];
+  if (process.platform === 'win32') {
+    const localApp = process.env.LOCALAPPDATA || '';
+    if (localApp) {
+      candidates.push(path.join(localApp, 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe'));
+    }
+    candidates.push('C:\\ffmpeg\\bin\\ffmpeg.exe');
+  }
+  for (const c of candidates) {
+    try {
+      if (c && fs.existsSync(c)) return c;
+    } catch (_) { }
+  }
+  try {
+    const cmd = process.platform === 'win32' ? 'where' : 'which';
+    const res = spawnSync(cmd, [exeName], { encoding: 'utf-8', windowsHide: true, timeout: 2000 });
+    if (res && res.status === 0 && res.stdout) {
+      const first = res.stdout.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+      if (first && fs.existsSync(first)) return first;
+    }
+  } catch (_) { }
+  return '';
+}
+
+function sanitizeDownloadFilename(rawTitle, ext) {
+  const base = String(rawTitle || 'youtube_video')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120) || 'youtube_video';
+  const cleanExt = String(ext || 'mp4').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'mp4';
+  return `${base}.${cleanExt}`;
+}
+
+function uniqueFilePath(dir, filename) {
+  const parsed = path.parse(filename);
+  let candidate = path.join(dir, filename);
+  let idx = 1;
+  while (fs.existsSync(candidate) && idx < 500) {
+    candidate = path.join(dir, `${parsed.name} (${idx})${parsed.ext}`);
+    idx += 1;
+  }
+  return candidate;
+}
+
+function emitYtDownloadProgress(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('scena:yt-download-progress', payload);
+  }
+}
+
+function downloadStreamToFile(rawUrl, destPath, ctrl, onProgress, redirectCount = 0) {
+  return new Promise((resolve, reject) => {
+    if (ctrl.canceled) {
+      reject(new Error('DOWNLOAD_CANCELED'));
+      return;
+    }
+    if (redirectCount > 6) {
+      reject(new Error('Troppi redirect HTTP durante il download.'));
+      return;
+    }
+    let u;
+    try {
+      u = new URL(rawUrl);
+    } catch (_) {
+      reject(new Error('URL sorgente non valido.'));
+      return;
+    }
+    const client = u.protocol === 'http:' ? http : https;
+    const req = client.get(
+      {
+        hostname: u.hostname,
+        port: u.port || (u.protocol === 'http:' ? 80 : 443),
+        path: u.pathname + u.search,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+          Referer: 'https://www.youtube.com/',
+          Origin: 'https://www.youtube.com',
+          Accept: '*/*',
+        },
+        timeout: 30_000,
+      },
+      (res) => {
+        const status = Number(res.statusCode || 0);
+        if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, rawUrl).toString();
+          downloadStreamToFile(nextUrl, destPath, ctrl, onProgress, redirectCount + 1).then(resolve, reject);
+          return;
+        }
+        if (status < 200 || status >= 300) {
+          res.resume();
+          reject(new Error(`YouTube ha risposto con HTTP ${status} durante il download.`));
+          return;
+        }
+        const totalBytes = Number(res.headers['content-length'] || 0) || 0;
+        let receivedBytes = 0;
+        const ws = fs.createWriteStream(destPath);
+        ctrl.activeReq = req;
+        ctrl.activeStream = ws;
+
+        res.on('data', (chunk) => {
+          if (ctrl.canceled) {
+            try { req.destroy(); } catch (_) { }
+            try { ws.destroy(); } catch (_) { }
+            return;
+          }
+          receivedBytes += chunk.length;
+          if (onProgress) onProgress(receivedBytes, totalBytes);
+        });
+        res.on('error', (err) => {
+          try { ws.destroy(); } catch (_) { }
+          reject(err);
+        });
+        ws.on('error', (err) => {
+          try { req.destroy(); } catch (_) { }
+          reject(err);
+        });
+        ws.on('finish', () => {
+          if (ctrl.canceled) {
+            reject(new Error('DOWNLOAD_CANCELED'));
+          } else {
+            resolve({ bytes: receivedBytes });
+          }
+        });
+        res.pipe(ws);
+      }
+    );
+    ctrl.activeReq = req;
+    req.on('timeout', () => {
+      try { req.destroy(); } catch (_) { }
+      reject(new Error('Timeout connessione durante il download.'));
+    });
+    req.on('error', (err) => {
+      if (ctrl.canceled) reject(new Error('DOWNLOAD_CANCELED'));
+      else reject(err);
+    });
+  });
+}
+
+function runFfmpegAsync(ffmpegBin, args, ctrl) {
+  return new Promise((resolve, reject) => {
+    if (ctrl.canceled) {
+      reject(new Error('DOWNLOAD_CANCELED'));
+      return;
+    }
+    const child = spawn(ffmpegBin, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    ctrl.activeChild = child;
+    let errBuf = '';
+    child.stderr.on('data', (d) => {
+      errBuf += d.toString('utf-8');
+      if (errBuf.length > 4000) errBuf = errBuf.slice(-4000);
+    });
+    child.on('error', (err) => reject(err));
+    child.on('exit', (code) => {
+      ctrl.activeChild = null;
+      if (ctrl.canceled) {
+        reject(new Error('DOWNLOAD_CANCELED'));
+      } else if (code === 0) {
+        resolve(true);
+      } else {
+        reject(new Error(`FFmpeg terminato con codice ${code}: ${errBuf.trim().slice(-240)}`));
+      }
+    });
+  });
+}
+
+async function startYouTubeDownload(opts = {}) {
+  const videoId = String(opts.videoId || '').trim();
+  const format = String(opts.format || 'mp4').toLowerCase() === 'mp3' ? 'mp3' : 'mp4';
+  const requestedQuality = String(opts.quality || '1080p').trim();
+  if (!videoId) {
+    return { ok: false, error_code: 'BAD_REQUEST', message: 'ID video YouTube mancante.' };
+  }
+
+  const dlOpts = await callYouTubeModule('getDownloadOptions', videoId);
+  if (!dlOpts || !dlOpts.ok) {
+    return dlOpts || { ok: false, error_code: 'YOUTUBE_DOWNLOAD_UNAVAILABLE', message: 'Impossibile ottenere gli stream per il download.' };
+  }
+
+  const ffmpegBin = findFfmpegBinary();
+  const safeTitle = String(opts.title || dlOpts.title || videoId).trim();
+
+  let videoUrl = '';
+  let audioUrl = String(dlOpts.best_audio_url || '').trim();
+  let audioExt = String(dlOpts.best_audio_ext || 'm4a').trim() || 'm4a';
+  let needsMux = false;
+  let finalExt = format;
+
+  if (format === 'mp3') {
+    if (!audioUrl) {
+      const progFallback = (dlOpts.progressive || [])[0];
+      if (progFallback && progFallback.url) audioUrl = progFallback.url;
+    }
+    if (!audioUrl) {
+      return { ok: false, error_code: 'NO_AUDIO_STREAM', message: 'Nessuna traccia audio scaricabile trovata per questo video.' };
+    }
+    if (!ffmpegBin) {
+      return {
+        ok: false,
+        error_code: 'FFMPEG_REQUIRED',
+        message: 'Per convertire in MP3 serve FFmpeg sul PC. Installalo con "winget install Gyan.FFmpeg" (oppure copia ffmpeg.exe in SCENA_Data/data/bin) e riprova.',
+      };
+    }
+  } else {
+    const adaptiveList = Array.isArray(dlOpts.adaptive_video) ? dlOpts.adaptive_video : [];
+    const progList = Array.isArray(dlOpts.progressive) ? dlOpts.progressive : [];
+    const matchProg = progList.find((q) => q.label === requestedQuality);
+    const matchAdap = adaptiveList.find((q) => q.label === requestedQuality);
+
+    if (matchAdap && audioUrl && ffmpegBin) {
+      videoUrl = matchAdap.url;
+      needsMux = true;
+    } else if (matchProg) {
+      videoUrl = matchProg.url;
+      needsMux = false;
+    } else if (ffmpegBin && adaptiveList.length > 0 && audioUrl) {
+      videoUrl = adaptiveList[0].url;
+      needsMux = true;
+    } else if (progList.length > 0) {
+      videoUrl = progList[0].url;
+      needsMux = false;
+    } else {
+      return {
+        ok: false,
+        error_code: ffmpegBin ? 'NO_VIDEO_STREAM' : 'FFMPEG_REQUIRED',
+        message: ffmpegBin
+          ? 'Nessun flusso MP4 scaricabile disponibile per questo video.'
+          : 'Questo video offre solo flussi separati HD: installa FFmpeg ("winget install Gyan.FFmpeg") per unirli in MP4.',
+      };
+    }
+  }
+
+  let downloadsDir = '';
+  try { downloadsDir = app.getPath('downloads'); } catch (_) { downloadsDir = os.homedir(); }
+  const defaultFileName = sanitizeDownloadFilename(safeTitle, finalExt);
+  let targetPath = uniqueFilePath(downloadsDir, defaultFileName);
+
+  if (opts.askPath) {
+    const dlg = await dialog.showSaveDialog(mainWindow || undefined, {
+      title: format === 'mp3' ? 'Salva audio MP3' : 'Salva video MP4',
+      defaultPath: targetPath,
+      filters: format === 'mp3' ? [{ name: 'Audio MP3', extensions: ['mp3'] }] : [{ name: 'Video MP4', extensions: ['mp4'] }],
+    });
+    if (dlg.canceled || !dlg.filePath) {
+      return { ok: false, canceled: true, message: 'Download annullato.' };
+    }
+    targetPath = dlg.filePath;
+  }
+
+  const downloadId = `ytdl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  const ctrl = { canceled: false, activeReq: null, activeStream: null, activeChild: null, tempFiles: [] };
+  activeYtDownloads.set(downloadId, ctrl);
+
+  const cleanupTemp = () => {
+    for (const tf of ctrl.tempFiles) {
+      try { if (tf && fs.existsSync(tf)) fs.unlinkSync(tf); } catch (_) { }
+    }
+    ctrl.tempFiles = [];
+  };
+
+  (async () => {
+    try {
+      emitYtDownloadProgress({
+        downloadId, videoId, format, status: 'downloading', progress: 2,
+        message: format === 'mp3' ? 'Download traccia audio…' : needsMux ? 'Download video HD…' : 'Download MP4…',
+        filePath: targetPath,
+      });
+
+      if (format === 'mp3') {
+        const tmpAudio = path.join(os.tmpdir(), `${downloadId}_audio.${audioExt}`);
+        ctrl.tempFiles.push(tmpAudio);
+        await downloadStreamToFile(audioUrl, tmpAudio, ctrl, (rec, tot) => {
+          const pct = tot > 0 ? Math.min(82, Math.max(2, Math.round((rec / tot) * 82))) : 40;
+          emitYtDownloadProgress({ downloadId, videoId, format, status: 'downloading', progress: pct, message: `Download audio (${pct}%)…`, filePath: targetPath });
+        });
+        emitYtDownloadProgress({ downloadId, videoId, format, status: 'converting', progress: 88, message: 'Conversione in MP3 (192 kbps)…', filePath: targetPath });
+        await runFfmpegAsync(ffmpegBin, ['-y', '-v', 'error', '-i', tmpAudio, '-vn', '-codec:a', 'libmp3lame', '-b:a', '192k', targetPath], ctrl);
+      } else if (needsMux) {
+        const tmpVideo = path.join(os.tmpdir(), `${downloadId}_video.mp4`);
+        const tmpAudio = path.join(os.tmpdir(), `${downloadId}_audio.${audioExt}`);
+        ctrl.tempFiles.push(tmpVideo, tmpAudio);
+        await downloadStreamToFile(videoUrl, tmpVideo, ctrl, (rec, tot) => {
+          const pct = tot > 0 ? Math.min(68, Math.max(2, Math.round((rec / tot) * 68))) : 34;
+          emitYtDownloadProgress({ downloadId, videoId, format, status: 'downloading', progress: pct, message: `Download video (${pct}%)…`, filePath: targetPath });
+        });
+        await downloadStreamToFile(audioUrl, tmpAudio, ctrl, (rec, tot) => {
+          const pct = tot > 0 ? Math.min(88, 68 + Math.round((rec / tot) * 20)) : 78;
+          emitYtDownloadProgress({ downloadId, videoId, format, status: 'downloading', progress: pct, message: `Download audio (${pct}%)…`, filePath: targetPath });
+        });
+        emitYtDownloadProgress({ downloadId, videoId, format, status: 'converting', progress: 92, message: 'Unione video e audio in MP4…', filePath: targetPath });
+        await runFfmpegAsync(ffmpegBin, ['-y', '-v', 'error', '-i', tmpVideo, '-i', tmpAudio, '-c', 'copy', '-movflags', '+faststart', targetPath], ctrl);
+      } else {
+        const tmpDirect = `${targetPath}.part`;
+        ctrl.tempFiles.push(tmpDirect);
+        await downloadStreamToFile(videoUrl, tmpDirect, ctrl, (rec, tot) => {
+          const pct = tot > 0 ? Math.min(98, Math.max(2, Math.round((rec / tot) * 98))) : 50;
+          emitYtDownloadProgress({ downloadId, videoId, format, status: 'downloading', progress: pct, message: `Download MP4 (${pct}%)…`, filePath: targetPath });
+        });
+        fs.renameSync(tmpDirect, targetPath);
+        ctrl.tempFiles = ctrl.tempFiles.filter((x) => x !== tmpDirect);
+      }
+
+      cleanupTemp();
+      emitYtDownloadProgress({ downloadId, videoId, format, status: 'completed', progress: 100, message: 'Download completato!', filePath: targetPath, fileName: path.basename(targetPath) });
+    } catch (err) {
+      cleanupTemp();
+      const canceled = ctrl.canceled || err?.message === 'DOWNLOAD_CANCELED';
+      if (canceled) {
+        try { if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath); } catch (_) { }
+      }
+      emitYtDownloadProgress({ downloadId, videoId, format, status: canceled ? 'canceled' : 'error', progress: 0, message: canceled ? 'Download annullato.' : err?.message || 'Errore durante il download.', filePath: targetPath });
+    } finally {
+      activeYtDownloads.delete(downloadId);
+    }
+  })();
+
+  return { ok: true, downloadId, filePath: targetPath, fileName: path.basename(targetPath), format, usedFfmpeg: Boolean(ffmpegBin && (format === 'mp3' || needsMux)) };
+}
+
+function cancelYouTubeDownload(downloadId) {
+  const ctrl = activeYtDownloads.get(String(downloadId || ''));
+  if (!ctrl) return { ok: false };
+  ctrl.canceled = true;
+  try { ctrl.activeReq?.destroy(); } catch (_) { }
+  try { ctrl.activeStream?.destroy(); } catch (_) { }
+  try { ctrl.activeChild?.kill('SIGKILL'); } catch (_) { }
+  return { ok: true };
+}
+
+function getRemoteControlFilePath() {
+  const rp = getRuntimePaths();
+  return path.join(rp.dataDir, 'remote_control.json');
+}
+
+function writeRemoteControlState() {
+  try {
+    const filePath = getRemoteControlFilePath();
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const payload = {
+      pid: process.pid,
+      control_port: controlPort,
+      control_token: CONTROL_TOKEN,
+      backend_port: backendInfo?.port || 0,
+      backend_token: backendInfo?.token || '',
+      ready: Boolean(rendererReady && backendInfo && controlPort),
+      updated_at: Date.now(),
+    };
+    fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), 'utf-8');
+  } catch (_) { }
+}
+
+function cleanupRemoteControlState() {
+  try {
+    const filePath = getRemoteControlFilePath();
+    if (!fs.existsSync(filePath)) return;
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    if (raw && raw.pid === process.pid) {
+      fs.unlinkSync(filePath);
+    }
+  } catch (_) { }
+}
+
+function startRemoteControlServer() {
+  if (controlServer) return;
+  controlServer = http.createServer((req, res) => {
+    const sendJson = (code, obj) => {
+      const body = JSON.stringify(obj);
+      res.writeHead(code, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(body),
+      });
+      res.end(body);
+    };
+
+    const tok = String(req.headers['x-scena-control-token'] || '').trim();
+    if (!tok || tok !== CONTROL_TOKEN) {
+      sendJson(401, { ok: false, error: 'unauthorized' });
+      return;
+    }
+
+    if (req.method === 'GET' && req.url === '/status') {
+      sendJson(200, {
+        ok: true,
+        ready: Boolean(rendererReady && backendInfo),
+        pid: process.pid,
+        backend_port: backendInfo?.port || 0,
+        backend_token: backendInfo?.token || '',
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/remote') {
+      let rawBody = '';
+      req.on('data', (chunk) => {
+        rawBody += chunk.toString('utf-8');
+        if (rawBody.length > 1024 * 256) req.destroy();
+      });
+      req.on('end', async () => {
+        try {
+          const payload = rawBody ? JSON.parse(rawBody) : {};
+          const action = String(payload.action || '').trim().toLowerCase();
+
+          if (action === 'youtube_search') {
+            const ytRes = await callYouTubeModule('search', String(payload.query || ''), payload.tab || 'videos');
+            sendJson(200, ytRes || { ok: false, error: 'yt_failed' });
+            return;
+          }
+
+          if (!mainWindow || mainWindow.isDestroyed()) {
+            sendJson(503, { ok: false, error: 'window_not_ready' });
+            return;
+          }
+
+          if (action !== 'volume' && action !== 'status' && action !== 'playback') {
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.show();
+            mainWindow.focus();
+          }
+
+          if (action === 'window_fullscreen') {
+            const mode = String(payload.mode || 'toggle');
+            const next = mode === 'enter' ? true : mode === 'exit' ? false : !mainWindow.isFullScreen();
+            mainWindow.setFullScreen(next);
+            sendJson(200, { ok: true, fullscreen: next });
+            return;
+          }
+
+          const js = `window.__scenaRemoteExec ? window.__scenaRemoteExec(${JSON.stringify(payload)}) : { ok: false, error: 'renderer_not_ready' }`;
+          const result = await mainWindow.webContents.executeJavaScript(js, true);
+          sendJson(200, result && typeof result === 'object' ? result : { ok: true, result });
+        } catch (err) {
+          sendJson(500, { ok: false, error: err?.message || String(err) });
+        }
+      });
+      return;
+    }
+
+    sendJson(404, { ok: false, error: 'not_found' });
+  });
+
+  controlServer.listen(0, '127.0.0.1', () => {
+    const addr = controlServer.address();
+    controlPort = addr && typeof addr === 'object' ? addr.port : 0;
+    writeRemoteControlState();
+  });
+}
+
+function stopNativePipWatchdog() {
+  if (ytNativePipWatchdog) {
+    clearInterval(ytNativePipWatchdog);
+    ytNativePipWatchdog = null;
+  }
+}
+
+function handleNativeYouTubePipLeave(data = {}) {
+  const wasSilent = ytNativePipSilentExit;
+  ytNativePipSilentExit = false;
+  ytNativePipActive = false;
+  stopNativePipWatchdog();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    const paused = Boolean(data?.paused);
+    const time = typeof data?.time === 'number' && Number.isFinite(data.time) ? data.time : -1;
+    if (!wasSilent && !paused) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+    mainWindow.webContents.send('scena:yt-pip-closed', {
+      native: true,
+      time,
+      paused,
+      restore: !wasSilent && !paused,
+    });
+  }
+}
+
+function startNativePipWatchdog() {
+  stopNativePipWatchdog();
+  ytNativePipWatchdog = setInterval(async () => {
+    if (!ytNativePipActive || !mainWindow || mainWindow.isDestroyed()) {
+      stopNativePipWatchdog();
+      return;
+    }
+    const wc = mainWindow.webContents;
+    if (!wc || wc.isDestroyed() || !wc.mainFrame) {
+      stopNativePipWatchdog();
+      return;
+    }
+    const frames = Array.isArray(wc.mainFrame.framesInSubtree)
+      ? wc.mainFrame.framesInSubtree
+      : [wc.mainFrame];
+    let stillActive = false;
+    for (const frame of frames) {
+      if (!frame || frame.isDestroyed()) continue;
+      try {
+        const hasPip = await frame.executeJavaScript('Boolean(document.pictureInPictureElement)', false);
+        if (hasPip) {
+          stillActive = true;
+          break;
+        }
+      } catch (_) { }
+    }
+    if (!stillActive && ytNativePipActive) {
+      handleNativeYouTubePipLeave({ paused: true, time: -1 });
+    }
+  }, 1000);
+}
+
+async function closeYouTubePipWindow(silent = true) {
+  ytNativePipSilentExit = Boolean(silent);
+  ytNativePipActive = false;
+  stopNativePipWatchdog();
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: true };
+  const wc = mainWindow.webContents;
+  if (!wc || wc.isDestroyed() || !wc.mainFrame) return { ok: true };
+  const frames = Array.isArray(wc.mainFrame.framesInSubtree)
+    ? wc.mainFrame.framesInSubtree
+    : [wc.mainFrame];
+  for (const frame of frames) {
+    if (!frame || frame.isDestroyed()) continue;
+    try {
+      await frame.executeJavaScript(
+        `(() => {
+          if (document.pictureInPictureElement && typeof document.exitPictureInPicture === 'function') {
+            return document.exitPictureInPicture().catch(() => {});
+          }
+          return null;
+        })()`,
+        false
+      );
+    } catch (_) { }
+  }
+  return { ok: true };
+}
+
+async function openYouTubePipWindow({ videoId = '' } = {}) {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return { ok: false, message: 'Finestra SCENA non pronta per PiP.' };
+  }
+  const wc = mainWindow.webContents;
+  if (!wc || wc.isDestroyed() || !wc.mainFrame) {
+    return { ok: false, message: 'Player YouTube non pronto per PiP.' };
+  }
+
+  const allFrames = Array.isArray(wc.mainFrame.framesInSubtree)
+    ? wc.mainFrame.framesInSubtree
+    : [wc.mainFrame];
+
+  const cleanVid = String(videoId || '').trim();
+  const rankedFrames = allFrames
+    .filter((f) => f && !f.isDestroyed() && f !== wc.mainFrame)
+    .sort((a, b) => {
+      const score = (f) => {
+        const u = String(f.url || '');
+        let s = 0;
+        if (u.includes('youtube.com/embed/') || u.includes('youtube-nocookie.com/embed/')) s += 10;
+        else if (u.includes('youtube.com') || u.includes('youtube-nocookie.com')) s += 5;
+        if (cleanVid && u.includes(cleanVid)) s += 4;
+        return s;
+      };
+      return score(b) - score(a);
+    });
+
+  const enterPipScript = `(async () => {
+    const v = document.querySelector('video');
+    if (!v) return { ok: false, reason: 'no_video' };
+    if (document.pictureInPictureElement === v) {
+      return { ok: true, already: true };
+    }
+    try {
+      v.disablePictureInPicture = false;
+      v.removeAttribute('disablepictureinpicture');
+    } catch (_) {}
+    if (v.readyState < 1) {
+      try { await v.play(); } catch (_) {}
+      await new Promise((resolve) => {
+        if (v.readyState >= 1) return resolve();
+        const done = () => {
+          v.removeEventListener('loadedmetadata', done);
+          v.removeEventListener('canplay', done);
+          resolve();
+        };
+        v.addEventListener('loadedmetadata', done, { once: true });
+        v.addEventListener('canplay', done, { once: true });
+        setTimeout(done, 1500);
+      });
+    }
+    if (!v.__scenaNativePipBound) {
+      v.__scenaNativePipBound = true;
+      v.addEventListener('enterpictureinpicture', () => {
+        try {
+          console.log('__SCENA_YT_NATIVE_PIP__:' + JSON.stringify({ event: 'enter' }));
+        } catch (_) {}
+      });
+      v.addEventListener('leavepictureinpicture', () => {
+        try {
+          console.log('__SCENA_YT_NATIVE_PIP__:' + JSON.stringify({
+            event: 'leave',
+            time: Number.isFinite(v.currentTime) ? Number(v.currentTime) : -1,
+            paused: Boolean(v.paused),
+          }));
+        } catch (_) {}
+      });
+    }
+    if (typeof v.requestPictureInPicture !== 'function') {
+      return { ok: false, reason: 'unsupported' };
+    }
+    try {
+      await v.requestPictureInPicture();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, reason: err?.message || String(err) };
+    }
+  })()`;
+
+  let lastReason = 'Player video YouTube non trovato nel frame.';
+  for (const frame of rankedFrames) {
+    try {
+      const res = await frame.executeJavaScript(enterPipScript, true);
+      if (res && res.ok) {
+        ytNativePipSilentExit = false;
+        ytNativePipActive = true;
+        startNativePipWatchdog();
+        return { ok: true, native: true };
+      }
+      if (res && res.reason && res.reason !== 'no_video') {
+        lastReason = res.reason;
+      }
+    } catch (err) {
+      lastReason = err?.message || String(err);
+    }
+  }
+
+  return { ok: false, message: `Impossibile attivare il PiP nativo YouTube: ${lastReason}` };
+}
+
+function showMainWindowAndNavigate(hashRoute = '') {
+  if (backgroundExitTimer) {
+    clearTimeout(backgroundExitTimer);
+    backgroundExitTimer = null;
+  }
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow(true);
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    if (hashRoute) {
+      const safeRoute = JSON.stringify(String(hashRoute));
+      mainWindow.webContents
+        .executeJavaScript(`window.location.hash = ${safeRoute};`)
+        .catch(() => { });
+    }
+  }
+}
+
+function getNotificationIconPath() {
+  const rp = getRuntimePaths();
+  const candidates = [
+    path.join(rp.resourcesDir, 'logo.png'),
+    path.join(rp.resourcesDir, 'logo.ico'),
+    path.join(PROJECT_ROOT, 'logo.png'),
+    path.join(PROJECT_ROOT, 'logo.ico'),
+  ];
+  return candidates.find((p) => fs.existsSync(p));
+}
+
+function showNativeEpisodeNotification(title, body, route = '#/bookmarks') {
+  if (!Notification || typeof Notification.isSupported !== 'function' || !Notification.isSupported()) {
+    return false;
+  }
+  try {
+    const icon = getNotificationIconPath();
+    const notif = new Notification({
+      title: String(title || 'SCENA · Nuovi episodi'),
+      body: String(body || ''),
+      icon,
+      silent: false,
+    });
+    notif.on('click', () => {
+      showMainWindowAndNavigate(route);
+    });
+    notif.show();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function backendJsonRequest(method, apiPath, payload = null, timeoutMs = 25000) {
+  return new Promise((resolve, reject) => {
+    if (!backendInfo || !backendInfo.port || !backendInfo.token) {
+      reject(new Error('backend_not_ready'));
+      return;
+    }
+    const bodyStr = payload !== null ? JSON.stringify(payload) : '';
+    const headers = {
+      'X-Scena-Token': backendInfo.token,
+    };
+    if (bodyStr) {
+      headers['Content-Type'] = 'application/json; charset=utf-8';
+      headers['Content-Length'] = Buffer.byteLength(bodyStr);
+    }
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: backendInfo.port,
+        path: apiPath,
+        method,
+        headers,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        let raw = '';
+        res.on('data', (c) => {
+          raw += c.toString('utf-8');
+        });
+        res.on('end', () => {
+          try {
+            resolve(JSON.parse(raw || '{}'));
+          } catch (e) {
+            reject(e);
+          }
+        });
+      }
+    );
+    req.on('error', reject);
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('timeout'));
+    });
+    if (bodyStr) req.write(bodyStr);
+    req.end();
+  });
+}
+
+async function checkBookmarksAndNotify({ forceCheck = false } = {}) {
+  try {
+    await startBackend();
+    const data = forceCheck
+      ? await backendJsonRequest('POST', '/api/v1/bookmarks/check', {}, 45000)
+      : await backendJsonRequest('GET', '/api/v1/bookmarks', null, 15000);
+    const items = Array.isArray(data?.items) ? data.items : [];
+    const fresh = [];
+    for (const it of items) {
+      // Notifica SOLO per nuovi episodi di serie TV o anime in corso (mai per serie/anime già finiti!)
+      if (!it || !it.notify_new_release) continue;
+      if (it.series_status === 'completed') continue;
+      const key = `${it.id}:${it.tracked_season || 1}:${it.known_episodes || 0}:${it.release_badge || ''}`;
+      if (!notifiedReleaseKeys.has(key)) {
+        notifiedReleaseKeys.add(key);
+        fresh.push(it);
+      }
+    }
+    if (fresh.length === 0) return { ok: true, notified: 0 };
+
+    if (fresh.length === 1) {
+      const it = fresh[0];
+      const sNum = Number(it.tracked_season || 1);
+      const w = Number(it.watched_episodes || 0);
+      const k = Number(it.known_episodes || 0);
+      const detail =
+        k > 0
+          ? `Stagione ${sNum} · ${w}/${k} ep.${it.release_badge ? ` (${it.release_badge})` : ''}`
+          : it.release_badge || 'Nuovo episodio disponibile!';
+      showNativeEpisodeNotification(`SCENA · ${it.title}`, detail, '#/bookmarks');
+    } else {
+      const lines = fresh.slice(0, 4).map((it) => {
+        const sNum = Number(it.tracked_season || 1);
+        const w = Number(it.watched_episodes || 0);
+        const k = Number(it.known_episodes || 0);
+        const progress = k > 0 ? `S${sNum} ${w}/${k}` : it.release_badge || 'Nuovo';
+        return `• ${it.title} (${progress})`;
+      });
+      if (fresh.length > 4) {
+        lines.push(`…e altri ${fresh.length - 4} titoli nei Bookmark`);
+      }
+      showNativeEpisodeNotification(
+        `SCENA · ${fresh.length} nuovi episodi in corso`,
+        lines.join('\n'),
+        '#/bookmarks'
+      );
+    }
+    return { ok: true, notified: fresh.length };
+  } catch (_) {
+    return { ok: false, notified: 0 };
+  }
+}
+
+function createMainWindow(forceShow = false) {
+  const rp = getRuntimePaths();
+  process.env.SCENA_DATA_DIR = rp.dataDir;
+  const iconCandidates = [
+    path.join(rp.resourcesDir, 'logo.ico'),
+    path.join(rp.resourcesDir, 'logo.png'),
+    path.join(PROJECT_ROOT, 'logo.ico'),
+    path.join(PROJECT_ROOT, 'logo.png'),
+  ];
+  const iconPath = iconCandidates.find((p) => fs.existsSync(p));
+  mainWindow = new BrowserWindow({
+    width: 1360,
+    height: 860,
+    minWidth: 960,
+    minHeight: 620,
+    show: forceShow || !STARTED_IN_BACKGROUND,
+    title: 'SCENA',
+    backgroundColor: '#212121',
+    autoHideMenuBar: true,
+    icon: iconPath,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  // Tasti laterali del mouse (4 e 5) su Windows -> Indietro / Avanti nella cronologia SCENA
+  mainWindow.on('app-command', (_ev, cmd) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (cmd === 'browser-backward') {
+      mainWindow.webContents.send('scena:nav-command', 'back');
+    } else if (cmd === 'browser-forward') {
+      mainWindow.webContents.send('scena:nav-command', 'forward');
+    }
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://') || url.startsWith('http://')) {
+      shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  const devUrl = process.env.SCENA_DEV_URL;
+  if (devUrl) {
+    mainWindow.loadURL(devUrl);
+  } else {
+    mainWindow.loadFile(path.join(PROJECT_ROOT, 'dist', 'index.html'));
+  }
+
+  mainWindow.webContents.on('console-message', (ev, _level, legacyMsg) => {
+    const msg = typeof legacyMsg === 'string' ? legacyMsg : typeof ev?.message === 'string' ? ev.message : '';
+    if (!msg.startsWith('__SCENA_YT_NATIVE_PIP__:')) return;
+    try {
+      const data = JSON.parse(msg.slice('__SCENA_YT_NATIVE_PIP__:'.length));
+      if (data?.event === 'enter') {
+        ytNativePipActive = true;
+        startNativePipWatchdog();
+      } else if (data?.event === 'leave') {
+        handleNativeYouTubePipLeave(data);
+      }
+    } catch (_) { }
+  });
+
+  mainWindow.on('closed', () => {
+    stopNativePipWatchdog();
+    ytNativePipActive = false;
+    mainWindow = null;
+  });
+}
+
+function registerIpc() {
+  ipcMain.handle('scena:get-backend-info', async () => {
+    try {
+      const info = await startBackend();
+      emitStartupStatus('SCENA pronto', 100);
+      return { ok: true, ...info };
+    } catch (err) {
+      return {
+        ok: false,
+        error_code: 'BACKEND_INIT_FAILED',
+        message: err?.message || String(err),
+        retryable: true,
+      };
+    }
+  });
+
+  ipcMain.handle('scena:yt-recommended-home', async (_ev, tab, continuation) =>
+    callYouTubeModule('getRecommendedHome', tab, continuation)
+  );
+  ipcMain.handle('scena:yt-home', async (_ev, tab) => callYouTubeModule('getHome', tab));
+  ipcMain.handle('scena:yt-search', async (_ev, query, tab) => callYouTubeModule('search', query, tab));
+  ipcMain.handle('scena:yt-channel', async (_ev, channelId, tab) => callYouTubeModule('getChannel', channelId, tab));
+  ipcMain.handle('scena:yt-subs-feed', async (_ev, tab, force) =>
+    callYouTubeModule('getSubscriptionsFeed', tab, force)
+  );
+  ipcMain.handle('scena:yt-state', async () => callYouTubeModule('getState'));
+  ipcMain.handle('scena:yt-auth-status', async () => callYouTubeModule('getAuthStatus'));
+  ipcMain.handle('scena:yt-auth-start', async () => callYouTubeModule('startDeviceAuth'));
+  ipcMain.handle('scena:yt-auth-poll', async () => callYouTubeModule('pollDeviceAuth'));
+  ipcMain.handle('scena:yt-auth-login-token', async (_ev, rawToken) =>
+    callYouTubeModule('loginWithToken', rawToken)
+  );
+  ipcMain.handle('scena:yt-auth-logout', async () => callYouTubeModule('logoutAuth'));
+  ipcMain.handle('scena:yt-sync-subs', async () => callYouTubeModule('syncAccountSubscriptions'));
+  ipcMain.handle('scena:yt-video-engagement', async (_ev, videoId) =>
+    callYouTubeModule('getVideoEngagement', videoId)
+  );
+  ipcMain.handle('scena:yt-rate-video', async (_ev, videoId, rating) =>
+    callYouTubeModule('rateVideo', videoId, rating)
+  );
+  ipcMain.handle('scena:yt-comments', async (_ev, videoId) =>
+    callYouTubeModule('getVideoComments', videoId)
+  );
+  ipcMain.handle('scena:yt-post-comment', async (_ev, videoId, text) =>
+    callYouTubeModule('postVideoComment', videoId, text)
+  );
+  ipcMain.handle('scena:yt-comment-replies', async (_ev, videoId, commentId, continuation) =>
+    callYouTubeModule('getCommentReplies', videoId, commentId, continuation)
+  );
+  ipcMain.handle('scena:yt-reply-comment', async (_ev, videoId, commentId, replyParams, text) =>
+    callYouTubeModule('replyToComment', videoId, commentId, replyParams, text)
+  );
+  ipcMain.handle('scena:yt-like-comment', async (_ev, videoId, commentId, likeAction, liked) =>
+    callYouTubeModule('likeComment', videoId, commentId, likeAction, liked)
+  );
+  ipcMain.handle('scena:yt-download-options', async (_ev, videoId) => {
+    const res = await callYouTubeModule('getDownloadOptions', videoId);
+    if (res && res.ok) return { ...res, has_ffmpeg: Boolean(findFfmpegBinary()) };
+    return res;
+  });
+  ipcMain.handle('scena:yt-download-start', async (_ev, opts) => startYouTubeDownload(opts || {}));
+  ipcMain.handle('scena:yt-download-cancel', (_ev, downloadId) => cancelYouTubeDownload(downloadId));
+  ipcMain.handle('scena:yt-report-playback', async (_ev, videoId, posSec) =>
+    callYouTubeModule('reportPlayback', videoId, posSec)
+  );
+  ipcMain.handle('scena:open-yt-pip', async (_ev, opts) => openYouTubePipWindow(opts || {}));
+  ipcMain.handle('scena:close-yt-pip', async (_ev, opts) =>
+    closeYouTubePipWindow(opts && typeof opts.silent === 'boolean' ? opts.silent : true)
+  );
+  ipcMain.handle('scena:is-portable', () => ({
+    portable: IS_PORTABLE_MODE,
+    dataDir: getRuntimePaths().dataDir,
+  }));
+
+  ipcMain.handle('scena:get-startup-notify', () => {
+    try {
+      const st = app.getLoginItemSettings({ args: ['--background'] });
+      return {
+        ok: true,
+        openAtLogin: Boolean(st?.openAtLogin),
+        supported: process.platform === 'win32' || process.platform === 'darwin',
+        portable: IS_PORTABLE_MODE,
+      };
+    } catch (_) {
+      return { ok: true, openAtLogin: false, supported: false, portable: IS_PORTABLE_MODE };
+    }
+  });
+
+  ipcMain.handle('scena:set-startup-notify', (_ev, enabled) => {
+    try {
+      const flag = Boolean(enabled);
+      app.setLoginItemSettings({
+        openAtLogin: flag,
+        args: ['--background'],
+      });
+      return { ok: true, openAtLogin: flag };
+    } catch (err) {
+      return { ok: false, message: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('scena:test-episode-notification', async () => {
+    const res = await checkBookmarksAndNotify({ forceCheck: false });
+    if (res.notified > 0) {
+      return { ok: true, message: `Inviata notifica per ${res.notified} nuovi episodi di serie/anime in corso.` };
+    }
+    const shown = showNativeEpisodeNotification(
+      'SCENA · Notifiche episodi attive',
+      'Quando esce un nuovo episodio di una serie TV o di un anime in corso, riceverai una notifica qui in basso a destra!',
+      '#/bookmarks'
+    );
+    return {
+      ok: shown,
+      message: shown
+        ? 'Notifica di prova inviata in basso a destra.'
+        : 'Notifiche di sistema non supportate o disattivate su Windows.',
+    };
+  });
+  ipcMain.handle('scena:yt-toggle-sub', async (_ev, channel) => callYouTubeModule('toggleSubscription', channel));
+  ipcMain.handle('scena:yt-create-playlist', async (_ev, name) => callYouTubeModule('createPlaylist', name));
+  ipcMain.handle('scena:yt-delete-playlist', async (_ev, id) => callYouTubeModule('deletePlaylist', id));
+  ipcMain.handle('scena:yt-toggle-playlist-video', async (_ev, playlistId, video) =>
+    callYouTubeModule('togglePlaylistVideo', playlistId, video)
+  );
+  ipcMain.handle('scena:yt-clear-history', async (_ev, videoId) => callYouTubeModule('clearHistory', videoId));
+  ipcMain.handle('scena:yt-update-settings', async (_ev, patch) => callYouTubeModule('updateSettings', patch));
+  ipcMain.handle('scena:yt-import-freetube', async () => callYouTubeModule('importFromFreeTube'));
+  ipcMain.handle('scena:yt-stream', async (_ev, videoId) => {
+    const res = await callYouTubeModule('getVideoStream', videoId);
+    if (res.ok && backendInfo && res.stream_type !== 'embed') {
+      const kind = res.stream_type === 'hls' ? 'hls' : 'media';
+      res.playback_url = wrapBackendMediaProxy(res.playback_url, kind);
+      if (res.audio_url) {
+        res.audio_url = wrapBackendMediaProxy(res.audio_url, 'media');
+      }
+      if (Array.isArray(res.qualities)) {
+        res.qualities = res.qualities.map((q) => ({
+          ...q,
+          url: wrapBackendMediaProxy(q.url, kind),
+        }));
+      }
+    }
+    return res;
+  });
+
+  ipcMain.handle('scena:reload-electron-modules', () => {
+    const yt = loadYouTubeModule(true);
+    return { ok: true, youtubeLoaded: Boolean(yt) };
+  });
+
+  ipcMain.handle('scena:pick-module-zip', async () => {
+    const res = await dialog.showOpenDialog(mainWindow || undefined, {
+      title: 'Seleziona pacchetto modulo SCENA (.zip)',
+      properties: ['openFile'],
+      filters: [{ name: 'Pacchetto modulo SCENA', extensions: ['zip'] }],
+    });
+    if (res.canceled || !res.filePaths || res.filePaths.length === 0) {
+      return { ok: false, canceled: true };
+    }
+    return { ok: true, filePath: res.filePaths[0] };
+  });
+
+  ipcMain.handle('scena:copy-text', (_ev, text) => {
+    clipboard.writeText(String(text || ''));
+    return true;
+  });
+
+  ipcMain.handle('scena:open-external', (_ev, url) => {
+    const clean = String(url || '').trim();
+    if (clean.startsWith('https://') || clean.startsWith('http://')) {
+      shell.openExternal(clean);
+      return true;
+    }
+    return false;
+  });
+
+  ipcMain.handle('scena:show-item-in-folder', (_ev, filePath) => {
+    const clean = String(filePath || '').trim();
+    if (!clean) return false;
+    shell.showItemInFolder(clean);
+    return true;
+  });
+
+  ipcMain.handle('scena:open-path', async (_ev, filePath) => {
+    const clean = String(filePath || '').trim();
+    if (!clean) return false;
+    const err = await shell.openPath(clean);
+    return !err;
+  });
+
+  ipcMain.handle('scena:set-theme', (_ev, theme) => {
+    nativeTheme.themeSource = theme === 'light' ? 'light' : 'dark';
+    return true;
+  });
+
+  ipcMain.handle('scena:renderer-ready', () => {
+    rendererReady = true;
+    writeRemoteControlState();
+    return true;
+  });
+
+  ipcMain.handle('scena:set-window-fullscreen', (_ev, fsFlag) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setFullScreen(Boolean(fsFlag));
+      return mainWindow.isFullScreen();
+    }
+    return false;
+  });
+
+  ipcMain.handle('scena:consume-deep-link', () => {
+    const url = pendingDeepLinkUrl;
+    pendingDeepLinkUrl = null;
+    return url;
+  });
+
+  ipcMain.handle('scena:set-watchparty-active', (_ev, active) => {
+    watchPartyActive = Boolean(active);
+    return true;
+  });
+
+  ipcMain.handle('scena:get-core-update-status', () => coreUpdateState);
+
+  ipcMain.handle('scena:check-core-update', async () => {
+    if (IS_PORTABLE_MODE) {
+      broadcastCoreUpdateState({
+        status: 'dev',
+        message: `Modalità Portable attiva (dati salvati in ${PORTABLE_BASE_DIR}). Scarica la nuova release Portable da GitHub per aggiornare.`,
+      });
+      return { ok: true, state: coreUpdateState };
+    }
+    if (!app.isPackaged || !autoUpdater) {
+      broadcastCoreUpdateState({ status: 'dev', message: 'Auto-updater attivo solo nella build installata (.exe).' });
+      return { ok: true, state: coreUpdateState };
+    }
+    try {
+      await autoUpdater.checkForUpdates();
+      return { ok: true, state: coreUpdateState };
+    } catch (err) {
+      broadcastCoreUpdateState({ status: 'error', message: err?.message || String(err) });
+      return { ok: false, state: coreUpdateState, message: coreUpdateState.message };
+    }
+  });
+
+  ipcMain.handle('scena:download-core-update', async () => {
+    if (IS_PORTABLE_MODE) {
+      return { ok: false, state: coreUpdateState, message: 'In modalità Portable gli aggiornamenti non si installano tramite auto-updater.' };
+    }
+    if (!app.isPackaged || !autoUpdater) {
+      return { ok: false, state: coreUpdateState, message: 'Auto-updater attivo solo nella build installata (.exe).' };
+    }
+    if (coreUpdateState.status === 'downloading' || coreUpdateState.status === 'downloaded') {
+      return { ok: true, state: coreUpdateState };
+    }
+    try {
+      broadcastCoreUpdateState({ status: 'downloading', progress: Math.max(1, coreUpdateState.progress || 0), message: 'Avvio download aggiornamento SCENA…' });
+      await autoUpdater.downloadUpdate();
+      return { ok: true, state: coreUpdateState };
+    } catch (err) {
+      broadcastCoreUpdateState({ status: 'error', message: err?.message ? `Download aggiornamento non riuscito: ${err.message}` : 'Errore download aggiornamento.' });
+      return { ok: false, state: coreUpdateState, message: coreUpdateState.message };
+    }
+  });
+
+  ipcMain.handle('scena:install-core-update', async () => {
+    if (IS_PORTABLE_MODE) {
+      return { ok: false, blockedByWatchParty: false, message: 'In modalità Portable aggiorna manualmente sostituendo i file della cartella Portable.' };
+    }
+    const wpBusy = await isWatchPartyActiveAsync();
+    if (wpBusy) {
+      return { ok: false, blockedByWatchParty: true, message: 'Aggiornamento rimandato: non è possibile riavviare SCENA mentre sei in una stanza Watch Party.' };
+    }
+    if (!app.isPackaged || !autoUpdater || coreUpdateState.status !== 'downloaded') {
+      return { ok: false, blockedByWatchParty: false, message: 'Nessun aggiornamento scaricato pronto per l’installazione.' };
+    }
+    try { await closeYouTubePipWindow(true); } catch (_) { }
+    if (releaseNotifyTimer) { clearInterval(releaseNotifyTimer); releaseNotifyTimer = null; }
+    if (coreUpdateTimer) { clearInterval(coreUpdateTimer); coreUpdateTimer = null; }
+    cleanupRemoteControlState();
+    if (controlServer) { try { controlServer.close(); } catch (_) { } controlServer = null; }
+    stopBackend(true);
+    setTimeout(() => {
+      try {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (win && !win.isDestroyed()) win.removeAllListeners('close');
+        }
+      } catch (_) { }
+      autoUpdater.quitAndInstall(false, true);
+    }, 180);
+    return { ok: true };
+  });
+}
+
+function setupYouTubeEmbedReferer() {
+  const filter = {
+    urls: [
+      'https://www.youtube-nocookie.com/*',
+      'https://www.youtube.com/*',
+      'https://youtube.com/*',
+    ],
+  };
+  session.defaultSession.webRequest.onBeforeSendHeaders(filter, (details, callback) => {
+    const headers = details.requestHeaders;
+    if (details.resourceType === 'subFrame' || /\/embed\//.test(details.url)) {
+      headers['Referer'] = 'https://scena.app/';
+    }
+    callback({ requestHeaders: headers });
+  });
+}
+
+if (gotTheLock) {
+  app.whenReady().then(() => {
+    if (!IS_PORTABLE_MODE) {
+      registerDeepLinkProtocol();
+    }
+    setupYouTubeEmbedReferer();
+    registerIpc();
+    setupCoreAutoUpdater();
+    startRemoteControlServer();
+    startBackend()
+      .then(() => {
+        if (STARTED_IN_BACKGROUND) {
+          setTimeout(() => {
+            checkBookmarksAndNotify({ forceCheck: true })
+              .finally(() => {
+                if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+                  backgroundExitTimer = setTimeout(() => {
+                    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+                      app.quit();
+                    }
+                  }, 25_000);
+                }
+              });
+          }, 2500);
+        } else {
+          // Controllo reale all'avvio dell'app (solo serie TV / anime in corso con nuovi episodi)
+          setTimeout(() => {
+            checkBookmarksAndNotify({ forceCheck: true }).catch(() => { });
+          }, 5000);
+          releaseNotifyTimer = setInterval(() => {
+            checkBookmarksAndNotify({ forceCheck: false }).catch(() => { });
+          }, 15 * 60 * 1000);
+        }
+      })
+      .catch(() => { });
+    createMainWindow();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createMainWindow();
+      }
+    });
+  });
+}
+
+app.on('before-quit', () => {
+  if (backgroundExitTimer) {
+    clearTimeout(backgroundExitTimer);
+    backgroundExitTimer = null;
+  }
+  if (releaseNotifyTimer) {
+    clearInterval(releaseNotifyTimer);
+    releaseNotifyTimer = null;
+  }
+  if (coreUpdateTimer) {
+    clearInterval(coreUpdateTimer);
+    coreUpdateTimer = null;
+  }
+  cleanupRemoteControlState();
+  if (controlServer) {
+    try {
+      controlServer.close();
+    } catch (_) { }
+    controlServer = null;
+  }
+  stopBackend();
+});
+
+app.on('window-all-closed', () => {
+  stopBackend();
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});

@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import queue
 import threading
 import time
@@ -22,6 +23,7 @@ from .bookmarks import BookmarkManager
 from .cast_manager import CastManager
 from .config import (
     DEFAULT_WP_LINK_BASE_URL,
+    PROJECT_ROOT,
     WATCHPARTY_PROTOCOL,
     api_error,
     assert_python_312,
@@ -31,6 +33,7 @@ from .config import (
 )
 from .hls_utils import rewrite_m3u8_for_proxy
 from .module_manager import ModuleError, ModuleManager
+from .skip_segments import get_skip_segments
 from .watch_history import WatchHistoryManager
 from .watch_party import ScenaWatchPartySession, parse_custom_broker
 
@@ -116,6 +119,154 @@ def _trim_live_m3u8_tail(m3u8_text: str, keep_segments: int = 3) -> str:
 class _DaemonHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+
+
+_SC_EXTRA_CACHE: Dict[int, Tuple[float, List[Dict[str, Any]], List[Dict[str, str]]]] = {}
+
+
+def _search_yt_trailer_fallback(title: str, year: str = "", is_tv: bool = False) -> List[Dict[str, str]]:
+    clean = str(title or "").strip()
+    if not clean:
+        return []
+    kind_it = "serie tv" if is_tv else "film"
+    queries = [
+        f"{clean} {year} trailer italiano".strip(),
+        f"{clean} {kind_it} official trailer".strip(),
+    ]
+    found: List[Dict[str, str]] = []
+    seen = set()
+    for q in queries:
+        if len(found) >= 2:
+            break
+        try:
+            r = requests.get(
+                f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(q)}",
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+                    "Accept-Language": "it-IT,it;q=0.9,en;q=0.8",
+                },
+                timeout=4.5,
+            )
+            if r.status_code != 200 or not r.text:
+                continue
+            vr_matches = re.findall(
+                r'"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})".*?"title":\{"runs":\[\{"text":"([^"]{1,160})"',
+                r.text,
+            )
+            for vid, vtitle in vr_matches:
+                if vid in seen:
+                    continue
+                t_low = vtitle.lower()
+                if "trailer" in t_low or "teaser" in t_low or clean.lower()[:5] in t_low:
+                    seen.add(vid)
+                    clean_vt = vtitle.encode("utf-8").decode("unicode_escape", errors="ignore")
+                    found.append({"youtube_id": vid, "name": clean_vt or "Trailer"})
+                    if len(found) >= 2:
+                        break
+            if not found:
+                for vid in re.findall(r'"videoId":"([A-Za-z0-9_-]{11})"', r.text):
+                    if vid not in seen:
+                        seen.add(vid)
+                        found.append({"youtube_id": vid, "name": "Trailer"})
+                        if len(found) >= 2:
+                            break
+        except Exception:
+            continue
+    return found
+
+
+def _enrich_sc_title_detail(sc_client: Any, title_id: int, slug: str, res: Dict[str, Any]) -> Dict[str, Any]:
+    """Garantisce correlati e trailer anche se il modulo movies_tv installato e una versione precedente."""
+    if not isinstance(res, dict) or not isinstance(res.get("title"), dict):
+        return res
+    title_obj = res["title"]
+    has_rel = isinstance(title_obj.get("related"), list) and len(title_obj["related"]) > 0
+    has_tr = isinstance(title_obj.get("trailers"), list) and len(title_obj["trailers"]) > 0
+    if has_rel and has_tr:
+        return res
+
+    now_m = time.monotonic()
+    cached = _SC_EXTRA_CACHE.get(int(title_id))
+    if cached and (now_m - cached[0]) < 600.0:
+        if not has_rel and cached[1]:
+            title_obj["related"] = cached[1]
+            has_rel = True
+        if not has_tr and cached[2]:
+            title_obj["trailers"] = cached[2]
+            has_tr = True
+        if has_rel and has_tr:
+            return res
+
+    media_type = str(title_obj.get("type") or "movie")
+
+    if not has_rel:
+        related: List[Dict[str, Any]] = []
+        seen_ids = {int(title_id)}
+        if callable(getattr(sc_client, "get_archive", None)):
+            genres = title_obj.get("genres") or []
+            first_genre = str(genres[0]).strip() if genres else ""
+            genre_arg = first_genre
+            if first_genre and callable(getattr(sc_client, "get_filters", None)):
+                try:
+                    flts = sc_client.get_filters(force=False)
+                    for g in flts.get("genres") or []:
+                        if str(g.get("name") or "").strip().lower() == first_genre.lower():
+                            genre_arg = str(g.get("id") or first_genre)
+                            break
+                except Exception:
+                    pass
+            for g_try in ([genre_arg, ""] if genre_arg else [""]):
+                try:
+                    arch = sc_client.get_archive(media_type=media_type, genre=g_try, limit=20)
+                    for it in arch.get("titles") or []:
+                        rid = int(it.get("id") or 0)
+                        if rid and rid not in seen_ids:
+                            seen_ids.add(rid)
+                            related.append(it)
+                            if len(related) >= 18:
+                                break
+                    if related:
+                        break
+                except Exception:
+                    continue
+        if not related and callable(getattr(sc_client, "get_home", None)):
+            try:
+                hm = sc_client.get_home()
+                for sl in hm.get("sliders") or []:
+                    for it in sl.get("titles") or []:
+                        rid = int(it.get("id") or 0)
+                        if rid and rid not in seen_ids and str(it.get("type") or "") == media_type:
+                            seen_ids.add(rid)
+                            related.append(it)
+                            if len(related) >= 18:
+                                break
+                    if len(related) >= 18:
+                        break
+            except Exception:
+                pass
+        if related:
+            title_obj["related"] = related
+
+    if not has_tr:
+        rel_year = ""
+        m_yr = re.search(r"(\d{4})", str(title_obj.get("release_date") or title_obj.get("last_air_date") or ""))
+        if m_yr:
+            rel_year = m_yr.group(1)
+        tr_list = _search_yt_trailer_fallback(
+            str(title_obj.get("name") or slug.replace("-", " ")),
+            year=rel_year,
+            is_tv=(media_type == "tv"),
+        )
+        if tr_list:
+            title_obj["trailers"] = tr_list
+
+    _SC_EXTRA_CACHE[int(title_id)] = (
+        now_m,
+        list(title_obj.get("related") or []),
+        list(title_obj.get("trailers") or []),
+    )
+    return res
 
 
 class ScenaBackendServer:
@@ -347,6 +498,7 @@ class ScenaBackendServer:
         return {
             "theme": cfg.get("theme", "dark"),
             "player_exit_behavior": cfg.get("player_exit_behavior", "mini_player"),
+            "download_dir": cfg.get("download_dir", ""),
             "streaming_community_domain": self._safe_sc_domain(),
             "streaming_community_override": cfg.get("streaming_community_override", ""),
             "streaming_community_domain_checked_at": cfg.get("streaming_community_domain_checked_at", 0),
@@ -484,7 +636,9 @@ class ScenaBackendServer:
                         slug = (qs.get("slug") or [""])[0]
                         season_raw = (qs.get("season") or [""])[0]
                         season_num = int(season_raw) if season_raw else None
-                        self._send_json(200, app.sc_client.get_title_detail(tid, slug, season_number=season_num))
+                        detail_res = app.sc_client.get_title_detail(tid, slug, season_number=season_num)
+                        detail_res = _enrich_sc_title_detail(app.sc_client, tid, slug, detail_res)
+                        self._send_json(200, detail_res)
                         return
 
                     if path == "/api/v1/sc/stream":
@@ -1143,21 +1297,31 @@ class ScenaBackendServer:
                         mdir = app.module_manager.get_active_dir(mid) if mid else None
                         mf = app.module_manager.get_manifest(mid) if mid else None
                         icon_rel = str((mf or {}).get("icon") or "icon.png")
-                        icon_fp = (mdir / icon_rel).resolve() if mdir else None
-                        if mdir and icon_fp and icon_fp.is_file():
+                        candidates = []
+                        if mid and re.match(r"^[a-z0-9_]+$", mid):
+                            candidates.append((PROJECT_ROOT / "public" / "icons" / f"{mid}.png").resolve())
+                            candidates.append((PROJECT_ROOT / "modules_src" / mid / icon_rel).resolve())
+                        if mdir:
+                            cand_mod = (mdir / icon_rel).resolve()
                             try:
-                                icon_fp.relative_to(mdir.resolve())
-                                data = icon_fp.read_bytes()
-                                self.send_response(200)
-                                self._cors_headers()
-                                self.send_header("Content-Type", "image/png")
-                                self.send_header("Content-Length", str(len(data)))
-                                self.send_header("Cache-Control", "public, max-age=3600")
-                                self.end_headers()
-                                self.wfile.write(data)
-                                return
+                                cand_mod.relative_to(mdir.resolve())
+                                candidates.append(cand_mod)
                             except Exception:
                                 pass
+                        for icon_fp in candidates:
+                            if icon_fp and icon_fp.is_file():
+                                try:
+                                    data = icon_fp.read_bytes()
+                                    self.send_response(200)
+                                    self._cors_headers()
+                                    self.send_header("Content-Type", "image/png")
+                                    self.send_header("Content-Length", str(len(data)))
+                                    self.send_header("Cache-Control", "no-cache")
+                                    self.end_headers()
+                                    self.wfile.write(data)
+                                    return
+                                except Exception:
+                                    pass
                         self.send_response(404)
                         self._cors_headers()
                         self.send_header("Content-Length", "0")
@@ -1190,6 +1354,33 @@ class ScenaBackendServer:
                                 item_id = (qs.get("id") or [""])[0]
                                 self._send_json(200, adapter.resolve(item_id, {}))
                                 return
+
+                    # --- Skip Segments (SponsorBlock / AniSkip / IntroDB) ---
+                    if path == "/api/v1/skip-segments":
+                        src = (qs.get("source") or [""])[0].strip().lower()
+                        mid = (qs.get("media_id") or [""])[0].strip()
+                        ttl = (qs.get("title") or [""])[0].strip()
+                        s_raw = (qs.get("season") or [""])[0].strip()
+                        e_raw = (qs.get("episode") or [""])[0].strip()
+                        d_raw = (qs.get("duration") or ["0"])[0].strip()
+                        s_num = int(s_raw) if s_raw.isdigit() else None
+                        e_num = int(e_raw) if e_raw.isdigit() else None
+                        try:
+                            dur_f = float(d_raw or 0)
+                        except ValueError:
+                            dur_f = 0.0
+                        self._send_json(
+                            200,
+                            get_skip_segments(
+                                source=src,
+                                media_id=mid,
+                                title=ttl,
+                                season=s_num,
+                                episode=e_num,
+                                duration=dur_f,
+                            ),
+                        )
+                        return
 
                     # --- Cronologia & Global Cast ---
                     if path == "/api/v1/history":
@@ -1302,6 +1493,8 @@ class ScenaBackendServer:
                             cfg["theme"] = body["theme"]
                         if "player_exit_behavior" in body and body["player_exit_behavior"] in ("mini_player", "system_pip", "stop"):
                             cfg["player_exit_behavior"] = body["player_exit_behavior"]
+                        if "download_dir" in body:
+                            cfg["download_dir"] = str(body["download_dir"] or "").strip()[:300]
                         if "watch_party_nickname" in body:
                             cfg["watch_party_nickname"] = str(body["watch_party_nickname"] or "Utente")[:32]
                         if "watch_party_link_base_url" in body:
@@ -1399,6 +1592,38 @@ class ScenaBackendServer:
                                 mark_all=bool(body.get("mark_all", False)),
                                 reset=bool(body.get("reset", False)),
                                 season=season_val,
+                            ),
+                        )
+                        return
+
+                    if path == "/api/v1/bookmarks/progress":
+                        raw_s = body.get("season_number")
+                        raw_e = body.get("episode_number")
+                        raw_eid = body.get("episode_id")
+                        s_val = int(raw_s) if raw_s is not None and str(raw_s).strip() != "" else None
+                        e_val = int(raw_e) if raw_e is not None and str(raw_e).strip() != "" else None
+                        eid_val = int(raw_eid) if raw_eid is not None and str(raw_eid).strip() != "" else None
+                        self._send_json(
+                            200,
+                            app.bookmarks.update_progress(
+                                str(body.get("id") or ""),
+                                progress_sec=int(body.get("progress_sec") or 0),
+                                duration_sec=int(body.get("duration_sec") or 0),
+                                season_number=s_val,
+                                episode_number=e_val,
+                                episode_id=eid_val,
+                                completed=bool(body.get("completed", False)),
+                                force=bool(body.get("force", False)),
+                            ),
+                        )
+                        return
+
+                    if path == "/api/v1/bookmarks/watched-state":
+                        self._send_json(
+                            200,
+                            app.bookmarks.set_watched_state(
+                                str(body.get("id") or ""),
+                                watched_state=str(body.get("watched_state") or "in_progress"),
                             ),
                         )
                         return

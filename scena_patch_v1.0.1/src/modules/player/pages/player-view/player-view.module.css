@@ -1,0 +1,947 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 1460px;
+  margin: 0 auto;
+  width: 100%;
+}
+
+/* Host invisibile per mantenere attivo <video> quando si usa PiP di sistema fuori da /player */
+.miniPlayerHiddenHost {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  right: 0;
+  bottom: 0;
+  opacity: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: -1;
+}
+
+/* Mini-player flottante trascinabile (valido su tutti i moduli) */
+.miniPlayerShell {
+  position: fixed;
+  width: 344px;
+  max-width: calc(100vw - 24px);
+  z-index: 70;
+  border-radius: 10px;
+  overflow: hidden;
+  background-color: #0b0b0f;
+  border: 1px solid var(--border-subtle-color);
+  box-shadow: 0 14px 36px rgb(0 0 0 / 62%);
+  user-select: none;
+}
+
+.miniPlayerShell:hover {
+  border-color: var(--accent-fg);
+}
+
+.miniPlayerStage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background-color: #000000;
+  overflow: hidden;
+}
+
+.miniPlayerStage .playerColumn {
+  width: 100%;
+  height: 100%;
+  gap: 0;
+}
+
+.miniPlayerStage .playerFrame {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+  border: none;
+  border-radius: 0;
+}
+
+.miniPlayerOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background: linear-gradient(to bottom,
+      rgb(0 0 0 / 72%) 0%,
+      rgb(0 0 0 / 12%) 38%,
+      rgb(0 0 0 / 28%) 100%);
+  opacity: 0;
+  transition: opacity 150ms ease;
+  cursor: grab;
+}
+
+.miniPlayerOverlay:active {
+  cursor: grabbing;
+}
+
+.miniPlayerShell:hover .miniPlayerOverlay,
+.miniPlayerOverlayVisible {
+  opacity: 1;
+}
+
+.miniPlayerTopBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+}
+
+.miniPlayerTitleGroup {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.miniLiveDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--live-color);
+  flex-shrink: 0;
+}
+
+.miniPlayerTitle {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 85%);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.miniPlayerTopBtns {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.miniCircleBtn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid rgb(255 255 255 / 18%);
+  background-color: rgb(22 22 28 / 82%);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+
+.miniCircleBtn:hover {
+  background-color: rgb(42 42 54 / 95%);
+  border-color: var(--accent-fg);
+  transform: scale(1.05);
+}
+
+.miniCloseBtn:hover {
+  background-color: rgb(220 38 38 / 85%);
+  border-color: rgb(248 113 113 / 90%);
+}
+
+.miniCenterPlayBtn {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: 1px solid rgb(255 255 255 / 22%);
+  background-color: rgb(22 22 28 / 82%);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 140ms ease, transform 120ms ease, border-color 140ms ease;
+}
+
+.miniCenterPlayBtn:hover {
+  background-color: rgb(103 58 183 / 90%);
+  border-color: var(--accent-fg);
+  transform: translate(-50%, -50%) scale(1.06);
+}
+
+.stageLayout {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  width: 100%;
+}
+
+.stageLayoutFullscreen {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  background-color: #000000;
+  gap: 0;
+  overflow: hidden;
+}
+
+.playerColumn {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.stageLayoutFullscreen .playerColumn {
+  height: 100%;
+  gap: 0;
+}
+
+.stageLayoutFullscreen>aside {
+  height: 100vh;
+  max-height: 100vh;
+  border-radius: 0;
+  border-top: none;
+  border-bottom: none;
+  border-right: none;
+}
+
+.stageLayoutFullscreen .playerFrame {
+  aspect-ratio: auto;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  border: none;
+  border-radius: 0;
+  background-color: #000000;
+}
+
+.stageLayoutFullscreen .controlsBar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  border: none;
+  border-top: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 0;
+  padding: 18px 18px 14px;
+  background: linear-gradient(to top, rgb(10 10 14 / 94%) 0%, rgb(10 10 14 / 80%) 72%, rgb(10 10 14 / 0%) 100%);
+  transition: opacity 200ms ease, transform 200ms ease;
+}
+
+.controlsBarHidden {
+  opacity: 0;
+  transform: translateY(10px);
+  pointer-events: none;
+}
+
+.vodOverlayHud {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 44px;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+
+.vodOverlayHudHidden {
+  opacity: 0;
+}
+
+.vodHudBtn {
+  pointer-events: auto;
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  border: 1px solid rgb(255 255 255 / 22%);
+  background-color: rgb(15 15 22 / 72%);
+  color: #ffffff;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: transform 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+
+.vodHudBtn:hover {
+  transform: scale(1.08);
+  background-color: rgb(103 58 183 / 88%);
+  border-color: var(--accent-fg);
+}
+
+.vodHudBtnCenter {
+  width: 78px;
+  height: 78px;
+}
+
+.seekFeedbackBadge {
+  position: absolute;
+  top: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  padding: 6px 14px;
+  border-radius: 6px;
+  background-color: rgb(15 15 22 / 86%);
+  border: 1px solid var(--accent-fg);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.clipToast {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 40;
+  width: min(360px, calc(100% - 32px));
+  padding: 12px;
+  border-radius: 6px;
+  background-color: var(--card-bg-color);
+  border: 1px solid var(--accent-fg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 55%);
+}
+
+.clipToastHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.clipToastActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.livePillBtn {
+  border: none;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background-color: var(--live-color);
+  color: var(--on-media-text-color);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.livePillBtnBehind {
+  background-color: var(--search-bar-color);
+  border: 1px solid var(--live-color);
+  color: var(--primary-text-color);
+}
+
+.stageCursorHidden,
+.stageCursorHidden *,
+.playerCursorHidden,
+.playerCursorHidden * {
+  cursor: none !important;
+}
+
+.wpChatPanel {
+  width: 310px;
+  min-width: 280px;
+  max-height: 620px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wpChatMessages {
+  flex: 1;
+  min-height: 220px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 6px;
+  background-color: var(--search-bar-color);
+  border: 1px solid var(--border-subtle-color);
+  font-size: 13px;
+}
+
+.wpChatForm {
+  display: flex;
+  gap: 6px;
+}
+
+.wpChatInput {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--search-bar-color);
+  color: var(--primary-text-color);
+  font-size: 13px;
+}
+
+@media (max-width: 1040px) {
+  .stageLayout {
+    flex-direction: column;
+  }
+
+  .wpChatPanel {
+    width: 100%;
+    max-height: 320px;
+  }
+}
+
+.playerFrame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background-color: var(--player-backdrop-color);
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle-color);
+  display: flex;
+  flex-direction: column;
+}
+
+.video {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+  background-color: var(--player-backdrop-color);
+}
+
+.hiddenAudio {
+  display: none;
+}
+
+.loadingOverlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background-color: var(--player-backdrop-color);
+  color: var(--on-media-text-color);
+  font-size: 13px;
+}
+
+.controlsBar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background-color: var(--card-bg-color);
+  border: 1px solid var(--border-subtle-color);
+  border-radius: 6px;
+}
+
+.seekRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.seekRange {
+  flex: 1;
+  height: 6px;
+  accent-color: var(--accent-fg);
+  cursor: pointer;
+}
+
+.timeText {
+  font-size: 12px;
+  color: var(--secondary-text-color);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.livePill {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background-color: var(--live-color);
+  color: var(--on-media-text-color);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.controlsRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.controlsLeft,
+.controlsRight {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.controlsDivider {
+  width: 1px;
+  height: 22px;
+  background-color: var(--border-subtle-color);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.ctrlBtn {
+  height: 32px;
+  min-width: 32px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--search-bar-color);
+  color: var(--primary-text-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.ctrlBtn:hover:not(:disabled) {
+  border-color: var(--accent-fg);
+}
+
+.ctrlBtnActive {
+  background-color: var(--primary-color);
+  border-color: var(--primary-color);
+  color: var(--primary-color-text);
+}
+
+/* Tasto Chiudi separato a destra con tono rosso tenue (non invasivo) */
+.closePlayerBtn {
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 5px;
+  border: 1px solid rgb(239 68 68 / 38%);
+  background-color: rgb(239 68 68 / 12%);
+  color: #f87171;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.closePlayerBtn:hover {
+  background-color: rgb(239 68 68 / 24%);
+  border-color: rgb(248 113 113 / 70%);
+  color: #fca5a5;
+}
+
+.volumeRange {
+  width: 84px;
+  accent-color: var(--accent-fg);
+  cursor: pointer;
+}
+
+.select {
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--search-bar-color);
+  color: var(--primary-text-color);
+  font-size: 12px;
+}
+
+.select:focus {
+  outline: none;
+  border-color: var(--accent-fg);
+}
+
+.metaCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.metaTop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.metaTextCol {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sourceMeta {
+  font-size: 12px;
+  color: var(--tertiary-text-color);
+}
+
+.description {
+  font-size: 14px;
+  color: var(--secondary-text-color);
+  line-height: 1.45;
+  white-space: pre-line;
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+/* YouTube Mi piace / Non mi piace e Commenti */
+.ytActionsRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ytRateGroup {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--search-bar-color);
+  overflow: hidden;
+}
+
+.ytRateBtn {
+  height: 100%;
+  padding: 0 12px;
+  border: none;
+  background: transparent;
+  color: var(--secondary-text-color);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.ytRateBtn:hover:not(:disabled) {
+  background-color: var(--side-nav-hover-color);
+  color: var(--primary-text-color);
+}
+
+.ytRateBtnActive {
+  background-color: var(--primary-color);
+  color: var(--primary-color-text);
+}
+
+.ytRateBtnActive:hover:not(:disabled) {
+  background-color: var(--primary-color);
+  color: var(--primary-color-text);
+}
+
+.ytRateDivider {
+  width: 1px;
+  height: 18px;
+  background-color: var(--border-subtle-color);
+  flex-shrink: 0;
+}
+
+.commentsSection {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.commentsHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.commentForm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.commentInput {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--search-bar-color);
+  color: var(--primary-text-color);
+  font-size: 13px;
+}
+
+.commentInput:focus {
+  outline: none;
+  border-color: var(--accent-fg);
+}
+
+.commentsList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 460px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.commentRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.commentAvatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  object-fit: cover;
+  background-color: var(--search-bar-color);
+  flex-shrink: 0;
+}
+
+.commentBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.commentMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--tertiary-text-color);
+}
+
+.commentAuthorBtn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--primary-text-color);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.commentAuthorBtn:hover {
+  color: var(--accent-fg);
+}
+
+.pinnedTag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background-color: var(--side-nav-active-color);
+  border: 1px solid var(--border-subtle-color);
+  color: var(--accent-fg);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.commentText {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--secondary-text-color);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.commentLikes {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--tertiary-text-color);
+  margin-top: 2px;
+}
+
+.episodeSection {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.episodeHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.episodeGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.episodeBtn {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--search-bar-color);
+  color: var(--primary-text-color);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.episodeBtn:hover {
+  border-color: var(--accent-fg);
+}
+
+.episodeBtnActive {
+  border-color: var(--accent-fg);
+  background-color: var(--side-nav-active-color);
+}
+
+.episodeNum {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.episodeTitle {
+  font-size: 13px;
+  color: var(--primary-text-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vodGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.wpMiniPill {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--search-bar-color);
+  color: var(--secondary-text-color);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.wpMiniPillActive {
+  border-color: var(--accent-fg);
+  color: var(--primary-text-color);
+}
+
+.resumePromptBar {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(18, 13, 32, 0.94);
+  border: 1px solid var(--purple-outline-hover);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.58), 0 0 20px rgba(168, 85, 247, 0.3);
+  backdrop-filter: blur(8px);
+}
+
+.resumePromptText {
+  font-size: 13px;
+  color: #f5f3ff;
+  white-space: nowrap;
+}
+
+.resumePromptActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.autoNextCard {
+  position: absolute;
+  right: 18px;
+  bottom: 20px;
+  z-index: 26;
+  max-width: 320px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(16, 12, 28, 0.94);
+  border: 1px solid var(--purple-outline-hover, rgba(168, 85, 247, 0.55));
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.56);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  backdrop-filter: blur(8px);
+}
+.autoNextTitle { font-size: 13px; color: #f5f3ff; }
+.autoNextSubtitle { font-size: 12px; color: var(--secondary-text-color); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.autoNextActions { display: flex; align-items: center; gap: 8px; }
+.ytDownloadPanel { margin-top: 10px; padding: 12px 14px; border-radius: 10px; background-color: var(--search-bar-color); border: 1px solid var(--border-subtle-color); display: flex; flex-direction: column; gap: 10px; }
+.ytDownloadHeader { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ytDownloadRow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ytDownloadProgressBox { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; border-top: 1px solid var(--border-subtle-color); }
+.ytDownloadBarTrack { height: 6px; border-radius: 999px; background-color: rgba(255, 255, 255, 0.12); overflow: hidden; }
+.ytDownloadBarFill { height: 100%; background-color: var(--accent, #a855f7); transition: width 180ms ease; }
+.commentActionsRow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 4px; }
+.commentActionBtn { display: inline-flex; align-items: center; gap: 4px; border: none; background: transparent; color: var(--tertiary-text-color); font-size: 11.5px; padding: 2px 6px; border-radius: 6px; cursor: pointer; }
+.commentActionBtn:hover { background-color: var(--search-bar-color); color: var(--primary-text-color); }
+.commentActionBtnActive { color: var(--accent-fg, #c084fc); font-weight: 600; }
+.commentRepliesToggle { display: inline-flex; align-items: center; gap: 4px; border: none; background: transparent; color: var(--accent-fg, #c084fc); font-size: 12px; font-weight: 600; padding: 2px 6px; border-radius: 6px; cursor: pointer; }
+.commentRepliesToggle:hover { background-color: var(--search-bar-color); }
+.replyForm { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.repliesList { margin-top: 10px; padding-left: 14px; border-left: 2px solid var(--border-subtle-color); display: flex; flex-direction: column; gap: 10px; }
+.replyRow { display: flex; align-items: flex-start; gap: 8px; }
+.replyAvatar { width: 24px; height: 24px; border-radius: 999px; object-fit: cover; background-color: var(--search-bar-color); flex-shrink: 0; }

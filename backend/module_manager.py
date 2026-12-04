@@ -27,7 +27,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from .config import (
     CORE_VERSION,
     DEFAULT_CATALOG_URL,
+    IS_FROZEN,
     MODULES_DIR,
+    PROJECT_ROOT,
     WATCHPARTY_PROTOCOL,
     load_local_config,
     save_local_config,
@@ -372,13 +374,22 @@ class ModuleManager:
         mod_dir = self.get_active_dir(module_id)
         if mod_dir is None:
             raise ModuleError("NOT_INSTALLED", f"Modulo '{module_id}' non installato.")
+
+        use_dev_src = False
+        if not IS_FROZEN and self.modules_dir.resolve() == MODULES_DIR.resolve():
+            dev_dir = PROJECT_ROOT / "modules_src" / module_id
+            if (dev_dir / "manifest.json").is_file():
+                mod_dir = dev_dir
+                use_dev_src = True
+
         mf_path = mod_dir / "manifest.json"
         if not mf_path.is_file():
             raise ModuleError("INVALID_MANIFEST", f"manifest.json mancante per '{module_id}'.")
         manifest = validate_manifest(json.loads(mf_path.read_text(encoding="utf-8")), core_version=self.core_version)
         if manifest["id"] != module_id:
             raise ModuleError("INVALID_MANIFEST", f"ID manifest '{manifest['id']}' diverso da cartella '{module_id}'.")
-        verify_manifest_file_hashes(mod_dir, manifest)
+        if not use_dev_src:
+            verify_manifest_file_hashes(mod_dir, manifest)
 
         backend_entry = manifest["entry"].get("backend") or ""
         adapter_obj: Any = None

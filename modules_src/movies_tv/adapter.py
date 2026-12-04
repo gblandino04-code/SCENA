@@ -39,5 +39,13 @@ class MoviesTvModuleAdapter(StreamingCommunityClient):
         return self.extract_stream(int(media_id.split(":")[0]), episode_id=ep_id)
 
 
+
+    def get_archive(self, *args: Any, **kwargs: Any) -> Any:
+        parent_fn = getattr(super(), "get_archive", None)
+        if callable(parent_fn):
+            return parent_fn(*args, **kwargs)
+        return {"items": [], "has_more": False}
+
+
 def create_adapter(ctx: Any) -> MoviesTvModuleAdapter:
     return MoviesTvModuleAdapter(ctx)

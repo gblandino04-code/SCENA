@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, RotateCcw, Star, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useBookmarkMutations, useBookmarks } from '@/modules/bookmarks';
-import { buildPlayerUrl } from '@/modules/player';
 import { ScenaApiException } from '@/shared/api-client/scenaClient';
 import { ErrorCard } from '@/shared/components/ErrorCard';
 import { PosterCard } from '@/shared/components/PosterCard';
@@ -212,18 +211,8 @@ export function MoviesTvPage() {
   };
 
   const openTitle = (item: IMovieTvTitle) => {
-    navigate(
-      buildPlayerUrl({
-        source: 'movies_tv',
-        mediaId: String(item.id),
-        slug: item.slug,
-        mediaType: item.type,
-        seasonNumber: item.type === 'tv' ? 1 : undefined,
-        title: item.name,
-        subtitle: item.type === 'tv' ? `Serie TV · ${item.seasons_count || 1} stagioni` : 'Film',
-        coverUrl: item.poster_url,
-      })
-    );
+    const slugPart = encodeURIComponent(item.slug || 'titolo');
+    navigate(`/movies-tv/${item.id}-${slugPart}`, { state: { preview: item } });
   };
 
   const toggleBookmark = (item: IMovieTvTitle, isUpcoming = false) => {

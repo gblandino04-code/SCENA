@@ -1,4 +1,4 @@
-﻿export type ScenaTheme = 'dark' | 'black' | 'light';
+export type ScenaTheme = 'dark' | 'black' | 'light';
 
 export type PlayerExitBehavior = 'mini_player' | 'system_pip' | 'stop';
 
@@ -29,7 +29,7 @@ export interface IStartupStatus {
 
 /* --- YouTube (FreeTube parity + OAuth sync/engagement/comments) --- */
 export type YouTubeContentTab = 'videos' | 'shorts' | 'live' | 'posts';
-export type YouTubeSidebarSection = 'trending' | 'subscriptions' | 'playlists' | 'history' | 'settings';
+export type YouTubeSidebarSection = 'home' | 'trending' | 'subscriptions' | 'playlists' | 'history' | 'settings';
 export type YouTubeRating = 'like' | 'dislike' | 'none';
 
 export interface IYouTubeVideo {
@@ -82,6 +82,14 @@ export interface IYouTubeComment {
   likes_text: string;
   reply_count?: number;
   is_pinned?: boolean;
+  is_liked?: boolean;
+  replies_continuation?: string;
+  reply_params?: string;
+  like_action?: string;
+  unlike_action?: string;
+  delete_action?: string;
+  can_delete?: boolean;
+  is_own?: boolean;
 }
 
 export interface IYouTubeCommentsResponse {
@@ -89,6 +97,48 @@ export interface IYouTubeCommentsResponse {
   video_id: string;
   total_text?: string;
   comments: IYouTubeComment[];
+}
+
+export interface IYouTubeCommentRepliesResponse {
+  ok: true;
+  video_id: string;
+  comment_id: string;
+  replies: IYouTubeComment[];
+  continuation?: string;
+}
+
+export interface IYouTubeDownloadQuality {
+  label: string;
+  height: number;
+  url: string;
+  mime_type: string;
+  content_length?: number;
+  requires_ffmpeg: boolean;
+}
+
+export interface IYouTubeDownloadOptionsResponse {
+  ok: true;
+  video_id: string;
+  title: string;
+  author: string;
+  duration_sec: number;
+  has_ffmpeg?: boolean;
+  progressive: IYouTubeDownloadQuality[];
+  adaptive_video: IYouTubeDownloadQuality[];
+  video_qualities: IYouTubeDownloadQuality[];
+  best_audio_url: string;
+  best_audio_ext: string;
+}
+
+export interface IYouTubeDownloadProgress {
+  downloadId: string;
+  videoId: string;
+  format: 'mp4' | 'mp3';
+  status: 'downloading' | 'converting' | 'completed' | 'canceled' | 'error';
+  progress: number;
+  message: string;
+  filePath?: string;
+  fileName?: string;
 }
 
 export interface IYouTubeVideoEngagement {
@@ -609,7 +659,12 @@ export interface IMovieTvTitle {
   release_date?: string;
   genres?: string[];
   poster_url: string;
+  cover_url?: string;
   backdrop_url: string;
+  logo_url?: string;
+  views?: number;
+  runtime?: number;
+  age?: number | string | null;
 }
 
 export interface IMovieTvFilterOption {
@@ -661,10 +716,21 @@ export interface IMovieTvEpisode {
   thumbnail_url: string;
 }
 
+export interface IMovieTvTrailer {
+  youtube_id: string;
+  name?: string;
+}
+
 export interface IMovieTvTitleDetail extends IMovieTvTitle {
   plot: string;
   status: string;
   quality: string;
+  original_name?: string;
+  cast?: string[];
+  directors?: string[];
+  countries?: string[];
+  trailers?: IMovieTvTrailer[];
+  related?: IMovieTvTitle[];
   seasons: IMovieTvSeason[];
   current_season: number;
   episodes: IMovieTvEpisode[];
@@ -681,6 +747,19 @@ export interface IMovieTvStreamPlayback {
 }
 
 /* --- Bookmarks --- */
+export interface IBookmarkEpisodeProgress {
+  progress_sec: number;
+  duration_sec: number;
+  completed?: boolean;
+  updated_at?: number;
+}
+
+export interface IBookmarkCurrentEpisode {
+  season: number;
+  episode: number;
+  episode_id?: number | null;
+}
+
 export interface IBookmarkItem {
   id: string;
   source: ScenaSource;
@@ -700,6 +779,10 @@ export interface IBookmarkItem {
   tracked_season?: number;
   seasons_info?: Array<{ number: number; episodes_count: number }>;
   watched_by_season?: Record<string, number>;
+  watched_state?: 'in_progress' | 'watched';
+  completed_at?: number | null;
+  episode_progress?: Record<string, IBookmarkEpisodeProgress>;
+  current_episode?: IBookmarkCurrentEpisode | null;
   track_releases?: boolean;
   is_upcoming: boolean;
   series_status?: 'ongoing' | 'completed' | 'upcoming' | 'unknown' | string;
@@ -718,6 +801,8 @@ export interface IBookmarksResponse {
   items: IBookmarkItem[];
   new_releases_count: number;
   notify_releases_count?: number;
+  watched_count?: number;
+  in_progress_count?: number;
   last_check_ts: number;
   checking: boolean;
 }
@@ -866,6 +951,7 @@ export interface IWatchHistoryResponse {
 export interface ISettingsData {
   theme: ScenaTheme;
   player_exit_behavior?: PlayerExitBehavior;
+  download_dir?: string;
   streaming_community_domain: string;
   streaming_community_override: string;
   streaming_community_domain_checked_at: number;
@@ -950,6 +1036,24 @@ export interface ISettingsResponse {
   sources?: Record<string, ISourceHealth>;
 }
 
+/* --- Skip Segments (Intro Skip & SponsorBlock) --- */
+export interface ISkipSegment {
+  id: string;
+  category: 'sponsor' | 'selfpromo' | 'interaction' | 'intro' | 'outro' | 'recap' | 'preview' | 'music_offtopic' | string;
+  label: string;
+  color: string;
+  start: number;
+  end: number;
+  verified: boolean;
+  provider: string;
+}
+
+export interface ISkipSegmentsResponse {
+  ok: true;
+  provider: string;
+  segments: ISkipSegment[];
+}
+
 /* --- Player target --- */
 export interface IPlayerTarget {
   source: ScenaSource;
@@ -987,6 +1091,7 @@ export interface IScenaElectronBridge {
   onStartupStatus: (cb: (payload: IStartupStatus) => void) => () => void;
   onNavCommand?: (cb: (cmd: 'back' | 'forward') => void) => () => void;
   youtube: {
+    getRecommendedHome?: (tab?: YouTubeContentTab, continuation?: string) => Promise<{ ok: true; tab?: string; region?: string; videos: IYouTubeVideo[]; posts?: IYouTubePost[]; continuation?: string; has_more?: boolean } | IScenaApiError>;
     getHome: (tab?: YouTubeContentTab) => Promise<{ ok: true; tab?: string; videos: IYouTubeVideo[]; posts?: IYouTubePost[] } | IScenaApiError>;
     search: (query: string, tab?: YouTubeContentTab | 'channels') => Promise<{ ok: true; query: string; tab?: string; videos: IYouTubeVideo[]; channels?: IYouTubeChannelSummary[]; posts?: IYouTubePost[] } | IScenaApiError>;
     getChannel: (channelId: string, tab?: YouTubeContentTab) => Promise<{ ok: true; tab: string; channel: IYouTubeChannelSummary; videos: IYouTubeVideo[]; posts: IYouTubePost[] } | IScenaApiError>;
@@ -1002,10 +1107,18 @@ export interface IScenaElectronBridge {
     rateVideo?: (videoId: string, rating: YouTubeRating) => Promise<{ ok: true; video_id: string; rating: YouTubeRating } | IScenaApiError>;
     getVideoComments?: (videoId: string) => Promise<IYouTubeCommentsResponse | IScenaApiError>;
     postVideoComment?: (videoId: string, text: string) => Promise<{ ok: true; comment: IYouTubeComment } | IScenaApiError>;
+    getCommentReplies?: (videoId: string, commentId: string, continuation?: string) => Promise<IYouTubeCommentRepliesResponse | IScenaApiError>;
+    replyToComment?: (videoId: string, commentId: string, replyParams: string, text: string) => Promise<{ ok: true; reply: IYouTubeComment } | IScenaApiError>;
+    likeComment?: (videoId: string, commentId: string, likeAction: string, liked: boolean) => Promise<{ ok: true; comment_id: string; liked: boolean } | IScenaApiError>;
+    deleteComment?: (videoId: string, commentId: string, deleteAction?: string, parentCommentId?: string) => Promise<{ ok: true; comment_id: string; local_only?: boolean } | IScenaApiError>;
+    getDownloadOptions?: (videoId: string) => Promise<IYouTubeDownloadOptionsResponse | IScenaApiError>;
+    startDownload?: (opts: { videoId: string; title?: string; format: 'mp4' | 'mp3'; quality?: string; askPath?: boolean }) => Promise<{ ok: true; downloadId: string; filePath: string; fileName: string; format: 'mp4' | 'mp3'; usedFfmpeg: boolean } | { ok: false; canceled?: boolean; error_code?: string; message?: string }>;
+    cancelDownload?: (downloadId: string) => Promise<{ ok: boolean }>;
+    onDownloadProgress?: (cb: (payload: IYouTubeDownloadProgress) => void) => () => void;
     reportPlayback?: (videoId: string, posSec?: number) => Promise<{ ok: true; reported: boolean } | IScenaApiError>;
-    openPipWindow?: (opts: { embedUrl: string; title?: string }) => Promise<{ ok: boolean; message?: string }>;
-    closePipWindow?: () => Promise<{ ok: boolean }>;
-    onPipClosed?: (cb: (payload: { time: number }) => void) => () => void;
+    openPipWindow?: (opts: { embedUrl: string; title?: string; videoId?: string; startTime?: number; startPaused?: boolean }) => Promise<{ ok: boolean; message?: string }>;
+    closePipWindow?: (opts?: { silent?: boolean }) => Promise<{ ok: boolean }>;
+    onPipClosed?: (cb: (payload: { time: number; paused?: boolean; restore?: boolean; native?: boolean }) => void) => () => void;
     toggleSubscription: (channel: IYouTubeChannelSummary) => Promise<{ ok: true; subscribed: boolean; subscriptions: IYouTubeChannelSummary[] } | IScenaApiError>;
     createPlaylist: (name: string) => Promise<{ ok: true; playlist: IYouTubePlaylist; playlists: IYouTubePlaylist[] } | IScenaApiError>;
     deletePlaylist: (id: string) => Promise<{ ok: true; playlists: IYouTubePlaylist[] } | IScenaApiError>;
@@ -1026,6 +1139,8 @@ export interface IScenaElectronBridge {
   onDeepLink?: (cb: (url: string) => void) => () => void;
   reloadElectronModules?: () => Promise<{ ok: boolean; youtubeLoaded?: boolean }>;
   pickModuleZip?: () => Promise<{ ok: boolean; filePath?: string; canceled?: boolean }>;
+  pickDownloadDir?: () => Promise<{ ok: boolean; dirPath?: string; canceled?: boolean }>;
+  getDefaultDownloadDir?: () => Promise<{ ok: boolean; dirPath: string; activeDirPath: string }>;
   setWatchPartyActive?: (active: boolean) => Promise<boolean>;
   getCoreUpdateStatus?: () => Promise<ICoreUpdateStatus>;
   isPortable?: () => Promise<{ portable: boolean; dataDir: string }>;
@@ -1033,6 +1148,7 @@ export interface IScenaElectronBridge {
   setStartupNotify?: (enabled: boolean) => Promise<{ ok: boolean; openAtLogin?: boolean; message?: string }>;
   testEpisodeNotification?: () => Promise<{ ok: boolean; message?: string }>;
   checkCoreUpdate?: () => Promise<{ ok: boolean; state?: ICoreUpdateStatus; message?: string }>;
+  downloadCoreUpdate?: () => Promise<{ ok: boolean; state?: ICoreUpdateStatus; message?: string }>;
   installCoreUpdate?: () => Promise<{ ok: boolean; blockedByWatchParty?: boolean; message?: string }>;
   onCoreUpdateStatus?: (cb: (status: ICoreUpdateStatus) => void) => () => void;
 }
@@ -1044,3 +1160,5 @@ declare global {
     __scenaAutoFullscreen?: boolean;
   }
 }
+
+

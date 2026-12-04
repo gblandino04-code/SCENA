@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useState } from 'react';
-import { Bell, Download, RefreshCw, Save, Trash2 } from 'lucide-react';
+import { Bell, Download, FolderOpen, RefreshCw, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useWatchPartyState } from '@/modules/watch-party';
 import { useWatchHistory, useWatchHistoryMutations, watchHistoryKeys } from '@/shared/hooks/useWatchHistory';
@@ -78,6 +78,8 @@ export function SettingsPage() {
   const [startupNotify, setStartupNotify] = useState(false);
   const [startupNotifySupported, setStartupNotifySupported] = useState(true);
   const [startupNotifyMsg, setStartupNotifyMsg] = useState('');
+  const [defaultDownloadDir, setDefaultDownloadDir] = useState('');
+  const [downloadDirNotice, setDownloadDirNotice] = useState('');
   const isInActiveWatchParty = Boolean(wpState && wpState.room_code && wpState.status !== 'disconnected');
 
   useEffect(() => {
@@ -180,6 +182,9 @@ export function SettingsPage() {
 
   useEffect(() => {
     window.scena?.getCoreUpdateStatus?.().then((st) => setCoreUpdate(st)).catch(() => { });
+    window.scena?.getDefaultDownloadDir?.().then((r) => {
+      if (r?.dirPath) setDefaultDownloadDir(r.dirPath);
+    }).catch(() => { });
     return window.scena?.onCoreUpdateStatus?.((st) => setCoreUpdate(st));
   }, []);
 
@@ -195,12 +200,17 @@ export function SettingsPage() {
     }
   };
 
+  const handleDownloadCoreUpdate = async () => {
+    setCoreUpdateFeedback('');
+    const res = await window.scena?.downloadCoreUpdate?.();
+    if (res?.state) setCoreUpdate(res.state);
+    if (res && !res.ok && res.message) setCoreUpdateFeedback(res.message);
+  };
+
   const handleInstallCoreUpdate = async () => {
     setCoreUpdateFeedback('');
     const res = await window.scena?.installCoreUpdate?.();
-    if (res && !res.ok && res.message) {
-      setCoreUpdateFeedback(res.message);
-    }
+    if (res && !res.ok && res.message) setCoreUpdateFeedback(res.message);
   };
 
   useEffect(() => {
@@ -572,6 +582,73 @@ export function SettingsPage() {
       </section>
 
       <section className={`ft-card ${styles.section}`}>
+        <h2>Cartella download video / audio</h2>
+        <p className={styles.helper}>
+          Scegli dove salvare i video MP4 e gli audio MP3 scaricati da YouTube. Se non imposti una cartella personalizzata, SCENA usa la cartella Download di sistema.
+        </p>
+        <div className={styles.row} style={{ flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+          <input
+            type="text"
+            className={styles.input}
+            readOnly
+            value={data?.settings.download_dir || defaultDownloadDir || 'Cartella Download di sistema'}
+            aria-label="Cartella di destinazione download"
+            style={{ flex: 1, minWidth: 240 }}
+          />
+          <button
+            type="button"
+            className="sc-btn-primary"
+            disabled={updateSettings.isPending}
+            onClick={async () => {
+              setDownloadDirNotice('');
+              const picked = await window.scena?.pickDownloadDir?.();
+              if (picked?.ok && picked.dirPath) {
+                updateSettings.mutate(
+                  { download_dir: picked.dirPath },
+                  {
+                    onSuccess: () => setDownloadDirNotice(`Cartella download aggiornata: ${picked.dirPath}`),
+                    onError: () => setDownloadDirNotice('Impossibile salvare la cartella selezionata.'),
+                  }
+                );
+              }
+            }}
+          >
+            <FolderOpen size={15} />
+            Scegli cartella…
+          </button>
+          <button
+            type="button"
+            className="sc-btn-secondary"
+            onClick={() => {
+              const targetDir = data?.settings.download_dir || defaultDownloadDir;
+              if (targetDir) void window.scena?.openPath?.(targetDir);
+            }}
+          >
+            <FolderOpen size={15} />
+            Apri cartella
+          </button>
+          {data?.settings.download_dir ? (
+            <button
+              type="button"
+              className="sc-btn-secondary"
+              disabled={updateSettings.isPending}
+              onClick={() => {
+                setDownloadDirNotice('');
+                updateSettings.mutate(
+                  { download_dir: '' },
+                  { onSuccess: () => setDownloadDirNotice('Ripristinata la cartella Download predefinita di sistema.') }
+                );
+              }}
+            >
+              <RotateCcw size={14} />
+              Ripristina predefinita
+            </button>
+          ) : null}
+        </div>
+        {downloadDirNotice ? <p className={styles.notice}>{downloadDirNotice}</p> : null}
+      </section>
+
+      <section className={`ft-card ${styles.section}`}>
         <h2>Notifiche nuovi episodi all&apos;avvio del PC</h2>
         <p className={styles.helper}>
           Avvia SCENA in background all&apos;accensione di Windows per controllare i nuovi episodi di serie TV e anime <strong>in corso</strong> nei tuoi Bookmark (nessuna notifica per serie già concluse che stai recuperando pian piano).
@@ -624,7 +701,7 @@ export function SettingsPage() {
         </p>
         <div className={styles.row} style={{ flexWrap: 'wrap' }}>
           <span className={styles.domainBadge}>
-            Versione Core: v{coreUpdate?.currentVersion || '0.1.5'}
+            Versione Core: v{coreUpdate?.currentVersion || '1.0.1'}
           </span>
           <button
             type="button"
@@ -639,6 +716,12 @@ export function SettingsPage() {
                 ? `Download ${coreUpdate.progress}%…`
                 : 'Controlla aggiornamenti SCENA'}
           </button>
+          {coreUpdate?.status === 'available' ? (
+            <button type="button" className="sc-btn-primary" onClick={handleDownloadCoreUpdate}>
+              <Download size={15} />
+              Scarica {coreUpdate.availableVersion ? `v${coreUpdate.availableVersion}` : 'aggiornamento'}
+            </button>
+          ) : null}
           {coreUpdate?.status === 'downloaded' ? (
             <button
               type="button"
@@ -648,7 +731,7 @@ export function SettingsPage() {
               onClick={handleInstallCoreUpdate}
             >
               <Download size={15} />
-              Riavvia e aggiorna {coreUpdate.availableVersion ? `a v${coreUpdate.availableVersion}` : ''}
+              Installa e riavvia {coreUpdate.availableVersion ? `(v${coreUpdate.availableVersion})` : ''}
             </button>
           ) : null}
         </div>

@@ -2,7 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { AnimeDetailPage, AnimePage } from '@/modules/anime';
 import { BookmarksPage } from '@/modules/bookmarks';
 import { HomePage } from '@/modules/home';
-import { MoviesTvPage } from '@/modules/movies-tv';
+import { MoviesTvDetailPage, MoviesTvPage } from '@/modules/movies-tv';
 import { PlayerPage } from '@/modules/player';
 import { SettingsPage } from '@/modules/settings';
 import { SportPage } from '@/modules/sport';
@@ -23,6 +23,7 @@ export function AppRoutes() {
       <Route path="/anime" element={<AnimePage />} />
       <Route path="/anime/:slug" element={<AnimeDetailPage />} />
       <Route path="/movies-tv" element={<MoviesTvPage />} />
+      <Route path="/movies-tv/:idSlug" element={<MoviesTvDetailPage />} />
       <Route path="/bookmarks" element={<BookmarksPage />} />
       <Route path="/watch-party" element={<WatchPartyPage />} />
       <Route path="/settings" element={<SettingsPage />} />

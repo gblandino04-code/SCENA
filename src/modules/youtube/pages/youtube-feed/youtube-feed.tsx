@@ -7,6 +7,8 @@ import {
   Download,
   Film,
   Flame,
+  FolderOpen,
+  Home,
   KeyRound,
   ListVideo,
   LogOut,
@@ -32,6 +34,7 @@ import { useAppShellStore } from '@/shared/store/appShell.store';
 import { formatDuration } from '@/shared/utils/format';
 import type {
   IYouTubeChannelSummary,
+  IYouTubeDownloadProgress,
   IYouTubePost,
   IYouTubeVideo,
   YouTubeContentTab,
@@ -42,10 +45,12 @@ import {
   useYouTubeChannelSearch,
   useYouTubeFeed,
   useYouTubeMutations,
+  useYouTubeRecommendedHome,
   useYouTubeState,
   useYouTubeSubscriptionsFeed,
 } from '../../hooks/useYouTube';
 import { YouTubeAuthModal } from '../../components/YouTubeAuthModal';
+import { YouTubeVideoContextMenu } from '../../components/YouTubeVideoContextMenu';
 import styles from './youtube-feed.module.css';
 
 const TOP_TABS: Array<{ id: YouTubeContentTab; label: string; icon: typeof Video }> = [
@@ -63,7 +68,7 @@ export function YouTubePage() {
   const committedSearch = useAppShellStore((s) => s.committedSearch);
   const clearSearch = useAppShellStore((s) => s.clearSearch);
 
-  const [section, setSection] = useState<YouTubeSidebarSection>('trending');
+  const [section, setSection] = useState<YouTubeSidebarSection>('home');
   const [subsViewMode, setSubsViewMode] = useState<SubsViewMode>('feed');
   const [contentTab, setContentTab] = useState<YouTubeContentTab>('videos');
   const [activeChannelId, setActiveChannelId] = useState('');
@@ -77,6 +82,90 @@ export function YouTubePage() {
   const [importNotice, setImportNotice] = useState('');
   const [syncNotice, setSyncNotice] = useState('');
   const [ytAuthModalOpen, setYtAuthModalOpen] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<{ video: IYouTubeVideo; x: number; y: number; playlistContextId?: string; isHistoryList?: boolean } | null>(null);
+  const [actionToast, setActionToast] = useState('');
+  const [dlToast, setDlToast] = useState<IYouTubeDownloadProgress | null>(null);
+  const [hiddenChannels, setHiddenChannels] = useState<Array<{ key: string; name: string }>>(() => {
+    try {
+      const raw = window.localStorage.getItem('scena_yt_hidden_channels_v1');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch { return []; }
+  });
+  const hiddenChannelKeys = useMemo(() => new Set(hiddenChannels.map((c) => c.key.toLowerCase())), [hiddenChannels]);
+  const showQuickToast = (msg: string) => {
+    setActionToast(msg);
+    window.setTimeout(() => setActionToast((cur) => (cur === msg ? '' : cur)), 3200);
+  };
+  const handleHideChannel = (channelKey: string, channelName: string) => {
+    const k = channelKey.trim().toLowerCase();
+    if (!k) return;
+    setHiddenChannels((prev) => {
+      if (prev.some((x) => x.key === k)) return prev;
+      const next = [...prev, { key: k, name: channelName || k }];
+      try { window.localStorage.setItem('scena_yt_hidden_channels_v1', JSON.stringify(next)); } catch { }
+      return next;
+    });
+    showQuickToast(`Canale "${channelName}" nascosto localmente.`);
+  };
+  const handleUnhideChannel = (channelKey: string) => {
+    setHiddenChannels((prev) => {
+      const next = prev.filter((x) => x.key !== channelKey);
+      try { window.localStorage.setItem('scena_yt_hidden_channels_v1', JSON.stringify(next)); } catch { }
+      return next;
+    });
+  };
+  const handleCopyVideoLink = async (video: IYouTubeVideo) => {
+    const url = video.is_short ? `https://www.youtube.com/shorts/${video.id}` : `https://www.youtube.com/watch?v=${video.id}`;
+    try {
+      if (window.scena?.copyText) await window.scena.copyText(url);
+      else await navigator.clipboard.writeText(url);
+      showQuickToast('Link YouTube copiato negli appunti.');
+    } catch { showQuickToast('Impossibile copiare il link.'); }
+  };
+  useEffect(() => {
+    const off = window.scena?.youtube?.onDownloadProgress?.((prog) => {
+      setDlToast(prog);
+    });
+    return () => {
+      off?.();
+    };
+  }, []);
+
+  const handleQuickDownload = async (video: IYouTubeVideo, format: 'mp4' | 'mp3') => {
+    if (!window.scena?.youtube?.startDownload) {
+      showQuickToast('Download non disponibile.');
+      return;
+    }
+    setDlToast({
+      downloadId: '',
+      videoId: video.id,
+      format,
+      status: 'downloading',
+      progress: 1,
+      message: `Preparazione download ${format.toUpperCase()}…`,
+    });
+    const res = await window.scena.youtube.startDownload({
+      videoId: video.id,
+      title: video.title,
+      format,
+      quality: '1080p',
+    });
+    if (!res.ok) {
+      if (res.canceled) {
+        setDlToast(null);
+      } else {
+        setDlToast({
+          downloadId: '',
+          videoId: video.id,
+          format,
+          status: 'error',
+          progress: 0,
+          message: res.message || 'Errore avvio download.',
+        });
+      }
+    }
+  };
 
   useEffect(() => {
     const chParam = (searchParams.get('channel') || '').trim();
@@ -116,6 +205,11 @@ export function YouTubePage() {
     [ytSettings?.hideShorts, ytSettings?.hideLive, ytSettings?.hidePosts]
   );
 
+  const recommendedHomeQuery = useYouTubeRecommendedHome(
+    contentTab,
+    !isGlobalSearching && !activeChannelId && section === 'home',
+    ytSettings?.region || 'IT'
+  );
   const homeOrSearchQuery = useYouTubeFeed(
     committedSearch,
     contentTab,
@@ -319,9 +413,13 @@ export function YouTubePage() {
 
   const renderVideoGrid = (videos: IYouTubeVideo[], playlistContextId?: string, isHistoryList = false) => {
     const targetPl = activePlaylist || playlists[0];
+    const shouldFilterHidden = !activeChannelId && !playlistContextId && !isHistoryList;
+    const visibleVideos = shouldFilterHidden && hiddenChannelKeys.size > 0
+      ? videos.filter((v) => ![v.author_id, v.author].filter(Boolean).map((s) => s.toLowerCase()).some((k) => hiddenChannelKeys.has(k)))
+      : videos;
     return (
       <div className={styles.grid}>
-        {videos.map((video) => {
+        {visibleVideos.map((video) => {
           const savedProg = ytProgressById.get(video.id);
           const savedSec = savedProg?.progress_sec || video.progress_sec || 0;
           const metaParts = [
@@ -332,7 +430,14 @@ export function YouTubePage() {
           const inTargetPl = Boolean(targetPl?.videos.some((v) => v.id === video.id));
           const channelTarget = video.author_id || video.author;
           return (
-            <div key={video.id} className={styles.videoCardWrap}>
+            <div
+              key={video.id}
+              className={styles.videoCardWrap}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setCtxMenu({ video, x: e.clientX, y: e.clientY, playlistContextId, isHistoryList });
+              }}
+            >
               <MediaCard
                 title={video.title}
                 subtitle={video.author}
@@ -466,12 +571,43 @@ export function YouTubePage() {
   };
 
   const navItems: Array<{ id: YouTubeSidebarSection; label: string; icon: typeof Flame; count?: number }> = [
+    { id: 'home', label: 'Home', icon: Home },
     { id: 'trending', label: 'Tendenze', icon: Flame },
     { id: 'subscriptions', label: 'Iscrizioni', icon: Tv, count: subscriptions.length },
     { id: 'playlists', label: 'Playlist', icon: ListVideo, count: playlists.length },
     { id: 'history', label: 'Cronologia', icon: Clock, count: history.length },
     { id: 'settings', label: 'Impostazioni', icon: Settings },
   ];
+
+  const recommendedVideos = useMemo(() => {
+    const pages = recommendedHomeQuery.data?.pages || [];
+    const out: IYouTubeVideo[] = [];
+    const seen = new Set<string>();
+    for (const pg of pages) {
+      for (const v of pg.videos || []) {
+        if (!seen.has(v.id)) {
+          seen.add(v.id);
+          out.push(v);
+        }
+      }
+    }
+    return out;
+  }, [recommendedHomeQuery.data?.pages]);
+
+  const recommendedPosts = useMemo(() => {
+    const pages = recommendedHomeQuery.data?.pages || [];
+    const out: IYouTubePost[] = [];
+    const seen = new Set<string>();
+    for (const pg of pages) {
+      for (const p of pg.posts || []) {
+        if (!seen.has(p.id)) {
+          seen.add(p.id);
+          out.push(p);
+        }
+      }
+    }
+    return out;
+  }, [recommendedHomeQuery.data?.pages]);
 
   const feedVideos = homeOrSearchQuery.data?.videos || [];
   const feedPosts = homeOrSearchQuery.data?.posts || [];
@@ -657,6 +793,76 @@ export function YouTubePage() {
                   )}
               </>
             ) : null}
+          </>
+        ) : !isGlobalSearching && section === 'home' ? (
+          <>
+            <div className={styles.headerRow}>
+              <div>
+                <h1>Home</h1>
+                <p className={styles.dim}>
+                  Video consigliati e interessanti da YouTube · Premi «Carica altri» per scoprirne sempre di nuovi.
+                </p>
+              </div>
+
+              <div className={styles.filterControls}>
+                {renderTopTabsBar()}
+                <button
+                  type="button"
+                  className="sc-btn-secondary"
+                  style={{ height: 34 }}
+                  onClick={() => recommendedHomeQuery.refetch()}
+                  disabled={recommendedHomeQuery.isRefetching}
+                  title="Aggiorna i video consigliati"
+                >
+                  <RefreshCw size={14} />
+                  {recommendedHomeQuery.isRefetching ? 'Aggiorno…' : 'Aggiorna'}
+                </button>
+              </div>
+            </div>
+
+            {recommendedHomeQuery.error ? (
+              <ErrorCard
+                variant="offline"
+                title="Impossibile caricare la Home di YouTube"
+                detail={
+                  recommendedHomeQuery.error instanceof Error
+                    ? recommendedHomeQuery.error.message
+                    : 'Impossibile contattare YouTube.'
+                }
+                primaryLabel="Riprova"
+                onPrimary={() => recommendedHomeQuery.refetch()}
+              />
+            ) : recommendedHomeQuery.isLoading ? (
+              <SkeletonGrid variant="video" count={12} />
+            ) : contentTab === 'posts' ? (
+              renderPostsList(recommendedPosts)
+            ) : recommendedVideos.length === 0 ? (
+              <ErrorCard
+                variant="empty"
+                title="Nessun video trovato nella Home"
+                detail="Prova ad aggiornare o cambiare scheda in alto (Video, Video brevi, Dal vivo, Post)."
+                primaryLabel="Aggiorna"
+                onPrimary={() => recommendedHomeQuery.refetch()}
+              />
+            ) : (
+              <>
+                {renderVideoGrid(recommendedVideos)}
+                {recommendedHomeQuery.hasNextPage ? (
+                  <div style={{ display: 'flex', justifyContent: 'center', padding: '18px 0 8px' }}>
+                    <button
+                      type="button"
+                      className="sc-btn-primary"
+                      style={{ minWidth: 190, height: 38, justifyContent: 'center' }}
+                      onClick={() => recommendedHomeQuery.fetchNextPage()}
+                      disabled={recommendedHomeQuery.isFetchingNextPage}
+                    >
+                      <RefreshCw size={14} />
+                      {recommendedHomeQuery.isFetchingNextPage ? 'Caricamento altri video…' : 'Carica altri'}
+                    </button>
+                  </div>
+                ) : null}
+              </>
+            )}
           </>
         ) : isGlobalSearching || section === 'trending' ? (
           <>
@@ -1196,6 +1402,125 @@ export function YouTubePage() {
         )}
       </div>
 
+      {actionToast ? (
+        <div role="status" style={{ position: 'fixed', right: 20, bottom: dlToast ? 118 : 20, zIndex: 9400, padding: '10px 14px', borderRadius: 8, backgroundColor: 'var(--card-bg-color)', border: '1px solid var(--accent)', color: 'var(--primary-text-color)', fontSize: 12.5, boxShadow: '0 8px 24px rgba(0,0,0,0.42)', maxWidth: 380 }}>
+          {actionToast}
+        </div>
+      ) : null}
+      {dlToast ? (
+        <div
+          role="status"
+          style={{
+            position: 'fixed',
+            right: 20,
+            bottom: 20,
+            zIndex: 9450,
+            padding: '12px 14px',
+            borderRadius: 10,
+            backgroundColor: 'var(--card-bg-color)',
+            border: `1px solid ${dlToast.status === 'error' ? 'var(--destructive-color, #ef4444)' : 'var(--accent)'}`,
+            color: 'var(--primary-text-color)',
+            fontSize: 12.5,
+            boxShadow: '0 10px 28px rgba(0,0,0,0.48)',
+            width: 360,
+            maxWidth: 'calc(100vw - 40px)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <strong style={{ fontSize: 12.5 }}>
+              {dlToast.status === 'completed'
+                ? `Download ${dlToast.format.toUpperCase()} completato`
+                : dlToast.status === 'error'
+                  ? `Errore download ${dlToast.format.toUpperCase()}`
+                  : `Download ${dlToast.format.toUpperCase()} (${dlToast.progress || 0}%)`}
+            </strong>
+            <button
+              type="button"
+              className="sc-btn-secondary"
+              style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+              onClick={() => {
+                if (dlToast.downloadId && (dlToast.status === 'downloading' || dlToast.status === 'converting')) {
+                  void window.scena?.youtube?.cancelDownload?.(dlToast.downloadId);
+                }
+                setDlToast(null);
+              }}
+              aria-label="Chiudi notifica download"
+            >
+              ✕
+            </button>
+          </div>
+          <div style={{ fontSize: 12, color: dlToast.status === 'error' ? 'var(--destructive-color)' : 'var(--secondary-text-color)', wordBreak: 'break-word' }}>
+            {dlToast.message}
+          </div>
+          {dlToast.status === 'downloading' || dlToast.status === 'converting' ? (
+            <div style={{ height: 5, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.12)', overflow: 'hidden' }}>
+              <div style={{ height: '100%', width: `${Math.max(4, Math.min(100, dlToast.progress || 0))}%`, backgroundColor: 'var(--accent)', transition: 'width 180ms ease' }} />
+            </div>
+          ) : null}
+          {dlToast.status === 'completed' && dlToast.filePath ? (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="sc-btn-primary"
+                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                onClick={() => void window.scena?.showItemInFolder?.(dlToast.filePath!)}
+              >
+                <FolderOpen size={13} />
+                Apri Cartella
+              </button>
+              <button
+                type="button"
+                className="sc-btn-secondary"
+                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                onClick={() => void window.scena?.openPath?.(dlToast.filePath!)}
+              >
+                Apri file
+              </button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {hiddenChannels.length > 0 && !activeChannelId ? (
+        <div style={{ position: 'fixed', left: 220, bottom: 16, zIndex: 9200, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', padding: '6px 10px', borderRadius: 8, backgroundColor: 'var(--card-bg-color)', border: '1px solid var(--border-subtle-color)', fontSize: 11.5 }}>
+          <span className={styles.dim}>Canali nascosti:</span>
+          {hiddenChannels.map((ch) => (
+            <button key={ch.key} type="button" className="sc-btn-secondary" style={{ height: 22, padding: '0 7px', fontSize: 11 }} onClick={() => handleUnhideChannel(ch.key)} title="Ripristina questo canale nel feed">
+              {ch.name} ✕
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {ctxMenu ? (
+        <YouTubeVideoContextMenu
+          video={ctxMenu.video}
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          playlists={playlists}
+          isBookmarked={savedBookmarkIds.has(`youtube:${ctxMenu.video.id}`)}
+          playlistContextId={ctxMenu.playlistContextId}
+          isHistoryList={ctxMenu.isHistoryList}
+          onClose={() => setCtxMenu(null)}
+          onWatchNow={(v) => handleOpenVideo(v, Boolean(ctxMenu.isHistoryList))}
+          onToggleWatchLater={(v) => {
+            const wl = playlists.find((p) => p.id === 'watch-later' || p.name.toLowerCase().includes('guarda più tardi')) || playlists[0];
+            if (wl) togglePlaylistVideo.mutate({ playlistId: wl.id, video: v });
+          }}
+          onTogglePlaylistVideo={(plId, v) => togglePlaylistVideo.mutate({ playlistId: plId, video: v })}
+          onCreatePlaylistAndAdd={async (name, v) => {
+            const created = await createPlaylist.mutateAsync(name);
+            if (created?.playlist?.id) togglePlaylistVideo.mutate({ playlistId: created.playlist.id, video: v });
+          }}
+          onToggleBookmark={(v) => handleToggleBookmark(v)}
+          onOpenChannel={(chTarget) => openChannelView(chTarget)}
+          onCopyLink={(v) => void handleCopyVideoLink(v)}
+          onDownload={(v, fmt) => void handleQuickDownload(v, fmt)}
+          onHideChannel={handleHideChannel}
+          onRemoveFromHistory={(v) => { clearHistory.mutate(v.id); removeBackendHistory.mutate(`youtube:${v.id}`); }}
+        />
+      ) : null}
       <YouTubeAuthModal
         open={ytAuthModalOpen}
         onClose={() => setYtAuthModalOpen(false)}
@@ -1206,3 +1531,4 @@ export function YouTubePage() {
     </div>
   );
 }
+

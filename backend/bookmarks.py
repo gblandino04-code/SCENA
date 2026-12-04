@@ -13,6 +13,28 @@ from .config import DATA_DIR, load_local_config
 
 BOOKMARKS_PATH = DATA_DIR / "bookmarks.json"
 
+COMPLETION_REMAINING_SEC = 420
+COMPLETION_LONG_MIN_DURATION_SEC = 2400
+COMPLETION_MEDIUM_MIN_DURATION_SEC = 1200
+COMPLETION_MEDIUM_REMAINING_SEC = 240
+COMPLETION_MIN_RATIO = 0.93
+
+
+def is_media_completed(progress_sec: int, duration_sec: int) -> bool:
+    prog = max(0, int(progress_sec or 0))
+    dur = max(0, int(duration_sec or 0))
+    if dur <= 0 or prog <= 0:
+        return False
+    if dur >= COMPLETION_LONG_MIN_DURATION_SEC and (dur - prog) <= COMPLETION_REMAINING_SEC:
+        return True
+    if dur >= COMPLETION_MEDIUM_MIN_DURATION_SEC and (dur - prog) <= COMPLETION_MEDIUM_REMAINING_SEC:
+        return True
+    if dur < COMPLETION_MEDIUM_MIN_DURATION_SEC:
+        return (prog / dur) >= 0.95
+    if (prog / dur) >= COMPLETION_MIN_RATIO:
+        return True
+    return False
+
 _COMPLETED_STATUS_MARKERS = (
     "finished",
     "completed",
@@ -248,6 +270,49 @@ class BookmarkManager:
         if series_status == "completed" or (unseen == 0 and not item.get("has_new_release")):
             notify_flag = False
 
+        raw_ws = str(item.get("watched_state") or "").strip().lower()
+        watched_state = "watched" if raw_ws == "watched" else "in_progress"
+        completed_at = item.get("completed_at")
+        if watched_state == "watched":
+            completed_at = int(completed_at or item.get("updated_at") or int(time.time()))
+            if series_status == "completed":
+                notify_flag = False
+        else:
+            completed_at = None
+
+        raw_ep_prog = item.get("episode_progress")
+        ep_prog: Dict[str, Dict[str, Any]] = {}
+        if isinstance(raw_ep_prog, dict):
+            for k, v in raw_ep_prog.items():
+                if isinstance(v, dict):
+                    ep_prog[str(k)] = {
+                        "progress_sec": max(0, int(v.get("progress_sec") or 0)),
+                        "duration_sec": max(0, int(v.get("duration_sec") or 0)),
+                        "completed": bool(v.get("completed", False)),
+                        "updated_at": int(v.get("updated_at") or 0),
+                    }
+
+        raw_cur_ep = item.get("current_episode")
+        cur_ep: Optional[Dict[str, Any]] = None
+        if isinstance(raw_cur_ep, dict):
+            s_n = max(1, int(raw_cur_ep.get("season") or tracked_season or 1))
+            e_n = max(1, int(raw_cur_ep.get("episode") or 1))
+            e_id = raw_cur_ep.get("episode_id")
+            cur_ep = {
+                "season": s_n,
+                "episode": e_n,
+                "episode_id": int(e_id) if e_id is not None and str(e_id).strip() != "" else None,
+            }
+        elif extra.get("episodeNumber"):
+            try:
+                cur_ep = {
+                    "season": max(1, int(extra.get("seasonNumber") or tracked_season or 1)),
+                    "episode": max(1, int(extra.get("episodeNumber") or 1)),
+                    "episode_id": int(extra["episodeId"]) if extra.get("episodeId") else None,
+                }
+            except Exception:
+                cur_ep = None
+
         item["watched_by_season"] = watched_by_season
         item["known_episodes"] = known
         item["watched_episodes"] = watched
@@ -255,6 +320,10 @@ class BookmarkManager:
         item["series_status"] = series_status
         item["is_ongoing"] = is_ongoing
         item["notify_new_release"] = notify_flag
+        item["watched_state"] = watched_state
+        item["completed_at"] = completed_at
+        item["episode_progress"] = ep_prog
+        item["current_episode"] = cur_ep
         return item
 
     def list_all(self) -> Dict[str, Any]:
@@ -271,12 +340,17 @@ class BookmarkManager:
                     ),
                 )
             ]
-            new_count = sum(1 for x in items if x.get("notify_new_release"))
+            new_count = sum(
+                1 for x in items if x.get("notify_new_release") and x.get("watched_state") != "watched"
+            )
+            watched_count = sum(1 for x in items if x.get("watched_state") == "watched")
             return {
                 "ok": True,
                 "items": items,
                 "new_releases_count": new_count,
                 "notify_releases_count": new_count,
+                "watched_count": watched_count,
+                "in_progress_count": len(items) - watched_count,
                 "last_check_ts": self._last_check_ts,
                 "checking": self._checking,
             }
@@ -289,12 +363,44 @@ class BookmarkManager:
 
         bm_id = str(data.get("id") or f"{source}:{media_id}")
         now = int(time.time())
+
+        # Per gli anime, se il catalogo non aveva il conteggio episodi (0), risolvi subito gli episodi disponibili
+        # fuori dal lock così nei Bookmark compare immediatamente 0/N o 1/N.
+        resolved_anime_eps = 0
+        resolved_anime_status = ""
+        req_known = int(data.get("known_episodes") or 0) if data.get("known_episodes") is not None else 0
+        if source == "anime" and req_known <= 0:
+            with self._lock:
+                prev_snap = self._items.get(bm_id) or {}
+                prev_known = int(prev_snap.get("known_episodes") or 0)
+                slug_lookup = str(data.get("slug") or prev_snap.get("slug") or media_id.split(":")[0]).strip()
+            if prev_known <= 0 and slug_lookup and self._au is not None:
+                try:
+                    ep_res = self._au.get_episodes(slug_lookup)
+                    eps_list = (ep_res or {}).get("episodes") or []
+                    resolved_anime_eps = len(eps_list)
+                except Exception:
+                    resolved_anime_eps = 0
+                if resolved_anime_eps <= 0:
+                    try:
+                        det_res = self._au.get_detail(slug_lookup)
+                        an_obj = (det_res or {}).get("anime") or {}
+                        resolved_anime_eps = max(
+                            int(an_obj.get("episode_count") or 0),
+                            len((det_res or {}).get("episodes") or []),
+                        )
+                        resolved_anime_status = str(an_obj.get("status_raw") or an_obj.get("status") or "").strip()
+                    except Exception:
+                        pass
+
         with self._lock:
             prev = self._items.get(bm_id) or {}
             category = str(data.get("category") or prev.get("category") or self._infer_category(source, data))
             known_ep_val = int(
                 data.get("known_episodes") if data.get("known_episodes") is not None else prev.get("known_episodes", 0)
             )
+            if source == "anime" and known_ep_val <= 0 and resolved_anime_eps > 0:
+                known_ep_val = resolved_anime_eps
             is_episodic = (
                 category in ("tv", "anime")
                 or source == "anime"
@@ -317,6 +423,7 @@ class BookmarkManager:
             raw_series_status = (
                 data.get("series_status")
                 or (data.get("extra") or {}).get("status")
+                or resolved_anime_status
                 or prev.get("series_status")
             )
             series_status = classify_series_status(raw_series_status, is_upcoming_val)
@@ -383,6 +490,26 @@ class BookmarkManager:
                 ),
                 "release_badge": str(
                     data.get("release_badge") if "release_badge" in data else prev.get("release_badge", "")
+                ),
+                "watched_state": str(
+                    data.get("watched_state")
+                    if data.get("watched_state") in ("in_progress", "watched")
+                    else prev.get("watched_state", "in_progress")
+                ),
+                "completed_at": (
+                    data.get("completed_at")
+                    if "completed_at" in data
+                    else prev.get("completed_at")
+                ),
+                "episode_progress": dict(
+                    data.get("episode_progress")
+                    if isinstance(data.get("episode_progress"), dict)
+                    else (prev.get("episode_progress") or {})
+                ),
+                "current_episode": (
+                    data.get("current_episode")
+                    if isinstance(data.get("current_episode"), dict)
+                    else prev.get("current_episode")
                 ),
                 "pinned": bool(data.get("pinned") if "pinned" in data else prev.get("pinned", False)),
                 "extra": dict(data.get("extra") or prev.get("extra") or {}),
@@ -578,6 +705,201 @@ class BookmarkManager:
                     self._save()
         return self.list_all()
 
+    def _is_episodic_item(self, item: Dict[str, Any]) -> bool:
+        src = str(item.get("source") or "").lower()
+        cat = str(item.get("category") or "").lower()
+        extra = item.get("extra") if isinstance(item.get("extra"), dict) else {}
+        if src == "anime" or cat in ("tv", "anime"):
+            return True
+        if src == "movies_tv" and (
+            str(extra.get("type") or "").lower() == "tv"
+            or bool(item.get("seasons_info"))
+            or int(item.get("known_seasons") or 0) > 0
+            or int(item.get("known_episodes") or 0) > 0
+        ):
+            return True
+        return False
+
+    def _all_known_episodes_watched(self, item: Dict[str, Any]) -> bool:
+        seasons_info = item.get("seasons_info") or []
+        wbs = item.get("watched_by_season") or {}
+        if seasons_info:
+            total_eps = sum(max(0, int(s.get("episodes_count") or 0)) for s in seasons_info)
+            if total_eps <= 0:
+                return False
+            for s in seasons_info:
+                snum = str(s["number"])
+                cnt = max(0, int(s.get("episodes_count") or 0))
+                if cnt > 0 and int(wbs.get(snum) or 0) < cnt:
+                    return False
+            return True
+        known = int(item.get("known_episodes") or 0)
+        watched = int(item.get("watched_episodes") or 0)
+        return known > 0 and watched >= known
+
+    def set_watched_state(self, bm_id: str, watched_state: str) -> Dict[str, Any]:
+        target = str(bm_id or "").strip()
+        next_state = "watched" if str(watched_state or "").strip().lower() == "watched" else "in_progress"
+        now = int(time.time())
+        with self._lock:
+            item = self._items.get(target)
+            if item is not None:
+                self._ensure_episode_fields(item)
+                item["watched_state"] = next_state
+                if next_state == "watched":
+                    item["completed_at"] = now
+                    item["has_new_release"] = False
+                    item["notify_new_release"] = False
+                    item["release_badge"] = ""
+                    if self._is_episodic_item(item):
+                        seasons_info = item.get("seasons_info") or []
+                        wbs = dict(item.get("watched_by_season") or {})
+                        if seasons_info:
+                            for s in seasons_info:
+                                wbs[str(s["number"])] = max(0, int(s.get("episodes_count") or 0))
+                            last_s = seasons_info[-1]
+                            item["tracked_season"] = last_s["number"]
+                            item["known_episodes"] = max(0, int(last_s.get("episodes_count") or 0))
+                            item["watched_episodes"] = item["known_episodes"]
+                        else:
+                            known = int(item.get("known_episodes") or 0)
+                            skey = str(int(item.get("tracked_season") or 1))
+                            wbs[skey] = known
+                            item["watched_episodes"] = known
+                        item["watched_by_season"] = wbs
+                        item["unseen_episodes"] = 0
+                    else:
+                        item["progress_label"] = "Visto"
+                else:
+                    item["completed_at"] = None
+                    if item.get("progress_label") == "Visto":
+                        item["progress_label"] = ""
+                item["updated_at"] = now
+                self._save()
+        return self.list_all()
+
+    def update_progress(
+        self,
+        bm_id: str,
+        progress_sec: int,
+        duration_sec: int = 0,
+        season_number: Optional[int] = None,
+        episode_number: Optional[int] = None,
+        episode_id: Optional[int] = None,
+        completed: bool = False,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        target = str(bm_id or "").strip()
+        prog = max(0, int(progress_sec or 0))
+        dur = max(0, int(duration_sec or 0))
+        now = int(time.time())
+        updated = False
+
+        with self._lock:
+            item = self._items.get(target)
+            if item is None:
+                res = self.list_all()
+                res["updated"] = False
+                return res
+
+            self._ensure_episode_fields(item)
+            is_episodic = self._is_episodic_item(item)
+            reached_end = bool(completed) or is_media_completed(prog, dur)
+
+            if is_episodic and episode_number is not None and int(episode_number) >= 1:
+                s_num = max(1, int(season_number or item.get("tracked_season") or 1))
+                ep_num = max(1, int(episode_number))
+                ep_key = f"s{s_num}:e{ep_num}"
+
+                ep_prog_map = dict(item.get("episode_progress") or {})
+                prev_ep = ep_prog_map.get(ep_key) or {}
+                prev_ep_prog = int(prev_ep.get("progress_sec") or 0)
+                eff_prog = prog if (prog > 0 or force or reached_end) else prev_ep_prog
+                eff_dur = dur if dur > 0 else int(prev_ep.get("duration_sec") or 0)
+
+                ep_prog_map[ep_key] = {
+                    "progress_sec": eff_prog,
+                    "duration_sec": eff_dur,
+                    "completed": bool(prev_ep.get("completed")) or reached_end,
+                    "updated_at": now,
+                }
+                item["episode_progress"] = ep_prog_map
+
+                if eff_prog >= 3 or force or reached_end:
+                    item["tracked_season"] = s_num
+                    item["current_episode"] = {
+                        "season": s_num,
+                        "episode": ep_num,
+                        "episode_id": int(episode_id) if episode_id is not None else None,
+                    }
+                    ex = dict(item.get("extra") or {})
+                    ex["seasonNumber"] = s_num
+                    ex["episodeNumber"] = ep_num
+                    if episode_id is not None:
+                        ex["episodeId"] = int(episode_id)
+                    item["extra"] = ex
+                    item["progress_sec"] = 0 if reached_end else eff_prog
+                    item["duration_sec"] = eff_dur
+                    item["progress_label"] = f"Ep. {ep_num}" if item.get("source") == "anime" else f"S{s_num:02d} E{ep_num:02d}"
+
+                if reached_end:
+                    wbs = dict(item.get("watched_by_season") or {})
+                    seasons_info = item.get("seasons_info") or []
+                    season_map = {s["number"]: s["episodes_count"] for s in seasons_info}
+                    known = int(season_map.get(s_num, item.get("known_episodes") or 0))
+                    prev_w = max(0, int(wbs.get(str(s_num), item.get("watched_episodes") or 0)))
+                    next_w = max(prev_w, ep_num)
+                    if known > 0:
+                        next_w = min(known, next_w)
+                    wbs[str(s_num)] = next_w
+                    item["watched_by_season"] = wbs
+                    item["known_episodes"] = known
+                    item["watched_episodes"] = next_w
+                    unseen = max(0, known - next_w)
+                    item["unseen_episodes"] = unseen
+                    if unseen == 0:
+                        item["has_new_release"] = False
+                        item["notify_new_release"] = False
+                        item["release_badge"] = ""
+                    else:
+                        item["release_badge"] = self._format_release_badge(unseen, s_num, int(item.get("known_seasons") or 0))
+
+                    series_status = str(item.get("series_status") or "unknown")
+                    if series_status == "completed" and self._all_known_episodes_watched(item):
+                        item["watched_state"] = "watched"
+                        item["completed_at"] = now
+                    elif series_status == "ongoing":
+                        item["watched_state"] = "in_progress"
+                        item["completed_at"] = None
+
+                item["updated_at"] = now
+                self._save()
+                updated = True
+            else:
+                prev_prog = int(item.get("progress_sec") or 0)
+                if prog >= 3 or force or reached_end:
+                    item["progress_sec"] = prog if (prog > 0 or force) else prev_prog
+                    if dur > 0:
+                        item["duration_sec"] = dur
+                    if reached_end:
+                        item["watched_state"] = "watched"
+                        item["completed_at"] = now
+                        item["progress_label"] = "Visto"
+                        item["has_new_release"] = False
+                        item["notify_new_release"] = False
+                        item["release_badge"] = ""
+                    elif item.get("watched_state") == "watched" and prog >= 30 and dur > 0 and not is_media_completed(prog, dur):
+                        item["watched_state"] = "in_progress"
+                        item["completed_at"] = None
+                        item["progress_label"] = ""
+                    item["updated_at"] = now
+                    self._save()
+                    updated = True
+
+        res = self.list_all()
+        res["updated"] = updated
+        return res
+
     def check_releases(self) -> Dict[str, Any]:
         with self._lock:
             if self._checking:
@@ -638,9 +960,10 @@ class BookmarkManager:
                                         "+1 nuovo ep." if ep_count == 1 else f"+{ep_count} nuovi ep."
                                     )
                                     cur["updated_at"] = int(time.time())
-                                elif "watched_episodes" not in cur or cur["watched_episodes"] is None:
-                                    cur["watched_episodes"] = 0
-                                    cur["unseen_episodes"] = ep_count
+                                else:
+                                    if "watched_episodes" not in cur or cur["watched_episodes"] is None:
+                                        cur["watched_episodes"] = 0
+                                    self._ensure_episode_fields(cur)
                             elif ep_count > known:
                                 self._ensure_episode_fields(cur)
                                 prev_watched = int(cur.get("watched_episodes") or known)
@@ -654,16 +977,24 @@ class BookmarkManager:
                                 ex["episodeNumber"] = latest_num
                                 cur["extra"] = ex
                                 cur["updated_at"] = int(time.time())
-                                # Notifica desktop SOLO se l'anime è in corso (mai per anime già finiti)
-                                if not is_completed:
-                                    new_found += 1
-                                    cur["notify_new_release"] = True
+                                if cur.get("watched_state") == "watched":
+                                    cur["watched_state"] = "in_progress"
+                                    cur["completed_at"] = None
+                                if is_completed:
+                                    cur["series_status"] = "ongoing"
+                                    cur["is_ongoing"] = True
+                                new_found += 1
+                                cur["notify_new_release"] = True
 
                     elif source == "movies_tv" and item.get("slug"):
                         if self._sc is None:
                             continue
                         tid = int(str(item["media_id"]).split(":")[0])
-                        detail = self._sc.get_title_detail(tid, item["slug"])
+                        req_season = max(1, int(item.get("tracked_season") or 1))
+                        try:
+                            detail = self._sc.get_title_detail(tid, item["slug"], season_number=req_season)
+                        except TypeError:
+                            detail = self._sc.get_title_detail(tid, item["slug"])
                         title_obj = detail.get("title") or {}
                         tv_status = classify_series_status(title_obj.get("status"), bool(item.get("is_upcoming")))
                         is_completed = tv_status == "completed"
@@ -674,10 +1005,17 @@ class BookmarkManager:
                             season_map = {s["number"]: s["episodes_count"] for s in seasons_norm}
                             total_eps = sum(s["episodes_count"] for s in seasons_norm)
                             valid_nums = [s["number"] for s in seasons_norm]
-                            tracked_season = max(1, int(item.get("tracked_season") or 1))
+                            tracked_season = req_season
                             if valid_nums and tracked_season not in valid_nums:
                                 tracked_season = valid_nums[-1]
+                            loaded_eps = title_obj.get("episodes") or []
+                            loaded_s_num = int(title_obj.get("current_season") or tracked_season)
                             season_eps = season_map.get(tracked_season, total_eps)
+                            if loaded_s_num == tracked_season and len(loaded_eps) > season_eps:
+                                season_eps = len(loaded_eps)
+                                for s_entry in seasons_norm:
+                                    if s_entry["number"] == tracked_season:
+                                        s_entry["episodes_count"] = season_eps
                             prev_seasons_info = self._normalize_seasons_info(item.get("seasons_info"))
                             prev_season_map = {s["number"]: s["episodes_count"] for s in prev_seasons_info}
                             known_eps = prev_season_map.get(tracked_season, int(item.get("known_episodes") or 0))
@@ -745,10 +1083,15 @@ class BookmarkManager:
                                     else:
                                         cur["release_badge"] = f"Stagione {len(seasons_norm)} disponibile!"
                                     cur["updated_at"] = int(time.time())
-                                    # Notifica desktop SOLO se la serie è in corso (mai per serie finite)
-                                    if not is_completed:
-                                        new_found += 1
-                                        cur["notify_new_release"] = True
+                                    # Se sono effettivamente usciti nuovi episodi rispetto a known_eps, notifica sempre (la serie sta ricevendo episodi!)
+                                    if cur.get("watched_state") == "watched":
+                                        cur["watched_state"] = "in_progress"
+                                        cur["completed_at"] = None
+                                    if is_completed:
+                                        cur["series_status"] = "ongoing"
+                                        cur["is_ongoing"] = True
+                                    new_found += 1
+                                    cur["notify_new_release"] = True
                                 elif seasons_norm and seasons_norm != prev_seasons_info:
                                     self._ensure_episode_fields(cur)
 

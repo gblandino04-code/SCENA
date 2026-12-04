@@ -1,4 +1,5 @@
 export { MoviesTvPage } from './pages/movies-tv-catalog';
+export { MoviesTvDetailPage } from './pages/movies-tv-detail';
 export { moviesTvKeys } from './hooks/moviesTvKeys';
 export {
     useScHome,
@@ -6,6 +7,7 @@ export {
     useScFilters,
     useScArchiveInfinite,
     useScSearch,
+    useScTitleDetail,
     useResolveScDomain,
 } from './hooks/useMoviesTv';
 export type { IMovieTvArchiveFilters } from './hooks/useMoviesTv';

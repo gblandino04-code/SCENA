@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { Bell, BellRing, Bookmark, CalendarClock, Film, Play, Search } from 'lucide-react';
+import { Bell, BellRing, CalendarClock, Film, Play, Search } from 'lucide-react';
 import { useBookmarkMutations, useBookmarks } from '@/modules/bookmarks';
 import { buildPlayerUrl } from '@/modules/player';
 import { ErrorCard } from '@/shared/components/ErrorCard';
@@ -168,38 +168,16 @@ export function AnimeDetailPage() {
     );
   };
 
-  const toggleBookmark = () => {
+  const toggleAnimeBell = () => {
     if (!anime) return;
     const id = `anime:${anime.slug}`;
     if (savedIds.has(id)) {
       remove.mutate(id);
-    } else {
-      const statusLow = (anime.status || '').toLowerCase();
-      const isUpcoming = statusLow.includes('arrivo');
-      upsert.mutate({
-        id,
-        source: 'anime',
-        media_id: anime.slug,
-        slug: anime.slug,
-        title: anime.title,
-        aspect: '2:3',
-        cover_url: anime.cover_url,
-        category: 'anime',
-        known_episodes: episodes.length || anime.episode_count || 0,
-        is_upcoming: isUpcoming,
-        track_releases: statusLow.includes('corso') || isUpcoming,
-        extra: { episodeNumber: 1, lang: activeLang },
-      });
+      return;
     }
-  };
-
-  const toggleTrackEpisodes = () => {
-    if (!anime) return;
-    const id = `anime:${anime.slug}`;
-    const existing = savedMap.get(id);
     const statusLow = (anime.status || '').toLowerCase();
     const isUpcoming = statusLow.includes('arrivo');
-    const currentlyTracking = Boolean(existing?.track_releases);
+    const isCompleted = statusLow.includes('complet');
     upsert.mutate({
       id,
       source: 'anime',
@@ -209,10 +187,11 @@ export function AnimeDetailPage() {
       aspect: '2:3',
       cover_url: anime.cover_url,
       category: 'anime',
-      known_episodes: episodes.length || anime.episode_count || existing?.known_episodes || 0,
+      known_episodes: episodes.length || anime.episode_count || 0,
       is_upcoming: isUpcoming,
-      track_releases: !currentlyTracking,
-      extra: { ...(existing?.extra || {}), episodeNumber: existing?.extra?.episodeNumber || 1, lang: activeLang },
+      series_status: anime.status_raw || anime.status || undefined,
+      track_releases: !isCompleted || isUpcoming,
+      extra: { episodeNumber: 1, lang: activeLang },
     });
   };
 
@@ -319,17 +298,22 @@ export function AnimeDetailPage() {
                   </button>
                 ))
               : null}
-            <button type="button" className={styles.chip} onClick={toggleBookmark}>
-              <Bookmark size={14} /> {savedIds.has(`anime:${anime.slug}`) ? 'Salvato' : 'Salva'}
-            </button>
             <button
               type="button"
-              className={`${styles.chip} ${savedMap.get(`anime:${anime.slug}`)?.track_releases ? styles.chipActive : ''}`}
-              onClick={toggleTrackEpisodes}
-              title="Ricevi notifica in Bookmark quando escono nuovi episodi"
+              className={`${styles.chip} ${savedIds.has(`anime:${anime.slug}`) ? styles.chipActive : ''}`}
+              onClick={toggleAnimeBell}
+              title={
+                savedIds.has(`anime:${anime.slug}`)
+                  ? 'Rimuovi dai Bookmark'
+                  : 'Salva nei Bookmark e segui nuovi episodi'
+              }
+              aria-label={
+                savedIds.has(`anime:${anime.slug}`)
+                  ? 'Rimuovi dai Bookmark'
+                  : 'Salva nei Bookmark e segui nuovi episodi'
+              }
             >
-              {savedMap.get(`anime:${anime.slug}`)?.track_releases ? <BellRing size={14} /> : <Bell size={14} />}
-              {savedMap.get(`anime:${anime.slug}`)?.track_releases ? 'Tracking episodi attivo' : 'Segui nuovi episodi'}
+              {savedIds.has(`anime:${anime.slug}`) ? <BellRing size={14} /> : <Bell size={14} />}
             </button>
             {anime.trailer_url ? (
               <button

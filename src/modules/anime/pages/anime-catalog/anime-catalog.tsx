@@ -362,36 +362,15 @@ export function AnimePage() {
     if (committedSearch) clearSearch();
   };
 
-  const toggleBookmark = (anime: IAnimeItem, epCount = 0) => {
+  const toggleAnimeBell = (anime: IAnimeItem, epCount = 0) => {
     const id = `anime:${anime.slug}`;
     if (savedIds.has(id)) {
       remove.mutate(id);
-    } else {
-      const statusLow = (anime.status || '').toLowerCase();
-      const isUpcoming = statusLow.includes('arrivo');
-      upsert.mutate({
-        id,
-        source: 'anime',
-        media_id: anime.slug,
-        slug: anime.slug,
-        title: anime.title,
-        aspect: '2:3',
-        cover_url: anime.cover_url,
-        category: 'anime',
-        known_episodes: epCount || anime.episode_count || 0,
-        is_upcoming: isUpcoming,
-        track_releases: statusLow.includes('corso') || isUpcoming,
-        extra: { episodeNumber: 1, lang: 'SUB_ITA' },
-      });
+      return;
     }
-  };
-
-  const toggleTrackAnime = (anime: IAnimeItem, epCount = 0) => {
-    const id = `anime:${anime.slug}`;
-    const existing = savedMap.get(id);
     const statusLow = (anime.status || '').toLowerCase();
     const isUpcoming = statusLow.includes('arrivo');
-    const currentlyTracking = Boolean(existing?.track_releases);
+    const isCompleted = statusLow.includes('complet');
     upsert.mutate({
       id,
       source: 'anime',
@@ -401,15 +380,17 @@ export function AnimePage() {
       aspect: '2:3',
       cover_url: anime.cover_url,
       category: 'anime',
-      known_episodes: epCount || anime.episode_count || existing?.known_episodes || 0,
+      known_episodes: epCount || anime.episode_count || 0,
       is_upcoming: isUpcoming,
-      track_releases: !currentlyTracking,
-      extra: { ...(existing?.extra || {}), episodeNumber: existing?.extra?.episodeNumber || 1, lang: 'SUB_ITA' },
+      series_status: anime.status_raw || anime.status || undefined,
+      track_releases: !isCompleted || isUpcoming,
+      extra: { episodeNumber: 1, lang: 'SUB_ITA' },
     });
   };
 
   const renderAnimeCard = (an: IAnimeItem, keyPrefix: string, epPrefix?: string, badgeOverride?: string) => {
     const id = `anime:${an.slug}`;
+    const isSaved = savedIds.has(id);
     const statusLow = (an.status || '').toLowerCase();
     const isCompleted = statusLow.includes('complet');
     return (
@@ -422,12 +403,16 @@ export function AnimePage() {
         statusBadge={an.status || undefined}
         badgeText={badgeOverride || formatLangBadge(an.languages)}
         scoreText={an.score ? `★ ${an.score}` : undefined}
-        isBookmarked={savedIds.has(id)}
-        isTracking={Boolean(savedMap.get(id)?.track_releases)}
-        trackTitle={isCompleted ? 'Segui eventuali nuovi episodi in Bookmark' : 'Segui nuovi episodi in Bookmark'}
+        isTracking={isSaved}
+        trackTitle={
+          isSaved
+            ? 'Rimuovi dai Bookmark'
+            : isCompleted
+              ? 'Salva nei Bookmark'
+              : 'Salva nei Bookmark e segui nuovi episodi'
+        }
         onOpen={() => openAnime(an)}
-        onToggleBookmark={() => toggleBookmark(an)}
-        onToggleTrack={!isCompleted ? () => toggleTrackAnime(an) : undefined}
+        onToggleTrack={() => toggleAnimeBell(an)}
       />
     );
   };

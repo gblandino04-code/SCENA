@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { scenaClient } from '@/shared/api-client/scenaClient';
 import type {
   IYouTubeChannelSummary,
@@ -15,6 +15,21 @@ export function useYouTubeState() {
     queryKey: youtubeKeys.state(),
     queryFn: () => scenaClient.getYouTubeState(),
     staleTime: 30_000,
+  });
+}
+
+export function useYouTubeRecommendedHome(
+  tab: YouTubeContentTab = 'videos',
+  enabled = true,
+  region = 'IT'
+) {
+  return useInfiniteQuery({
+    queryKey: youtubeKeys.recommendedHome(tab, region),
+    initialPageParam: '',
+    queryFn: ({ pageParam }) => scenaClient.getYouTubeRecommendedHome(tab, String(pageParam || '')),
+    getNextPageParam: (lastPage) => (lastPage.has_more && lastPage.continuation ? lastPage.continuation : undefined),
+    enabled,
+    staleTime: 120_000,
   });
 }
 
@@ -153,6 +168,7 @@ export function useYouTubeMutations() {
     onSuccess: (_data, vars) => {
       invalidateAll();
       if (vars && ('region' in vars || 'lang' in vars)) {
+        queryClient.invalidateQueries({ queryKey: [...youtubeKeys.all, 'recommended-home'] });
         queryClient.invalidateQueries({ queryKey: [...youtubeKeys.all, 'home'] });
         queryClient.invalidateQueries({ queryKey: [...youtubeKeys.all, 'subs-feed'] });
       }
@@ -163,6 +179,7 @@ export function useYouTubeMutations() {
     mutationFn: () => scenaClient.logoutYouTubeAuth(),
     onSuccess: () => {
       invalidateAll();
+      queryClient.invalidateQueries({ queryKey: [...youtubeKeys.all, 'recommended-home'] });
       queryClient.invalidateQueries({ queryKey: [...youtubeKeys.all, 'home'] });
       queryClient.invalidateQueries({ queryKey: [...youtubeKeys.all, 'subs-feed'] });
     },
@@ -185,8 +202,25 @@ export function useYouTubeMutations() {
   });
 
   const postComment = useMutation({
-    mutationFn: (vars: { videoId: string; text: string }) =>
-      scenaClient.postYouTubeComment(vars.videoId, vars.text),
+    mutationFn: (vars: { videoId: string; text: string }) => scenaClient.postYouTubeComment(vars.videoId, vars.text),
+    onSuccess: (_data, vars) => {
+      queryClient.invalidateQueries({ queryKey: [...youtubeKeys.all, 'comments', vars.videoId] });
+    },
+  });
+
+  const replyToComment = useMutation({
+    mutationFn: (vars: { videoId: string; commentId: string; replyParams: string; text: string }) =>
+      scenaClient.replyYouTubeComment(vars.videoId, vars.commentId, vars.replyParams, vars.text),
+  });
+
+  const likeComment = useMutation({
+    mutationFn: (vars: { videoId: string; commentId: string; likeAction: string; liked: boolean }) =>
+      scenaClient.likeYouTubeComment(vars.videoId, vars.commentId, vars.likeAction, vars.liked),
+  });
+
+  const deleteComment = useMutation({
+    mutationFn: (vars: { videoId: string; commentId: string; deleteAction?: string; parentCommentId?: string }) =>
+      scenaClient.deleteYouTubeComment(vars.videoId, vars.commentId, vars.deleteAction || '', vars.parentCommentId || ''),
     onSuccess: (_data, vars) => {
       queryClient.invalidateQueries({ queryKey: [...youtubeKeys.all, 'comments', vars.videoId] });
     },
@@ -204,5 +238,9 @@ export function useYouTubeMutations() {
     importFreeTube,
     rateVideo,
     postComment,
+    replyToComment,
+    likeComment,
+    deleteComment,
   };
 }
+

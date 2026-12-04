@@ -69,6 +69,7 @@ DEFAULT_HISTORY_ENABLED: Dict[str, bool] = {
 DEFAULT_CONFIG: Dict[str, Any] = {
     "theme": "dark",
     "player_exit_behavior": "mini_player",
+    "download_dir": "",
     "streaming_community_domain": "streamingcommunityz.racing",
     "streaming_community_override": "",
     "streaming_community_domain_checked_at": 0,

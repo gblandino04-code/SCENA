@@ -6,10 +6,12 @@
  */
 
 const { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, Notification, screen, session, shell } = require('electron');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
+const https = require('https');
+const os = require('os');
 const path = require('path');
 
 let autoUpdater = null;
@@ -26,7 +28,9 @@ const STARTED_IN_BACKGROUND = process.argv.includes('--background');
 let controlServer = null;
 let controlPort = 0;
 let rendererReady = false;
-let ytPipWindow = null;
+let ytNativePipActive = false;
+let ytNativePipSilentExit = false;
+let ytNativePipWatchdog = null;
 let backgroundExitTimer = null;
 let releaseNotifyTimer = null;
 const notifiedReleaseKeys = new Set();
@@ -39,6 +43,7 @@ if (process.platform === 'win32') {
 
 let cachedYouTubeService = null;
 let cachedYouTubePath = '';
+let cachedYouTubeLoadError = '';
 
 function resolvePortableBaseDir() {
   if (process.env.PORTABLE_EXECUTABLE_DIR && String(process.env.PORTABLE_EXECUTABLE_DIR).trim()) {
@@ -90,24 +95,31 @@ function getRuntimePaths() {
 
 function loadYouTubeModule(forceReload = false) {
   const rp = getRuntimePaths();
+  let resolvedEntry = '';
+  const devSrcEntry = !app.isPackaged ? path.join(PROJECT_ROOT, 'modules_src', 'youtube', 'youtube_service.js') : '';
   const activeFile = path.join(rp.modulesDir, 'youtube', 'active.json');
-  if (!fs.existsSync(activeFile)) {
-    cachedYouTubeService = null;
-    cachedYouTubePath = '';
-    return null;
-  }
+
   try {
-    const activeMeta = JSON.parse(fs.readFileSync(activeFile, 'utf-8'));
-    const ver = String(activeMeta?.active || '').trim();
-    if (!ver) return null;
-    const modDir = path.join(rp.modulesDir, 'youtube', ver);
-    const mfPath = path.join(modDir, 'manifest.json');
-    if (!fs.existsSync(mfPath)) return null;
-    const mf = JSON.parse(fs.readFileSync(mfPath, 'utf-8'));
-    const entryRel = String(mf?.entry?.electron || 'youtube_service.js').trim();
-    const resolvedEntry = path.resolve(modDir, entryRel);
-    if (!resolvedEntry.startsWith(path.resolve(modDir) + path.sep) || !fs.existsSync(resolvedEntry)) {
-      return null;
+    if (devSrcEntry && fs.existsSync(devSrcEntry)) {
+      resolvedEntry = devSrcEntry;
+    } else {
+      if (!fs.existsSync(activeFile)) {
+        cachedYouTubeService = null;
+        cachedYouTubePath = '';
+        return null;
+      }
+      const activeMeta = JSON.parse(fs.readFileSync(activeFile, 'utf-8'));
+      const ver = String(activeMeta?.active || '').trim();
+      if (!ver) return null;
+      const modDir = path.join(rp.modulesDir, 'youtube', ver);
+      const mfPath = path.join(modDir, 'manifest.json');
+      if (!fs.existsSync(mfPath)) return null;
+      const mf = JSON.parse(fs.readFileSync(mfPath, 'utf-8'));
+      const entryRel = String(mf?.entry?.electron || 'youtube_service.js').trim();
+      resolvedEntry = path.resolve(modDir, entryRel);
+      if (!resolvedEntry.startsWith(path.resolve(modDir) + path.sep) || !fs.existsSync(resolvedEntry)) {
+        return null;
+      }
     }
     if (!forceReload && cachedYouTubeService && cachedYouTubePath === resolvedEntry) {
       return cachedYouTubeService;
@@ -121,10 +133,13 @@ function loadYouTubeModule(forceReload = false) {
     }
     cachedYouTubeService = svc;
     cachedYouTubePath = resolvedEntry;
+    cachedYouTubeLoadError = '';
     return svc;
-  } catch (_) {
+  } catch (err) {
     cachedYouTubeService = null;
     cachedYouTubePath = '';
+    cachedYouTubeLoadError = err?.message || String(err);
+    console.error('[SCENA] Errore caricamento modulo YouTube:', err);
     return null;
   }
 }
@@ -132,6 +147,14 @@ function loadYouTubeModule(forceReload = false) {
 function callYouTubeModule(method, ...args) {
   const svc = loadYouTubeModule();
   if (!svc || typeof svc[method] !== 'function') {
+    if (cachedYouTubeLoadError) {
+      return {
+        ok: false,
+        error_code: 'YOUTUBE_MODULE_LOAD_ERROR',
+        message: `Errore caricamento modulo YouTube: ${cachedYouTubeLoadError}`,
+        retryable: true,
+      };
+    }
     return {
       ok: false,
       error_code: 'MODULE_NOT_INSTALLED',
@@ -255,8 +278,8 @@ function setupCoreAutoUpdater() {
     });
     return;
   }
-  autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.allowPrerelease = false;
 
   autoUpdater.on('checking-for-update', () => {
@@ -272,7 +295,9 @@ function setupCoreAutoUpdater() {
       releaseNotes: notes || coreUpdateState.releaseNotes,
       releaseName: String(info?.releaseName || (ver ? `SCENA v${ver}` : '')),
       releaseDate: String(info?.releaseDate || ''),
-      message: ver ? `Nuova versione SCENA ${ver} trovata. Download in corso…` : 'Aggiornamento trovato…',
+      message: ver
+        ? `Nuova versione SCENA ${ver} disponibile. Scegli «Scarica ora» per iniziare il download.`
+        : 'Aggiornamento disponibile. Scegli «Scarica ora» per iniziare il download.',
     });
   });
   autoUpdater.on('download-progress', (prog) => {
@@ -294,8 +319,8 @@ function setupCoreAutoUpdater() {
       releaseName: String(info?.releaseName || coreUpdateState.releaseName || (ver ? `SCENA v${ver}` : '')),
       releaseDate: String(info?.releaseDate || coreUpdateState.releaseDate || ''),
       message: ver
-        ? `SCENA ${ver} scaricato. Riavvia quando vuoi (mai forzato durante un Watch Party).`
-        : 'Aggiornamento scaricato. Pronto al riavvio.',
+        ? `SCENA ${ver} scaricato e pronto. Clicca «Installa e riavvia» quando vuoi (nessuna installazione automatica alla chiusura).`
+        : 'Aggiornamento scaricato e pronto. Clicca «Installa e riavvia» quando vuoi.',
     });
   });
   autoUpdater.on('update-not-available', () => {
@@ -489,13 +514,619 @@ function startBackend() {
   return backendReadyPromise;
 }
 
-function stopBackend() {
-  if (pyProc && !pyProc.killed) {
+function stopBackend(syncTreeKill = false) {
+  if (pyProc) {
+    const pid = pyProc.pid;
     try {
-      pyProc.kill();
+      if (process.platform === 'win32' && pid && syncTreeKill) {
+        spawnSync('taskkill', ['/F', '/T', '/PID', String(pid)], {
+          windowsHide: true,
+          timeout: 4500,
+        });
+      } else if (!pyProc.killed) {
+        pyProc.kill();
+        if (process.platform === 'win32' && pid) {
+          spawn('taskkill', ['/F', '/T', '/PID', String(pid)], {
+            windowsHide: true,
+            stdio: 'ignore',
+          });
+        }
+      }
     } catch (_) { }
   }
   pyProc = null;
+}
+
+const activeYtDownloads = new Map();
+
+function findFfmpegBinary() {
+  const rp = getRuntimePaths();
+  const exeName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+  const candidates = [
+    path.join(rp.binDir, exeName),
+    path.join(rp.dataDir, 'bin', exeName),
+    path.join(rp.modulesDir, 'youtube', 'bin', exeName),
+    path.join(rp.modulesDir, 'twitch', 'bin', exeName),
+    path.join(rp.resourcesDir, exeName),
+    path.join(PROJECT_ROOT, 'build_assets', 'bin', exeName),
+    path.join(PROJECT_ROOT, 'vendor', 'ffmpeg', exeName),
+    path.join(PROJECT_ROOT, 'vendor', 'twixy', exeName),
+  ];
+  if (process.platform === 'win32') {
+    const localApp = process.env.LOCALAPPDATA || '';
+    if (localApp) {
+      candidates.push(path.join(localApp, 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe'));
+    }
+    candidates.push('C:\\ffmpeg\\bin\\ffmpeg.exe');
+  }
+  for (const c of candidates) {
+    try {
+      if (c && fs.existsSync(c)) return c;
+    } catch (_) { }
+  }
+  try {
+    const cmd = process.platform === 'win32' ? 'where' : 'which';
+    const res = spawnSync(cmd, [exeName], { encoding: 'utf-8', windowsHide: true, timeout: 2000 });
+    if (res && res.status === 0 && res.stdout) {
+      const first = res.stdout.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+      if (first && fs.existsSync(first)) return first;
+    }
+  } catch (_) { }
+  return '';
+}
+
+function sanitizeDownloadFilename(rawTitle, ext) {
+  const base = String(rawTitle || 'youtube_video')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120) || 'youtube_video';
+  const cleanExt = String(ext || 'mp4').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'mp4';
+  return `${base}.${cleanExt}`;
+}
+
+function uniqueFilePath(dir, filename) {
+  const parsed = path.parse(filename);
+  let candidate = path.join(dir, filename);
+  let idx = 1;
+  while (fs.existsSync(candidate) && idx < 500) {
+    candidate = path.join(dir, `${parsed.name} (${idx})${parsed.ext}`);
+    idx += 1;
+  }
+  return candidate;
+}
+
+function resolveDownloadDir() {
+  try {
+    const rp = getRuntimePaths();
+    if (rp.configPath && fs.existsSync(rp.configPath)) {
+      const cfg = JSON.parse(fs.readFileSync(rp.configPath, 'utf-8'));
+      const custom = String(cfg?.download_dir || '').trim();
+      if (custom) {
+        fs.mkdirSync(custom, { recursive: true });
+        return custom;
+      }
+    }
+  } catch (_) { }
+  try {
+    return app.getPath('downloads');
+  } catch (_) {
+    return os.homedir();
+  }
+}
+
+function emitYtDownloadProgress(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('scena:yt-download-progress', payload);
+  }
+}
+
+function findYtDlpBinary() {
+  const rp = getRuntimePaths();
+  const exeName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
+  const candidates = [
+    path.join(rp.binDir, exeName),
+    path.join(rp.dataDir, 'bin', exeName),
+    path.join(rp.modulesDir, 'youtube', 'bin', exeName),
+    path.join(PROJECT_ROOT, 'vendor', exeName),
+  ];
+  if (process.platform === 'win32') {
+    const localApp = process.env.LOCALAPPDATA || '';
+    if (localApp) candidates.push(path.join(localApp, 'Microsoft', 'WinGet', 'Links', 'yt-dlp.exe'));
+  }
+  for (const c of candidates) {
+    try { if (c && fs.existsSync(c)) return c; } catch (_) { }
+  }
+  try {
+    const cmd = process.platform === 'win32' ? 'where' : 'which';
+    const res = spawnSync(cmd, [exeName], { encoding: 'utf-8', windowsHide: true, timeout: 2000 });
+    if (res && res.status === 0 && res.stdout) {
+      const first = res.stdout.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+      if (first && fs.existsSync(first)) return first;
+    }
+  } catch (_) { }
+  return '';
+}
+
+async function ensureYtDlpBinary(ctrl, onStatus) {
+  const existing = findYtDlpBinary();
+  if (existing) return existing;
+  const rp = getRuntimePaths();
+  const exeName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
+  const binDir = path.join(rp.dataDir, 'bin');
+  const destPath = path.join(binDir, exeName);
+  const tmpPath = `${destPath}.part`;
+  try {
+    fs.mkdirSync(binDir, { recursive: true });
+  } catch (_) { }
+  const dlUrl = process.platform === 'win32'
+    ? 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'
+    : 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp';
+  if (onStatus) onStatus('Scarico motore download yt-dlp (solo la prima volta)…', 8);
+  await downloadStreamToFile(dlUrl, tmpPath, ctrl, (rec, tot) => {
+    if (onStatus && tot > 0) {
+      const pct = Math.min(25, Math.max(8, 8 + Math.round((rec / tot) * 17)));
+      onStatus(`Scarico motore download yt-dlp (${Math.round((rec / tot) * 100)}%)…`, pct);
+    }
+  }, 0, '', true);
+  if (process.platform !== 'win32') {
+    try { fs.chmodSync(tmpPath, 0o755); } catch (_) { }
+  }
+  fs.renameSync(tmpPath, destPath);
+  return destPath;
+}
+
+function runYtDlpAsync(ytdlpBin, args, ctrl, onProgress) {
+  return new Promise((resolve, reject) => {
+    if (ctrl.canceled) {
+      reject(new Error('DOWNLOAD_CANCELED'));
+      return;
+    }
+    const child = spawn(ytdlpBin, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    ctrl.activeChild = child;
+    let errBuf = '';
+    let outBuf = '';
+    const parseLine = (line) => {
+      const m = line.match(/\[download\]\s+(\d+(?:\.\d+)?)%/i);
+      if (m && onProgress) {
+        const pct = Math.max(5, Math.min(96, Math.round(parseFloat(m[1]))));
+        onProgress(pct, `Download in corso (${pct}%)…`);
+      } else if (/\[ExtractAudio\]|\[Merger\]|\[Fixup/i.test(line) && onProgress) {
+        onProgress(95, 'Finalizzazione file con FFmpeg…');
+      }
+    };
+    child.stdout.on('data', (d) => {
+      outBuf += d.toString('utf-8');
+      const lines = outBuf.split(/\r?\n/);
+      outBuf = lines.pop() || '';
+      for (const ln of lines) parseLine(ln);
+    });
+    child.stderr.on('data', (d) => {
+      const s = d.toString('utf-8');
+      errBuf += s;
+      if (errBuf.length > 4000) errBuf = errBuf.slice(-4000);
+      for (const ln of s.split(/\r?\n/)) parseLine(ln);
+    });
+    child.on('error', (err) => reject(err));
+    child.on('exit', (code) => {
+      ctrl.activeChild = null;
+      if (ctrl.canceled) {
+        reject(new Error('DOWNLOAD_CANCELED'));
+      } else if (code === 0) {
+        resolve(true);
+      } else {
+        reject(new Error(`yt-dlp terminato con codice ${code}: ${errBuf.trim().slice(-240)}`));
+      }
+    });
+  });
+}
+
+function buildGooglevideoHeaders(rawUrl, cookieHeader = '', altMode = false) {
+  let cParam = '';
+  try { cParam = String(new URL(rawUrl).searchParams.get('c') || '').toUpperCase(); } catch (_) { }
+  if (altMode) {
+    return {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+      Accept: '*/*',
+      Range: 'bytes=0-',
+    };
+  }
+  if (cParam.includes('ANDROID_VR')) {
+    return {
+      'User-Agent': 'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+      Accept: '*/*',
+      Range: 'bytes=0-',
+    };
+  }
+  if (cParam.includes('ANDROID')) {
+    return {
+      'User-Agent': 'com.google.android.youtube/19.29.37 (Linux; U; Android 14) gzip',
+      Accept: '*/*',
+      Range: 'bytes=0-',
+    };
+  }
+  if (cParam.includes('IOS')) {
+    return {
+      'User-Agent': 'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)',
+      Accept: '*/*',
+      Range: 'bytes=0-',
+    };
+  }
+  if (cParam.includes('TV')) {
+    return {
+      'User-Agent': 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
+      Referer: 'https://www.youtube.com/tv',
+      Origin: 'https://www.youtube.com',
+      Accept: '*/*',
+      Range: 'bytes=0-',
+      ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+    };
+  }
+  return {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+    Referer: 'https://www.youtube.com/',
+    Origin: 'https://www.youtube.com',
+    Accept: '*/*',
+    Range: 'bytes=0-',
+    ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+  };
+}
+
+function downloadStreamToFile(rawUrl, destPath, ctrl, onProgress, redirectCount = 0, cookieHeader = '', altMode = false) {
+  return new Promise((resolve, reject) => {
+    if (ctrl.canceled) {
+      reject(new Error('DOWNLOAD_CANCELED'));
+      return;
+    }
+    if (redirectCount > 6) {
+      reject(new Error('Troppi redirect HTTP durante il download.'));
+      return;
+    }
+    let u;
+    try {
+      u = new URL(rawUrl);
+    } catch (_) {
+      reject(new Error('URL sorgente non valido.'));
+      return;
+    }
+    const client = u.protocol === 'http:' ? http : https;
+    const req = client.get(
+      {
+        hostname: u.hostname,
+        port: u.port || (u.protocol === 'http:' ? 80 : 443),
+        path: u.pathname + u.search,
+        headers: buildGooglevideoHeaders(rawUrl, cookieHeader, altMode),
+        timeout: 30_000,
+      },
+      (res) => {
+        const status = Number(res.statusCode || 0);
+        if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, rawUrl).toString();
+          downloadStreamToFile(nextUrl, destPath, ctrl, onProgress, redirectCount + 1, cookieHeader, altMode).then(resolve, reject);
+          return;
+        }
+        if (status === 403 && !altMode) {
+          res.resume();
+          downloadStreamToFile(rawUrl, destPath, ctrl, onProgress, redirectCount, cookieHeader, true).then(resolve, reject);
+          return;
+        }
+        if (status < 200 || status >= 300) {
+          res.resume();
+          reject(new Error(`YouTube ha risposto con HTTP ${status} durante il download.`));
+          return;
+        }
+        const totalBytes = Number(res.headers['content-length'] || 0) || 0;
+        let receivedBytes = 0;
+        const ws = fs.createWriteStream(destPath);
+        ctrl.activeReq = req;
+        ctrl.activeStream = ws;
+
+        res.on('data', (chunk) => {
+          if (ctrl.canceled) {
+            try { req.destroy(); } catch (_) { }
+            try { ws.destroy(); } catch (_) { }
+            return;
+          }
+          receivedBytes += chunk.length;
+          if (onProgress) onProgress(receivedBytes, totalBytes);
+        });
+        res.on('error', (err) => {
+          try { ws.destroy(); } catch (_) { }
+          reject(err);
+        });
+        ws.on('error', (err) => {
+          try { req.destroy(); } catch (_) { }
+          reject(err);
+        });
+        ws.on('finish', () => {
+          if (ctrl.canceled) {
+            reject(new Error('DOWNLOAD_CANCELED'));
+          } else {
+            resolve({ bytes: receivedBytes });
+          }
+        });
+        res.pipe(ws);
+      }
+    );
+    ctrl.activeReq = req;
+    req.on('timeout', () => {
+      try { req.destroy(); } catch (_) { }
+      reject(new Error('Timeout connessione durante il download.'));
+    });
+    req.on('error', (err) => {
+      if (ctrl.canceled) reject(new Error('DOWNLOAD_CANCELED'));
+      else reject(err);
+    });
+  });
+}
+
+function runFfmpegAsync(ffmpegBin, args, ctrl) {
+  return new Promise((resolve, reject) => {
+    if (ctrl.canceled) {
+      reject(new Error('DOWNLOAD_CANCELED'));
+      return;
+    }
+    const child = spawn(ffmpegBin, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    ctrl.activeChild = child;
+    let errBuf = '';
+    child.stderr.on('data', (d) => {
+      errBuf += d.toString('utf-8');
+      if (errBuf.length > 4000) errBuf = errBuf.slice(-4000);
+    });
+    child.on('error', (err) => reject(err));
+    child.on('exit', (code) => {
+      ctrl.activeChild = null;
+      if (ctrl.canceled) {
+        reject(new Error('DOWNLOAD_CANCELED'));
+      } else if (code === 0) {
+        resolve(true);
+      } else {
+        reject(new Error(`FFmpeg terminato con codice ${code}: ${errBuf.trim().slice(-240)}`));
+      }
+    });
+  });
+}
+
+async function startYouTubeDownload(opts = {}) {
+  const videoId = String(opts.videoId || '').trim();
+  const format = String(opts.format || 'mp4').toLowerCase() === 'mp3' ? 'mp3' : 'mp4';
+  const requestedQuality = String(opts.quality || '1080p').trim();
+  if (!videoId) {
+    return { ok: false, error_code: 'BAD_REQUEST', message: 'ID video YouTube mancante.' };
+  }
+
+  const dlOpts = await callYouTubeModule('getDownloadOptions', videoId);
+  if (!dlOpts || !dlOpts.ok) {
+    return dlOpts || { ok: false, error_code: 'YOUTUBE_DOWNLOAD_UNAVAILABLE', message: 'Impossibile ottenere gli stream per il download.' };
+  }
+
+  const ffmpegBin = findFfmpegBinary();
+  const safeTitle = String(opts.title || dlOpts.title || videoId).trim();
+
+  let videoUrl = '';
+  let audioUrl = String(dlOpts.best_audio_url || '').trim();
+  let audioExt = String(dlOpts.best_audio_ext || 'm4a').trim() || 'm4a';
+  let needsMux = false;
+  let finalExt = format;
+
+  if (format === 'mp3') {
+    if (!audioUrl) {
+      const progFallback = (dlOpts.progressive || [])[0];
+      if (progFallback && progFallback.url) audioUrl = progFallback.url;
+    }
+    if (!audioUrl) {
+      return { ok: false, error_code: 'NO_AUDIO_STREAM', message: 'Nessuna traccia audio scaricabile trovata per questo video.' };
+    }
+    if (!ffmpegBin) {
+      return {
+        ok: false,
+        error_code: 'FFMPEG_REQUIRED',
+        message: 'Per convertire in MP3 serve FFmpeg sul PC. Installalo con "winget install Gyan.FFmpeg" (oppure copia ffmpeg.exe in SCENA_Data/data/bin) e riprova.',
+      };
+    }
+  } else {
+    const adaptiveList = Array.isArray(dlOpts.adaptive_video) ? dlOpts.adaptive_video : [];
+    const progList = Array.isArray(dlOpts.progressive) ? dlOpts.progressive : [];
+    const matchProg = progList.find((q) => q.label === requestedQuality);
+    const matchAdap = adaptiveList.find((q) => q.label === requestedQuality);
+
+    if (matchAdap && audioUrl && ffmpegBin) {
+      videoUrl = matchAdap.url;
+      needsMux = true;
+    } else if (matchProg) {
+      videoUrl = matchProg.url;
+      needsMux = false;
+    } else if (ffmpegBin && adaptiveList.length > 0 && audioUrl) {
+      videoUrl = adaptiveList[0].url;
+      needsMux = true;
+    } else if (progList.length > 0) {
+      videoUrl = progList[0].url;
+      needsMux = false;
+    } else {
+      return {
+        ok: false,
+        error_code: ffmpegBin ? 'NO_VIDEO_STREAM' : 'FFMPEG_REQUIRED',
+        message: ffmpegBin
+          ? 'Nessun flusso MP4 scaricabile disponibile per questo video.'
+          : 'Questo video offre solo flussi separati HD: installa FFmpeg ("winget install Gyan.FFmpeg") per unirli in MP4.',
+      };
+    }
+  }
+
+  const downloadsDir = resolveDownloadDir();
+  const defaultFileName = sanitizeDownloadFilename(safeTitle, finalExt);
+  let targetPath = uniqueFilePath(downloadsDir, defaultFileName);
+
+  if (opts.askPath) {
+    const dlg = await dialog.showSaveDialog(mainWindow || undefined, {
+      title: format === 'mp3' ? 'Salva audio MP3' : 'Salva video MP4',
+      defaultPath: targetPath,
+      filters: format === 'mp3' ? [{ name: 'Audio MP3', extensions: ['mp3'] }] : [{ name: 'Video MP4', extensions: ['mp4'] }],
+    });
+    if (dlg.canceled || !dlg.filePath) {
+      return { ok: false, canceled: true, message: 'Download annullato.' };
+    }
+    targetPath = dlg.filePath;
+  }
+
+  const downloadId = `ytdl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  const ctrl = { canceled: false, activeReq: null, activeStream: null, activeChild: null, tempFiles: [] };
+  activeYtDownloads.set(downloadId, ctrl);
+
+  const cleanupTemp = () => {
+    for (const tf of ctrl.tempFiles) {
+      try { if (tf && fs.existsSync(tf)) fs.unlinkSync(tf); } catch (_) { }
+    }
+    ctrl.tempFiles = [];
+  };
+
+  (async () => {
+    try {
+      emitYtDownloadProgress({
+        downloadId, videoId, format, status: 'downloading', progress: 2,
+        message: format === 'mp3' ? 'Download traccia audio…' : needsMux ? 'Download video HD…' : 'Download MP4…',
+        filePath: targetPath,
+      });
+
+      const cookieHeader = String(dlOpts.cookie_header || '');
+      const hlsUrl = String(dlOpts.hls_manifest_url || '').trim();
+      const audioCands = [
+        ...(Array.isArray(dlOpts.audio_candidates) ? dlOpts.audio_candidates.map((x) => x.url).filter(Boolean) : []),
+        ...(audioUrl ? [audioUrl] : []),
+      ].filter((v, idx, arr) => arr.indexOf(v) === idx);
+      const videoCands = [
+        ...(videoUrl ? [videoUrl] : []),
+        ...(Array.isArray(dlOpts.adaptive_video) ? dlOpts.adaptive_video.filter((q) => q.label === requestedQuality).map((q) => q.url) : []),
+        ...(Array.isArray(dlOpts.progressive) ? dlOpts.progressive.map((q) => q.url) : []),
+      ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
+
+      const downloadAnyCandidate = async (urls, dest, onProg) => {
+        let lastErr = null;
+        for (const u of urls) {
+          try {
+            await downloadStreamToFile(u, dest, ctrl, onProg, 0, cookieHeader, false);
+            return true;
+          } catch (err) {
+            if (ctrl.canceled || err?.message === 'DOWNLOAD_CANCELED') throw err;
+            lastErr = err;
+          }
+        }
+        throw lastErr || new Error('Nessun URL scaricabile ha risposto correttamente.');
+      };
+
+      const tryFallbackHlsOrYtDlp = async () => {
+        if (hlsUrl && ffmpegBin) {
+          try {
+            emitYtDownloadProgress({ downloadId, videoId, format, status: 'converting', progress: 55, message: format === 'mp3' ? 'Download e conversione MP3 da flusso HLS…' : 'Download MP4 da flusso HLS…', filePath: targetPath });
+            const ffArgs = format === 'mp3'
+              ? ['-y', '-v', 'error', '-i', hlsUrl, '-vn', '-codec:a', 'libmp3lame', '-b:a', '192k', targetPath]
+              : ['-y', '-v', 'error', '-i', hlsUrl, '-c', 'copy', '-movflags', '+faststart', targetPath];
+            await runFfmpegAsync(ffmpegBin, ffArgs, ctrl);
+            if (fs.existsSync(targetPath) && fs.statSync(targetPath).size > 0) return true;
+          } catch (hlsErr) {
+            if (ctrl.canceled || hlsErr?.message === 'DOWNLOAD_CANCELED') throw hlsErr;
+          }
+        }
+        const ytdlpBin = await ensureYtDlpBinary(ctrl, (msg, pct) => {
+          emitYtDownloadProgress({ downloadId, videoId, format, status: 'downloading', progress: pct, message: msg, filePath: targetPath });
+        });
+        if (ytdlpBin) {
+          emitYtDownloadProgress({ downloadId, videoId, format, status: 'downloading', progress: 26, message: `Download ${format.toUpperCase()} tramite yt-dlp…`, filePath: targetPath });
+          const ytUrl = `https://www.youtube.com/watch?v=${videoId}`;
+          const parsedQ = parseInt(requestedQuality.replace(/[^\d]/g, ''), 10) || 1080;
+          const ytdlpArgs = format === 'mp3'
+            ? [
+                '--no-playlist', '--newline', '--progress',
+                '-x', '--audio-format', 'mp3', '--audio-quality', '192K',
+                '-o', targetPath,
+                ...(ffmpegBin ? ['--ffmpeg-location', path.dirname(ffmpegBin)] : []),
+                ytUrl,
+              ]
+            : [
+                '--no-playlist', '--newline', '--progress',
+                '-f', `bestvideo[height<=${parsedQ}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${parsedQ}]+bestaudio/best[ext=mp4]/best`,
+                '--merge-output-format', 'mp4',
+                '-o', targetPath,
+                ...(ffmpegBin ? ['--ffmpeg-location', path.dirname(ffmpegBin)] : []),
+                ytUrl,
+              ];
+          await runYtDlpAsync(ytdlpBin, ytdlpArgs, ctrl, (pct, msg) => {
+            emitYtDownloadProgress({ downloadId, videoId, format, status: pct >= 95 ? 'converting' : 'downloading', progress: pct, message: msg, filePath: targetPath });
+          });
+          return true;
+        }
+        return false;
+      };
+
+      try {
+        if (format === 'mp3') {
+          const tmpAudio = path.join(os.tmpdir(), `${downloadId}_audio.${audioExt}`);
+          ctrl.tempFiles.push(tmpAudio);
+          await downloadAnyCandidate(audioCands, tmpAudio, (rec, tot) => {
+            const pct = tot > 0 ? Math.min(82, Math.max(2, Math.round((rec / tot) * 82))) : 40;
+            emitYtDownloadProgress({ downloadId, videoId, format, status: 'downloading', progress: pct, message: `Download audio (${pct}%)…`, filePath: targetPath });
+          });
+          emitYtDownloadProgress({ downloadId, videoId, format, status: 'converting', progress: 88, message: 'Conversione in MP3 (192 kbps)…', filePath: targetPath });
+          await runFfmpegAsync(ffmpegBin, ['-y', '-v', 'error', '-i', tmpAudio, '-vn', '-codec:a', 'libmp3lame', '-b:a', '192k', targetPath], ctrl);
+        } else if (needsMux) {
+          const tmpVideo = path.join(os.tmpdir(), `${downloadId}_video.mp4`);
+          const tmpAudio = path.join(os.tmpdir(), `${downloadId}_audio.${audioExt}`);
+          ctrl.tempFiles.push(tmpVideo, tmpAudio);
+          await downloadAnyCandidate(videoCands, tmpVideo, (rec, tot) => {
+            const pct = tot > 0 ? Math.min(68, Math.max(2, Math.round((rec / tot) * 68))) : 34;
+            emitYtDownloadProgress({ downloadId, videoId, format, status: 'downloading', progress: pct, message: `Download video (${pct}%)…`, filePath: targetPath });
+          });
+          await downloadAnyCandidate(audioCands, tmpAudio, (rec, tot) => {
+            const pct = tot > 0 ? Math.min(88, 68 + Math.round((rec / tot) * 20)) : 78;
+            emitYtDownloadProgress({ downloadId, videoId, format, status: 'downloading', progress: pct, message: `Download audio (${pct}%)…`, filePath: targetPath });
+          });
+          emitYtDownloadProgress({ downloadId, videoId, format, status: 'converting', progress: 92, message: 'Unione video e audio in MP4…', filePath: targetPath });
+          await runFfmpegAsync(ffmpegBin, ['-y', '-v', 'error', '-i', tmpVideo, '-i', tmpAudio, '-c', 'copy', '-movflags', '+faststart', targetPath], ctrl);
+        } else {
+          const tmpDirect = `${targetPath}.part`;
+          ctrl.tempFiles.push(tmpDirect);
+          await downloadAnyCandidate(videoCands, tmpDirect, (rec, tot) => {
+            const pct = tot > 0 ? Math.min(98, Math.max(2, Math.round((rec / tot) * 98))) : 50;
+            emitYtDownloadProgress({ downloadId, videoId, format, status: 'downloading', progress: pct, message: `Download MP4 (${pct}%)…`, filePath: targetPath });
+          });
+          fs.renameSync(tmpDirect, targetPath);
+          ctrl.tempFiles = ctrl.tempFiles.filter((x) => x !== tmpDirect);
+        }
+      } catch (primaryErr) {
+        if (ctrl.canceled || primaryErr?.message === 'DOWNLOAD_CANCELED') throw primaryErr;
+        const recovered = await tryFallbackHlsOrYtDlp();
+        if (!recovered) throw primaryErr;
+      }
+
+      cleanupTemp();
+      if (!fs.existsSync(targetPath) || fs.statSync(targetPath).size <= 0) {
+        throw new Error('Il file scaricato risulta vuoto o non creato.');
+      }
+      emitYtDownloadProgress({ downloadId, videoId, format, status: 'completed', progress: 100, message: `Download completato: ${path.basename(targetPath)}`, filePath: targetPath, fileName: path.basename(targetPath) });
+    } catch (err) {
+      cleanupTemp();
+      const canceled = ctrl.canceled || err?.message === 'DOWNLOAD_CANCELED';
+      if (canceled) {
+        try { if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath); } catch (_) { }
+      }
+      emitYtDownloadProgress({ downloadId, videoId, format, status: canceled ? 'canceled' : 'error', progress: 0, message: canceled ? 'Download annullato.' : err?.message || 'Errore durante il download.', filePath: targetPath });
+    } finally {
+      activeYtDownloads.delete(downloadId);
+    }
+  })();
+
+  return { ok: true, downloadId, filePath: targetPath, fileName: path.basename(targetPath), format, usedFfmpeg: Boolean(ffmpegBin && (format === 'mp3' || needsMux)) };
+}
+
+function cancelYouTubeDownload(downloadId) {
+  const ctrl = activeYtDownloads.get(String(downloadId || ''));
+  if (!ctrl) return { ok: false };
+  ctrl.canceled = true;
+  try { ctrl.activeReq?.destroy(); } catch (_) { }
+  try { ctrl.activeStream?.destroy(); } catch (_) { }
+  try { ctrl.activeChild?.kill('SIGKILL'); } catch (_) { }
+  return { ok: true };
 }
 
 function getRemoteControlFilePath() {
@@ -616,127 +1247,193 @@ function startRemoteControlServer() {
   });
 }
 
-function closeYouTubePipWindow() {
-  if (ytPipWindow && !ytPipWindow.isDestroyed()) {
-    try {
-      ytPipWindow.close();
-    } catch (_) { }
+function stopNativePipWatchdog() {
+  if (ytNativePipWatchdog) {
+    clearInterval(ytNativePipWatchdog);
+    ytNativePipWatchdog = null;
   }
-  ytPipWindow = null;
 }
 
-function openYouTubePipWindow({ embedUrl, title }) {
-  const cleanUrl = String(embedUrl || '').trim();
-  if (!cleanUrl || (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://'))) {
-    return { ok: false, message: 'URL embed YouTube non valido per PiP.' };
+function handleNativeYouTubePipLeave(data = {}) {
+  const wasSilent = ytNativePipSilentExit;
+  ytNativePipSilentExit = false;
+  ytNativePipActive = false;
+  stopNativePipWatchdog();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    const paused = Boolean(data?.paused);
+    const time = typeof data?.time === 'number' && Number.isFinite(data.time) ? data.time : -1;
+    if (!wasSilent && !paused) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+    mainWindow.webContents.send('scena:yt-pip-closed', {
+      native: true,
+      time,
+      paused,
+      restore: !wasSilent && !paused,
+    });
   }
-  closeYouTubePipWindow();
+}
 
-  const workArea = screen.getPrimaryDisplay().workArea;
-  const pipW = 480;
-  const pipH = 270;
-  const x = Math.max(workArea.x + 16, workArea.x + workArea.width - pipW - 24);
-  const y = Math.max(workArea.y + 16, workArea.y + workArea.height - pipH - 24);
-
-  ytPipWindow = new BrowserWindow({
-    width: pipW,
-    height: pipH,
-    minWidth: 320,
-    minHeight: 180,
-    x,
-    y,
-    title: title ? `PiP · ${title}` : 'SCENA PiP',
-    backgroundColor: '#000000',
-    frame: false,
-    alwaysOnTop: true,
-    resizable: true,
-    skipTaskbar: false,
-    webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
-  });
-  ytPipWindow.setAlwaysOnTop(true, 'floating');
-  ytPipWindow.setAspectRatio(16 / 9);
-  ytPipWindow.loadURL(cleanUrl);
-
-  let lastKnownTime = 0;
-  ytPipWindow.webContents.on('did-finish-load', () => {
-    if (!ytPipWindow || ytPipWindow.isDestroyed()) return;
-    const safeTitle = JSON.stringify(String(title || 'YouTube PiP'));
-    ytPipWindow.webContents
-      .executeJavaScript(
-        `(() => {
-          if (document.getElementById('scena-pip-bar')) return;
-          const style = document.createElement('style');
-          style.textContent = \`
-            #scena-pip-bar {
-              position: fixed; top: 0; left: 0; right: 0; height: 30px; z-index: 999999;
-              display: flex; align-items: center; justify-content: space-between;
-              padding: 0 8px 0 10px; background: linear-gradient(180deg, rgba(0,0,0,0.82), rgba(0,0,0,0));
-              color: #fff; font: 600 12px/1 system-ui, sans-serif;
-              -webkit-app-region: drag; opacity: 0; transition: opacity 160ms ease;
-            }
-            body:hover #scena-pip-bar, #scena-pip-bar:hover { opacity: 1; }
-            #scena-pip-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 78%; text-shadow: 0 1px 2px #000; }
-            #scena-pip-close {
-              -webkit-app-region: no-drag; cursor: pointer; border: none; border-radius: 4px;
-              background: rgba(20,20,20,0.85); color: #fff; padding: 3px 8px; font-size: 11px; font-weight: 600;
-            }
-            #scena-pip-close:hover { background: #e53935; }
-          \`;
-          document.head.appendChild(style);
-          const bar = document.createElement('div');
-          bar.id = 'scena-pip-bar';
-          const lbl = document.createElement('span');
-          lbl.id = 'scena-pip-title';
-          lbl.textContent = ${safeTitle};
-          const btn = document.createElement('button');
-          btn.id = 'scena-pip-close';
-          btn.textContent = '✕ Chiudi PiP';
-          btn.onclick = () => window.close();
-          bar.appendChild(lbl);
-          bar.appendChild(btn);
-          document.body.appendChild(bar);
-        })();`
-      )
-      .catch(() => { });
-  });
-
-  const pollTimer = setInterval(() => {
-    if (!ytPipWindow || ytPipWindow.isDestroyed()) {
-      clearInterval(pollTimer);
+function startNativePipWatchdog() {
+  stopNativePipWatchdog();
+  ytNativePipWatchdog = setInterval(async () => {
+    if (!ytNativePipActive || !mainWindow || mainWindow.isDestroyed()) {
+      stopNativePipWatchdog();
       return;
     }
-    ytPipWindow.webContents
-      .executeJavaScript(
-        `(() => {
-          try {
-            if (window.player && typeof window.player.getCurrentTime === 'function') {
-              return Number(window.player.getCurrentTime() || 0);
-            }
-          } catch (_) {}
-          return 0;
-        })()`
-      )
-      .then((t) => {
-        if (typeof t === 'number' && Number.isFinite(t) && t > 0) {
-          lastKnownTime = t;
-        }
-      })
-      .catch(() => { });
-  }, 1500);
-
-  ytPipWindow.on('closed', () => {
-    clearInterval(pollTimer);
-    ytPipWindow = null;
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('scena:yt-pip-closed', { time: lastKnownTime });
+    const wc = mainWindow.webContents;
+    if (!wc || wc.isDestroyed() || !wc.mainFrame) {
+      stopNativePipWatchdog();
+      return;
     }
-  });
+    const frames = Array.isArray(wc.mainFrame.framesInSubtree)
+      ? wc.mainFrame.framesInSubtree
+      : [wc.mainFrame];
+    let stillActive = false;
+    for (const frame of frames) {
+      if (!frame || frame.isDestroyed()) continue;
+      try {
+        const hasPip = await frame.executeJavaScript('Boolean(document.pictureInPictureElement)', false);
+        if (hasPip) {
+          stillActive = true;
+          break;
+        }
+      } catch (_) { }
+    }
+    if (!stillActive && ytNativePipActive) {
+      handleNativeYouTubePipLeave({ paused: true, time: -1 });
+    }
+  }, 1000);
+}
 
+async function closeYouTubePipWindow(silent = true) {
+  ytNativePipSilentExit = Boolean(silent);
+  ytNativePipActive = false;
+  stopNativePipWatchdog();
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: true };
+  const wc = mainWindow.webContents;
+  if (!wc || wc.isDestroyed() || !wc.mainFrame) return { ok: true };
+  const frames = Array.isArray(wc.mainFrame.framesInSubtree)
+    ? wc.mainFrame.framesInSubtree
+    : [wc.mainFrame];
+  for (const frame of frames) {
+    if (!frame || frame.isDestroyed()) continue;
+    try {
+      await frame.executeJavaScript(
+        `(() => {
+          if (document.pictureInPictureElement && typeof document.exitPictureInPicture === 'function') {
+            return document.exitPictureInPicture().catch(() => {});
+          }
+          return null;
+        })()`,
+        false
+      );
+    } catch (_) { }
+  }
   return { ok: true };
+}
+
+async function openYouTubePipWindow({ videoId = '' } = {}) {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return { ok: false, message: 'Finestra SCENA non pronta per PiP.' };
+  }
+  const wc = mainWindow.webContents;
+  if (!wc || wc.isDestroyed() || !wc.mainFrame) {
+    return { ok: false, message: 'Player YouTube non pronto per PiP.' };
+  }
+
+  const allFrames = Array.isArray(wc.mainFrame.framesInSubtree)
+    ? wc.mainFrame.framesInSubtree
+    : [wc.mainFrame];
+
+  const cleanVid = String(videoId || '').trim();
+  const rankedFrames = allFrames
+    .filter((f) => f && !f.isDestroyed() && f !== wc.mainFrame)
+    .sort((a, b) => {
+      const score = (f) => {
+        const u = String(f.url || '');
+        let s = 0;
+        if (u.includes('youtube.com/embed/') || u.includes('youtube-nocookie.com/embed/')) s += 10;
+        else if (u.includes('youtube.com') || u.includes('youtube-nocookie.com')) s += 5;
+        if (cleanVid && u.includes(cleanVid)) s += 4;
+        return s;
+      };
+      return score(b) - score(a);
+    });
+
+  const enterPipScript = `(async () => {
+    const v = document.querySelector('video');
+    if (!v) return { ok: false, reason: 'no_video' };
+    if (document.pictureInPictureElement === v) {
+      return { ok: true, already: true };
+    }
+    try {
+      v.disablePictureInPicture = false;
+      v.removeAttribute('disablepictureinpicture');
+    } catch (_) {}
+    if (v.readyState < 1) {
+      try { await v.play(); } catch (_) {}
+      await new Promise((resolve) => {
+        if (v.readyState >= 1) return resolve();
+        const done = () => {
+          v.removeEventListener('loadedmetadata', done);
+          v.removeEventListener('canplay', done);
+          resolve();
+        };
+        v.addEventListener('loadedmetadata', done, { once: true });
+        v.addEventListener('canplay', done, { once: true });
+        setTimeout(done, 1500);
+      });
+    }
+    if (!v.__scenaNativePipBound) {
+      v.__scenaNativePipBound = true;
+      v.addEventListener('enterpictureinpicture', () => {
+        try {
+          console.log('__SCENA_YT_NATIVE_PIP__:' + JSON.stringify({ event: 'enter' }));
+        } catch (_) {}
+      });
+      v.addEventListener('leavepictureinpicture', () => {
+        try {
+          console.log('__SCENA_YT_NATIVE_PIP__:' + JSON.stringify({
+            event: 'leave',
+            time: Number.isFinite(v.currentTime) ? Number(v.currentTime) : -1,
+            paused: Boolean(v.paused),
+          }));
+        } catch (_) {}
+      });
+    }
+    if (typeof v.requestPictureInPicture !== 'function') {
+      return { ok: false, reason: 'unsupported' };
+    }
+    try {
+      await v.requestPictureInPicture();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, reason: err?.message || String(err) };
+    }
+  })()`;
+
+  let lastReason = 'Player video YouTube non trovato nel frame.';
+  for (const frame of rankedFrames) {
+    try {
+      const res = await frame.executeJavaScript(enterPipScript, true);
+      if (res && res.ok) {
+        ytNativePipSilentExit = false;
+        ytNativePipActive = true;
+        startNativePipWatchdog();
+        return { ok: true, native: true };
+      }
+      if (res && res.reason && res.reason !== 'no_video') {
+        lastReason = res.reason;
+      }
+    } catch (err) {
+      lastReason = err?.message || String(err);
+    }
+  }
+
+  return { ok: false, message: `Impossibile attivare il PiP nativo YouTube: ${lastReason}` };
 }
 
 function showMainWindowAndNavigate(hashRoute = '') {
@@ -849,9 +1546,8 @@ async function checkBookmarksAndNotify({ forceCheck = false } = {}) {
     const items = Array.isArray(data?.items) ? data.items : [];
     const fresh = [];
     for (const it of items) {
-      // Notifica SOLO per nuovi episodi di serie TV o anime in corso (mai per serie/anime già finiti!)
+      // Notifica per nuovi episodi rilevati dal backend
       if (!it || !it.notify_new_release) continue;
-      if (it.series_status === 'completed') continue;
       const key = `${it.id}:${it.tracked_season || 1}:${it.known_episodes || 0}:${it.release_badge || ''}`;
       if (!notifiedReleaseKeys.has(key)) {
         notifiedReleaseKeys.add(key);
@@ -893,16 +1589,66 @@ async function checkBookmarksAndNotify({ forceCheck = false } = {}) {
   }
 }
 
+const WINDOW_THEME_PALETTES = {
+  dark: { bg: '#141418', topbar: '#141418', symbol: '#ececf1' },
+  light: { bg: '#f5f6f8', topbar: '#f5f6f8', symbol: '#111318' },
+  black: { bg: '#000000', topbar: '#000000', symbol: '#f4f4f8' },
+};
+
+function normalizeScenaTheme(rawTheme) {
+  const t = String(rawTheme || '').trim().toLowerCase();
+  return t === 'light' || t === 'black' ? t : 'dark';
+}
+
+function readSavedTheme(dataDir) {
+  try {
+    const cfgPath = path.join(dataDir, 'config.json');
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+      const t = cfg?.settings?.theme || cfg?.theme;
+      if (t) return normalizeScenaTheme(t);
+    }
+  } catch (_) { }
+  return 'dark';
+}
+
+function applyMainWindowTheme(rawTheme) {
+  const t = normalizeScenaTheme(rawTheme);
+  const pal = WINDOW_THEME_PALETTES[t] || WINDOW_THEME_PALETTES.dark;
+  nativeTheme.themeSource = t === 'light' ? 'light' : 'dark';
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.setBackgroundColor(pal.bg);
+    } catch (_) { }
+    if (process.platform === 'win32' && typeof mainWindow.setTitleBarOverlay === 'function') {
+      try {
+        mainWindow.setTitleBarOverlay({
+          color: pal.topbar,
+          symbolColor: pal.symbol,
+          height: 32,
+        });
+      } catch (_) { }
+    }
+  }
+  return t;
+}
+
 function createMainWindow(forceShow = false) {
   const rp = getRuntimePaths();
   process.env.SCENA_DATA_DIR = rp.dataDir;
   const iconCandidates = [
     path.join(rp.resourcesDir, 'logo.ico'),
-    path.join(rp.resourcesDir, 'logo.png'),
     path.join(PROJECT_ROOT, 'logo.ico'),
+    path.join(rp.resourcesDir, 'logo.png'),
     path.join(PROJECT_ROOT, 'logo.png'),
   ];
   const iconPath = iconCandidates.find((p) => fs.existsSync(p));
+  if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
+    try { app.setAppUserModelId('com.scena.app'); } catch (_) { }
+  }
+  const initTheme = readSavedTheme(rp.dataDir);
+  const initPal = WINDOW_THEME_PALETTES[initTheme] || WINDOW_THEME_PALETTES.dark;
+  nativeTheme.themeSource = initTheme === 'light' ? 'light' : 'dark';
   mainWindow = new BrowserWindow({
     width: 1360,
     height: 860,
@@ -910,9 +1656,19 @@ function createMainWindow(forceShow = false) {
     minHeight: 620,
     show: forceShow || !STARTED_IN_BACKGROUND,
     title: 'SCENA',
-    backgroundColor: '#212121',
+    backgroundColor: initPal.bg,
     autoHideMenuBar: true,
     icon: iconPath,
+    ...(process.platform === 'win32'
+      ? {
+          titleBarStyle: 'hidden',
+          titleBarOverlay: {
+            color: initPal.topbar,
+            symbolColor: initPal.symbol,
+            height: 32,
+          },
+        }
+      : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -931,6 +1687,10 @@ function createMainWindow(forceShow = false) {
     }
   });
 
+  if (iconPath && typeof mainWindow.setIcon === 'function') {
+    try { mainWindow.setIcon(iconPath); } catch (_) { }
+  }
+
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://') || url.startsWith('http://')) {
       shell.openExternal(url);
@@ -945,8 +1705,23 @@ function createMainWindow(forceShow = false) {
     mainWindow.loadFile(path.join(PROJECT_ROOT, 'dist', 'index.html'));
   }
 
+  mainWindow.webContents.on('console-message', (ev, _level, legacyMsg) => {
+    const msg = typeof legacyMsg === 'string' ? legacyMsg : typeof ev?.message === 'string' ? ev.message : '';
+    if (!msg.startsWith('__SCENA_YT_NATIVE_PIP__:')) return;
+    try {
+      const data = JSON.parse(msg.slice('__SCENA_YT_NATIVE_PIP__:'.length));
+      if (data?.event === 'enter') {
+        ytNativePipActive = true;
+        startNativePipWatchdog();
+      } else if (data?.event === 'leave') {
+        handleNativeYouTubePipLeave(data);
+      }
+    } catch (_) { }
+  });
+
   mainWindow.on('closed', () => {
-    closeYouTubePipWindow();
+    stopNativePipWatchdog();
+    ytNativePipActive = false;
     mainWindow = null;
   });
 }
@@ -967,6 +1742,9 @@ function registerIpc() {
     }
   });
 
+  ipcMain.handle('scena:yt-recommended-home', async (_ev, tab, continuation) =>
+    callYouTubeModule('getRecommendedHome', tab, continuation)
+  );
   ipcMain.handle('scena:yt-home', async (_ev, tab) => callYouTubeModule('getHome', tab));
   ipcMain.handle('scena:yt-search', async (_ev, query, tab) => callYouTubeModule('search', query, tab));
   ipcMain.handle('scena:yt-channel', async (_ev, channelId, tab) => callYouTubeModule('getChannel', channelId, tab));
@@ -977,6 +1755,9 @@ function registerIpc() {
   ipcMain.handle('scena:yt-auth-status', async () => callYouTubeModule('getAuthStatus'));
   ipcMain.handle('scena:yt-auth-start', async () => callYouTubeModule('startDeviceAuth'));
   ipcMain.handle('scena:yt-auth-poll', async () => callYouTubeModule('pollDeviceAuth'));
+  ipcMain.handle('scena:yt-auth-login-token', async (_ev, rawToken) =>
+    callYouTubeModule('loginWithToken', rawToken)
+  );
   ipcMain.handle('scena:yt-auth-logout', async () => callYouTubeModule('logoutAuth'));
   ipcMain.handle('scena:yt-sync-subs', async () => callYouTubeModule('syncAccountSubscriptions'));
   ipcMain.handle('scena:yt-video-engagement', async (_ev, videoId) =>
@@ -991,14 +1772,32 @@ function registerIpc() {
   ipcMain.handle('scena:yt-post-comment', async (_ev, videoId, text) =>
     callYouTubeModule('postVideoComment', videoId, text)
   );
+  ipcMain.handle('scena:yt-comment-replies', async (_ev, videoId, commentId, continuation) =>
+    callYouTubeModule('getCommentReplies', videoId, commentId, continuation)
+  );
+  ipcMain.handle('scena:yt-reply-comment', async (_ev, videoId, commentId, replyParams, text) =>
+    callYouTubeModule('replyToComment', videoId, commentId, replyParams, text)
+  );
+  ipcMain.handle('scena:yt-like-comment', async (_ev, videoId, commentId, likeAction, liked) =>
+    callYouTubeModule('likeComment', videoId, commentId, likeAction, liked)
+  );
+  ipcMain.handle('scena:yt-delete-comment', async (_ev, videoId, commentId, deleteAction, parentCommentId) =>
+    callYouTubeModule('deleteComment', videoId, commentId, deleteAction, parentCommentId)
+  );
+  ipcMain.handle('scena:yt-download-options', async (_ev, videoId) => {
+    const res = await callYouTubeModule('getDownloadOptions', videoId);
+    if (res && res.ok) return { ...res, has_ffmpeg: Boolean(findFfmpegBinary()) };
+    return res;
+  });
+  ipcMain.handle('scena:yt-download-start', async (_ev, opts) => startYouTubeDownload(opts || {}));
+  ipcMain.handle('scena:yt-download-cancel', (_ev, downloadId) => cancelYouTubeDownload(downloadId));
   ipcMain.handle('scena:yt-report-playback', async (_ev, videoId, posSec) =>
     callYouTubeModule('reportPlayback', videoId, posSec)
   );
   ipcMain.handle('scena:open-yt-pip', async (_ev, opts) => openYouTubePipWindow(opts || {}));
-  ipcMain.handle('scena:close-yt-pip', async () => {
-    closeYouTubePipWindow();
-    return { ok: true };
-  });
+  ipcMain.handle('scena:close-yt-pip', async (_ev, opts) =>
+    closeYouTubePipWindow(opts && typeof opts.silent === 'boolean' ? opts.silent : true)
+  );
   ipcMain.handle('scena:is-portable', () => ({
     portable: IS_PORTABLE_MODE,
     dataDir: getRuntimePaths().dataDir,
@@ -1092,6 +1891,24 @@ function registerIpc() {
     return { ok: true, filePath: res.filePaths[0] };
   });
 
+  ipcMain.handle('scena:pick-download-dir', async () => {
+    const res = await dialog.showOpenDialog(mainWindow || undefined, {
+      title: 'Scegli cartella di destinazione per i download',
+      defaultPath: resolveDownloadDir(),
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (res.canceled || !res.filePaths || res.filePaths.length === 0) {
+      return { ok: false, canceled: true };
+    }
+    return { ok: true, dirPath: res.filePaths[0] };
+  });
+
+  ipcMain.handle('scena:get-default-download-dir', () => ({
+    ok: true,
+    dirPath: app.getPath('downloads'),
+    activeDirPath: resolveDownloadDir(),
+  }));
+
   ipcMain.handle('scena:copy-text', (_ev, text) => {
     clipboard.writeText(String(text || ''));
     return true;
@@ -1121,7 +1938,7 @@ function registerIpc() {
   });
 
   ipcMain.handle('scena:set-theme', (_ev, theme) => {
-    nativeTheme.themeSource = theme === 'light' ? 'light' : 'dark';
+    applyMainWindowTheme(theme);
     return true;
   });
 
@@ -1153,45 +1970,71 @@ function registerIpc() {
   ipcMain.handle('scena:get-core-update-status', () => coreUpdateState);
 
   ipcMain.handle('scena:check-core-update', async () => {
-    if (!app.isPackaged || !autoUpdater) {
+    if (IS_PORTABLE_MODE) {
       broadcastCoreUpdateState({
         status: 'dev',
-        message: 'Auto-updater attivo solo nella build installata (.exe).',
+        message: `Modalità Portable attiva (dati salvati in ${PORTABLE_BASE_DIR}). Scarica la nuova release Portable da GitHub per aggiornare.`,
       });
+      return { ok: true, state: coreUpdateState };
+    }
+    if (!app.isPackaged || !autoUpdater) {
+      broadcastCoreUpdateState({ status: 'dev', message: 'Auto-updater attivo solo nella build installata (.exe).' });
       return { ok: true, state: coreUpdateState };
     }
     try {
       await autoUpdater.checkForUpdates();
       return { ok: true, state: coreUpdateState };
     } catch (err) {
-      broadcastCoreUpdateState({
-        status: 'error',
-        message: err?.message || String(err),
-      });
+      broadcastCoreUpdateState({ status: 'error', message: err?.message || String(err) });
+      return { ok: false, state: coreUpdateState, message: coreUpdateState.message };
+    }
+  });
+
+  ipcMain.handle('scena:download-core-update', async () => {
+    if (IS_PORTABLE_MODE) {
+      return { ok: false, state: coreUpdateState, message: 'In modalità Portable gli aggiornamenti non si installano tramite auto-updater.' };
+    }
+    if (!app.isPackaged || !autoUpdater) {
+      return { ok: false, state: coreUpdateState, message: 'Auto-updater attivo solo nella build installata (.exe).' };
+    }
+    if (coreUpdateState.status === 'downloading' || coreUpdateState.status === 'downloaded') {
+      return { ok: true, state: coreUpdateState };
+    }
+    try {
+      broadcastCoreUpdateState({ status: 'downloading', progress: Math.max(1, coreUpdateState.progress || 0), message: 'Avvio download aggiornamento SCENA…' });
+      await autoUpdater.downloadUpdate();
+      return { ok: true, state: coreUpdateState };
+    } catch (err) {
+      broadcastCoreUpdateState({ status: 'error', message: err?.message ? `Download aggiornamento non riuscito: ${err.message}` : 'Errore download aggiornamento.' });
       return { ok: false, state: coreUpdateState, message: coreUpdateState.message };
     }
   });
 
   ipcMain.handle('scena:install-core-update', async () => {
+    if (IS_PORTABLE_MODE) {
+      return { ok: false, blockedByWatchParty: false, message: 'In modalità Portable aggiorna manualmente sostituendo i file della cartella Portable.' };
+    }
     const wpBusy = await isWatchPartyActiveAsync();
     if (wpBusy) {
-      return {
-        ok: false,
-        blockedByWatchParty: true,
-        message: 'Aggiornamento rimandato: non è possibile riavviare SCENA mentre sei in una stanza Watch Party.',
-      };
+      return { ok: false, blockedByWatchParty: true, message: 'Aggiornamento rimandato: non è possibile riavviare SCENA mentre sei in una stanza Watch Party.' };
     }
     if (!app.isPackaged || !autoUpdater || coreUpdateState.status !== 'downloaded') {
-      return {
-        ok: false,
-        blockedByWatchParty: false,
-        message: 'Nessun aggiornamento scaricato pronto per l’installazione.',
-      };
+      return { ok: false, blockedByWatchParty: false, message: 'Nessun aggiornamento scaricato pronto per l’installazione.' };
     }
-    stopBackend();
-    setImmediate(() => {
+    try { await closeYouTubePipWindow(true); } catch (_) { }
+    if (releaseNotifyTimer) { clearInterval(releaseNotifyTimer); releaseNotifyTimer = null; }
+    if (coreUpdateTimer) { clearInterval(coreUpdateTimer); coreUpdateTimer = null; }
+    cleanupRemoteControlState();
+    if (controlServer) { try { controlServer.close(); } catch (_) { } controlServer = null; }
+    stopBackend(true);
+    setTimeout(() => {
+      try {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (win && !win.isDestroyed()) win.removeAllListeners('close');
+        }
+      } catch (_) { }
       autoUpdater.quitAndInstall(false, true);
-    });
+    }, 180);
     return { ok: true };
   });
 }
@@ -1244,7 +2087,7 @@ if (gotTheLock) {
           }, 5000);
           releaseNotifyTimer = setInterval(() => {
             checkBookmarksAndNotify({ forceCheck: false }).catch(() => { });
-          }, 15 * 60 * 1000);
+          }, 3 * 60 * 1000);
         }
       })
       .catch(() => { });

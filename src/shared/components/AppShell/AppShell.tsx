@@ -16,7 +16,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { resolveModuleIcon, resolveModuleRoute } from '@/modules/store';
+import { resolveModuleRoute } from '@/modules/store';
+import { AppSourceIcon } from '@/shared/components/AppSourceIcon';
 import { CommandPalette } from '@/shared/components/CommandPalette';
 import { useAppShellStore } from '@/shared/store/appShell.store';
 import type { ICoreUpdateStatus, IStoreOverview, IWatchPartyState, ScenaTheme } from '@/shared/types/scena.types';
@@ -26,16 +27,19 @@ import {
   getSectionPathByLocation,
 } from '@/shared/utils/format';
 import styles from './AppShell.module.css';
+import './AppShell.minimal.css';
 
 interface IAppShellProps {
   children: ReactNode;
   newReleasesCount: number;
+  hasUnseenBookmarks?: boolean;
   watchPartyState?: IWatchPartyState;
   storeOverview?: IStoreOverview;
   coreUpdate?: ICoreUpdateStatus | null;
   isWatchPartyActive?: boolean;
   updatingModuleId?: string;
   onCheckAllUpdates?: () => void | Promise<void>;
+  onDownloadCoreUpdate?: () => void;
   onInstallCoreUpdate?: () => void;
   onInstallModuleUpdate?: (moduleId: string) => void;
   onThemeChange?: (theme: ScenaTheme) => void;
@@ -63,19 +67,29 @@ function readHistoryIdx(): number {
 
 export function AppShell({
   children,
-  newReleasesCount,
+  newReleasesCount: _newReleasesCount,
+  hasUnseenBookmarks = false,
   watchPartyState,
   storeOverview,
   coreUpdate,
   isWatchPartyActive = false,
   updatingModuleId = '',
   onCheckAllUpdates,
+  onDownloadCoreUpdate,
   onInstallCoreUpdate,
   onInstallModuleUpdate,
 }: IAppShellProps) {
   const installedApps = storeOverview?.installed || [];
   const moduleUpdates = storeOverview?.updates || [];
   const storeBadgeCount = storeOverview?.badge_count || 0;
+  const wpConnected = Boolean(watchPartyState?.connected);
+  const isWpGuest = Boolean(
+    watchPartyState &&
+      watchPartyState.room_code &&
+      watchPartyState.status !== 'disconnected' &&
+      !watchPartyState.is_leader
+  );
+  const currentTheme = useAppShellStore((s) => s.theme);
   const location = useLocation();
   const navigate = useNavigate();
   const navigationType = useNavigationType();
@@ -83,11 +97,21 @@ export function AppShell({
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [updatesOpen, setUpdatesOpen] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [activeDownloadsCount, setActiveDownloadsCount] = useState(0);
+  const activeDownloadIdsRef = useRef<Set<string>>(new Set());
   const updatesWrapRef = useRef<HTMLDivElement | null>(null);
 
   // Tracciamento reale della cronologia per abilitare/spegnere ← e →
   const [histIdx, setHistIdx] = useState<number>(() => readHistoryIdx());
   const [histMaxIdx, setHistMaxIdx] = useState<number>(() => readHistoryIdx());
+
+  // Sincronizza sempre l'attributo tema sul documento e il colore della titlebar Windows (light / dark / black)
+  useEffect(() => {
+    const t = currentTheme === 'light' || currentTheme === 'black' ? currentTheme : 'dark';
+    document.documentElement.setAttribute('data-scena-theme', t);
+    document.documentElement.setAttribute('data-theme', t);
+    window.scena?.setNativeTheme?.(t).catch(() => { });
+  }, [currentTheme]);
 
   useEffect(() => {
     const cur = readHistoryIdx();
@@ -109,6 +133,21 @@ export function AppShell({
       coreUpdate.status === 'downloaded')
   );
   const totalPendingUpdates = (hasCoreUpdate ? 1 : 0) + moduleUpdates.length;
+
+  useEffect(() => {
+    const off = window.scena?.youtube?.onDownloadProgress?.((prog) => {
+      if (!prog?.downloadId) return;
+      if (prog.status === 'downloading' || prog.status === 'converting') {
+        activeDownloadIdsRef.current.add(prog.downloadId);
+      } else {
+        activeDownloadIdsRef.current.delete(prog.downloadId);
+      }
+      setActiveDownloadsCount(activeDownloadIdsRef.current.size);
+    });
+    return () => {
+      off?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (!updatesOpen) return;
@@ -138,7 +177,8 @@ export function AppShell({
     }
   };
 
-  const sidebarExpanded = useAppShellStore((s) => s.sidebarExpanded);
+  const rawSidebarExpanded = useAppShellStore((s) => s.sidebarExpanded);
+  const sidebarExpanded = rawSidebarExpanded !== false;
   const searchInput = useAppShellStore((s) => s.searchInput);
   const committedSearch = useAppShellStore((s) => s.committedSearch);
   const toggleSidebar = useAppShellStore((s) => s.toggleSidebar);
@@ -146,9 +186,10 @@ export function AppShell({
   const commitSearch = useAppShellStore((s) => s.commitSearch);
   const clearSearch = useAppShellStore((s) => s.clearSearch);
 
-  // Scorciatoie globali: Ctrl+K, Alt+← / Alt+→ e tasti laterali mouse (4 e 5)
+  // Scorciatoie globali: Ctrl+K, Alt+← / Alt+→ e tasti laterali mouse (4 e 5) — disabilitate per ospite WatchParty
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (isWpGuest) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((prev) => !prev);
@@ -166,6 +207,7 @@ export function AppShell({
     };
 
     const onMouseUp = (e: MouseEvent) => {
+      if (isWpGuest) return;
       if (e.button === 3) {
         e.preventDefault();
         if (readHistoryIdx() > 0) navigate(-1);
@@ -176,6 +218,7 @@ export function AppShell({
     };
 
     const offNavCmd = window.scena?.onNavCommand?.((cmd) => {
+      if (isWpGuest) return;
       if (cmd === 'back') {
         if (readHistoryIdx() > 0) navigate(-1);
       } else if (cmd === 'forward') {
@@ -190,7 +233,7 @@ export function AppShell({
       window.removeEventListener('mouseup', onMouseUp);
       offNavCmd?.();
     };
-  }, [navigate]);
+  }, [navigate, isWpGuest]);
 
   const activeSectionPath = getSectionPathByLocation(location.pathname, location.search);
   const sectionLabel = getSectionLabelByPath(location.pathname, location.search);
@@ -210,7 +253,7 @@ export function AppShell({
       const rootLabel = SOURCE_LABELS[src] || sectionLabel;
       const leaf = src === 'twitch' && !vodId ? mediaId || title : title || mediaId;
       return {
-        iconSrc: src ? resolveModuleIcon(src, true) : './logo.png',
+        sourceId: src,
         rootLabel,
         rootPath: activeSectionPath !== '/' ? activeSectionPath : '/',
         leafLabel: leaf,
@@ -220,10 +263,21 @@ export function AppShell({
     if (location.pathname.startsWith('/anime/') && location.pathname.length > 7) {
       const slugRaw = decodeURIComponent(location.pathname.slice(7)).replace(/-/g, ' ');
       return {
-        iconSrc: resolveModuleIcon('anime', true),
+        sourceId: 'anime',
         rootLabel: 'Anime',
         rootPath: '/anime',
         leafLabel: slugRaw,
+      };
+    }
+
+    if (location.pathname.startsWith('/movies-tv/') && location.pathname.length > 11) {
+      const idSlugRaw = decodeURIComponent(location.pathname.slice(11));
+      const cleanTitle = idSlugRaw.replace(/^\d+-/, '').replace(/-/g, ' ');
+      return {
+        sourceId: 'movies_tv',
+        rootLabel: 'Film & Serie TV',
+        rootPath: '/movies-tv',
+        leafLabel: cleanTitle,
       };
     }
 
@@ -241,7 +295,7 @@ export function AppShell({
                 : '';
 
     return {
-      iconSrc: sectionModuleId ? resolveModuleIcon(sectionModuleId, true) : './logo.png',
+      sourceId: sectionModuleId,
       rootLabel: sectionLabel,
       rootPath: activeSectionPath || '/',
       leafLabel: committedSearch ? `«${committedSearch}»` : '',
@@ -265,11 +319,19 @@ export function AppShell({
     }
   };
 
-  const wpConnected = Boolean(watchPartyState?.connected);
+
+
+  const showCustomWinTitlebar = typeof window !== 'undefined' && Boolean(window.scena);
 
   return (
-    <div className={styles.shell}>
-      <header className={styles.topBar}>
+    <div className={`${styles.shell} sc-min-shell`}>
+      {showCustomWinTitlebar ? (
+        <div className="sc-win-titlebar" aria-hidden="true">
+          <img className="sc-win-titlebar-icon" src="./logo.png" alt="" width={16} height={16} />
+          <span className="sc-win-titlebar-text">SCENA</span>
+        </div>
+      ) : null}
+      <header className={`${styles.topBar} sc-min-top-bar`}>
         {/* Gruppo navigazione fisso nei primi 200px (allineato sopra la sidebar) */}
         <div className={styles.navRailGroup}>
           <button
@@ -289,8 +351,8 @@ export function AppShell({
             <button
               type="button"
               className={styles.navArrowBtn}
-              onClick={() => canGoBack && navigate(-1)}
-              disabled={!canGoBack}
+              onClick={() => !isWpGuest && canGoBack && navigate(-1)}
+              disabled={isWpGuest || !canGoBack}
               aria-label="Indietro (Alt+←)"
               title="Indietro (Alt+←)"
             >
@@ -300,8 +362,8 @@ export function AppShell({
             <button
               type="button"
               className={styles.navArrowBtn}
-              onClick={() => canGoForward && navigate(1)}
-              disabled={!canGoForward}
+              onClick={() => !isWpGuest && canGoForward && navigate(1)}
+              disabled={isWpGuest || !canGoForward}
               aria-label="Avanti (Alt+→)"
               title="Avanti (Alt+→)"
             >
@@ -316,10 +378,17 @@ export function AppShell({
             <button
               type="button"
               className={styles.breadcrumbRootBtn}
-              onClick={() => navigate(breadcrumb.rootPath)}
-              title={`Vai a ${breadcrumb.rootLabel}`}
+              onClick={() => {
+                if (!isWpGuest) navigate(breadcrumb.rootPath);
+              }}
+              disabled={isWpGuest}
+              title={isWpGuest ? 'Modalità ospite WatchParty' : `Vai a ${breadcrumb.rootLabel}`}
             >
-              <img className={styles.brandLogo} src={breadcrumb.iconSrc} alt="" width={20} height={20} />
+              {breadcrumb.sourceId ? (
+                <span className="sc-min-breadcrumb-icon">
+                  <AppSourceIcon source={breadcrumb.sourceId} size={18} strokeWidth={1.75} />
+                </span>
+              ) : null}
               <span className={breadcrumb.leafLabel ? styles.breadcrumbRootMuted : styles.sectionLabel}>
                 {breadcrumb.rootLabel}
               </span>
@@ -339,9 +408,12 @@ export function AppShell({
             <input
               type="search"
               className={styles.searchInput}
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder={searchPlaceholder}
+              value={isWpGuest ? '' : searchInput}
+              onChange={(e) => {
+                if (!isWpGuest) setSearchInput(e.target.value);
+              }}
+              disabled={isWpGuest}
+              placeholder={isWpGuest ? 'Ospite WatchParty — contenuto controllato dal Leader' : searchPlaceholder}
               aria-label={searchPlaceholder}
             />
             {searchInput ? (
@@ -373,13 +445,22 @@ export function AppShell({
             <div className={styles.updatesWrap} ref={updatesWrapRef}>
               <button
                 type="button"
-                className={`${styles.iconActionBtn} ${updatesOpen ? styles.iconActionBtnActive : ''}`}
+                className={`${styles.iconActionBtn} sc-min-dl-btn ${updatesOpen ? styles.iconActionBtnActive : ''}`}
                 onClick={() => setUpdatesOpen((v) => !v)}
-                aria-label={`Aggiornamenti e changelog${totalPendingUpdates > 0 ? ` (${totalPendingUpdates} disponibili)` : ''}`}
+                aria-label={`Download e aggiornamenti${activeDownloadsCount > 0 ? ` (${activeDownloadsCount} download attivi)` : ''}${totalPendingUpdates > 0 ? ` (${totalPendingUpdates} aggiornamenti)` : ''}`}
                 aria-expanded={updatesOpen}
-                title="Aggiornamenti SCENA e Changelog"
+                title={
+                  activeDownloadsCount > 0
+                    ? `${activeDownloadsCount} download in corso · Aggiornamenti SCENA`
+                    : totalPendingUpdates > 0
+                      ? `${totalPendingUpdates} aggiornamenti disponibili · SCENA`
+                      : 'Aggiornamenti SCENA e stato download'
+                }
               >
-                <Download size={18} />
+                <Download size={18} strokeWidth={1.75} />
+                {activeDownloadsCount > 0 ? (
+                  <span className="sc-min-dl-pill">{activeDownloadsCount}</span>
+                ) : null}
                 {totalPendingUpdates > 0 ? <span className={styles.updatesBadge}>{totalPendingUpdates}</span> : null}
               </button>
 
@@ -431,7 +512,16 @@ export function AppShell({
                               title={isWatchPartyActive ? 'Esci prima dal Watch Party per riavviare' : undefined}
                               onClick={() => onInstallCoreUpdate?.()}
                             >
-                              Riavvia e aggiorna
+                              Installa e riavvia
+                            </button>
+                          ) : coreUpdate?.status === 'available' ? (
+                            <button
+                              type="button"
+                              className="sc-btn-primary"
+                              style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                              onClick={() => onDownloadCoreUpdate?.()}
+                            >
+                              Scarica ora
                             </button>
                           ) : hasCoreUpdate ? (
                             <span className={styles.updatePillAccent}>
@@ -463,13 +553,21 @@ export function AppShell({
                           <div key={upd.id} className={styles.updateItemCard}>
                             <div className={styles.updateItemTop}>
                               <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                                <img
-                                  src={resolveModuleIcon(upd.id, true)}
-                                  alt=""
-                                  width={22}
-                                  height={22}
-                                  style={{ borderRadius: 4, flexShrink: 0 }}
-                                />
+                                <span
+                                  style={{
+                                    width: 24,
+                                    height: 24,
+                                    borderRadius: 6,
+                                    background: 'var(--surface-2)',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    color: 'var(--text-2)',
+                                    flexShrink: 0,
+                                  }}
+                                >
+                                  <AppSourceIcon source={upd.id} size={15} strokeWidth={1.75} />
+                                </span>
                                 <div style={{ minWidth: 0 }}>
                                   <div className={styles.updateItemName}>{upd.name}</div>
                                   <div className={styles.updateItemVer}>
@@ -535,25 +633,26 @@ export function AppShell({
         </div>
       </header>
 
-      <div className={styles.bodyRow}>
+      <div className={`${styles.bodyRow} sc-min-body-row`}>
         <nav
-          className={`${styles.sideNav} ${sidebarExpanded ? styles.sideNavExpanded : styles.sideNavHidden}`}
+          className={`${styles.sideNav} sc-min-side-nav ${sidebarExpanded ? styles.sideNavExpanded : styles.sideNavHidden}`}
+          data-sc-sidebar-open={sidebarExpanded ? 'true' : 'false'}
           aria-label="Navigazione principale"
           aria-hidden={!sidebarExpanded}
         >
           <div className={styles.navTopGroup}>
             <ul className={styles.navList}>
-              <li>
+              <li style={isWpGuest ? { pointerEvents: 'none', opacity: 0.38 } : undefined}>
                 <NavLink
                   to="/"
                   end
-                  tabIndex={sidebarExpanded ? 0 : -1}
+                  tabIndex={sidebarExpanded && !isWpGuest ? 0 : -1}
                   className={({ isActive }) =>
-                    `${styles.navItem} ${styles.navItemExpanded} ${isActive ? styles.navItemActive : ''}`
+                    `${styles.navItem} ${styles.navItemExpanded} sc-min-nav-item ${isActive ? 'sc-min-nav-active' : ''}`
                   }
                   title="Home"
                 >
-                  <Home size={20} aria-hidden="true" />
+                  <Home size={19} strokeWidth={1.75} aria-hidden="true" />
                   <span className={styles.navLabelExpanded}>Home</span>
                 </NavLink>
               </li>
@@ -563,22 +662,18 @@ export function AppShell({
                 const playerMatchesSection =
                   location.pathname.startsWith('/player') && to !== '/' && activeSectionPath === to;
                 return (
-                  <li key={mod.id}>
+                  <li key={mod.id} style={isWpGuest ? { pointerEvents: 'none', opacity: 0.38 } : undefined}>
                     <NavLink
                       to={to}
-                      tabIndex={sidebarExpanded ? 0 : -1}
+                      tabIndex={sidebarExpanded && !isWpGuest ? 0 : -1}
                       className={({ isActive }) =>
-                        `${styles.navItem} ${styles.navItemExpanded} ${isActive || playerMatchesSection ? styles.navItemActive : ''
+                        `${styles.navItem} ${styles.navItemExpanded} sc-min-nav-item ${
+                          isActive || playerMatchesSection ? 'sc-min-nav-active' : ''
                         }`
                       }
                       title={mod.name}
                     >
-                      <img
-                        src={resolveModuleIcon(mod.id, true)}
-                        alt=""
-                        aria-hidden="true"
-                        className={styles.navAppIcon}
-                      />
+                      <AppSourceIcon source={mod.id} size={19} strokeWidth={1.75} />
                       <span className={styles.navLabelExpanded}>{mod.name}</span>
                     </NavLink>
                   </li>
@@ -587,29 +682,36 @@ export function AppShell({
             </ul>
           </div>
 
-          <div className={styles.navBottomGroup}>
-            <hr className={styles.navDivider} />
+          <div className={`${styles.navBottomGroup} sc-min-nav-bottom`}>
+            <hr className={`${styles.navDivider} sc-min-nav-divider`} />
             <ul className={styles.navList}>
               {UTILITY_NAV.map((item) => {
                 const Icon = item.icon;
                 const showStoreBadge = item.to === '/store' && storeBadgeCount > 0;
-                const showBookmarkBadge = item.to === '/bookmarks' && newReleasesCount > 0;
+                const showBookmarkDot = item.to === '/bookmarks' && Boolean(hasUnseenBookmarks);
                 const showWpDot = item.to === '/watch-party' && wpConnected;
                 return (
-                  <li key={item.to}>
+                  <li
+                    key={item.to}
+                    style={isWpGuest && item.to !== '/watch-party' ? { pointerEvents: 'none', opacity: 0.38 } : undefined}
+                  >
                     <NavLink
                       to={item.to}
-                      tabIndex={sidebarExpanded ? 0 : -1}
+                      tabIndex={sidebarExpanded && (!isWpGuest || item.to === '/watch-party') ? 0 : -1}
                       className={({ isActive }) =>
-                        `${styles.navItem} ${styles.navItemExpanded} ${isActive ? styles.navItemActive : ''}`
+                        `${styles.navItem} ${styles.navItemExpanded} sc-min-nav-item ${isActive ? 'sc-min-nav-active' : ''}`
                       }
                       title={item.label}
                     >
-                      <Icon size={20} aria-hidden="true" />
+                      <Icon size={19} strokeWidth={1.75} aria-hidden="true" />
                       <span className={styles.navLabelExpanded}>{item.label}</span>
                       {showStoreBadge ? <span className={styles.storeSideBadge}>{storeBadgeCount}</span> : null}
-                      {showBookmarkBadge ? (
-                        <span className={styles.bookmarkSideBadge}>{newReleasesCount}</span>
+                      {showBookmarkDot ? (
+                        <span
+                          className="sc-min-bm-dot"
+                          title="Nuovi episodi da vedere nei Bookmark"
+                          aria-label="Nuovi episodi da vedere"
+                        />
                       ) : null}
                       {showWpDot ? <span className={styles.wpSideDot} title="Connesso a WatchParty" /> : null}
                     </NavLink>
@@ -620,7 +722,7 @@ export function AppShell({
           </div>
         </nav>
 
-        <main className={styles.contentArea}>
+        <main className={`${styles.contentArea} sc-min-content-area`}>
           <div className={styles.contentInner}>{children}</div>
         </main>
       </div>

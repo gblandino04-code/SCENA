@@ -74,6 +74,16 @@ export function useScSearch(query: string) {
   });
 }
 
+export function useScTitleDetail(titleId: number, slug: string, season?: number, enabled = true) {
+  return useQuery({
+    queryKey: moviesTvKeys.detail(titleId, slug, season),
+    queryFn: () => scenaClient.getScTitleDetail(titleId, slug, season),
+    enabled: enabled && titleId > 0 && Boolean(slug),
+    staleTime: 120_000,
+    retry: 0,
+  });
+}
+
 export function useResolveScDomain() {
   const queryClient = useQueryClient();
   return useMutation({

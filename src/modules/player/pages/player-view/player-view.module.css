@@ -909,3 +909,303 @@
   align-items: center;
   gap: 8px;
 }
+
+.autoNextCard {
+  position: absolute;
+  right: 18px;
+  bottom: 20px;
+  z-index: 26;
+  max-width: 320px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(16, 12, 28, 0.94);
+  border: 1px solid var(--purple-outline-hover, rgba(168, 85, 247, 0.55));
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.56);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  backdrop-filter: blur(8px);
+}
+.autoNextTitle { font-size: 13px; color: #f5f3ff; }
+.autoNextSubtitle { font-size: 12px; color: var(--secondary-text-color); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.autoNextActions { display: flex; align-items: center; gap: 8px; }
+.ytDownloadPanel { margin-top: 10px; padding: 12px 14px; border-radius: 10px; background-color: var(--search-bar-color); border: 1px solid var(--border-subtle-color); display: flex; flex-direction: column; gap: 10px; }
+.ytDownloadHeader { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ytDownloadRow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ytDownloadProgressBox { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; border-top: 1px solid var(--border-subtle-color); }
+.ytDownloadBarTrack { height: 6px; border-radius: 999px; background-color: rgba(255, 255, 255, 0.12); overflow: hidden; }
+.ytDownloadBarFill { height: 100%; background-color: var(--accent, #a855f7); transition: width 180ms ease; }
+.commentActionsRow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 4px; }
+.commentActionBtn { display: inline-flex; align-items: center; gap: 4px; border: none; background: transparent; color: var(--tertiary-text-color); font-size: 11.5px; padding: 2px 6px; border-radius: 6px; cursor: pointer; }
+.commentActionBtn:hover { background-color: var(--search-bar-color); color: var(--primary-text-color); }
+.commentActionBtnActive { color: var(--accent-fg, #c084fc); font-weight: 600; }
+.commentRepliesToggle { display: inline-flex; align-items: center; gap: 4px; border: none; background: transparent; color: var(--accent-fg, #c084fc); font-size: 12px; font-weight: 600; padding: 2px 6px; border-radius: 6px; cursor: pointer; }
+.commentRepliesToggle:hover { background-color: var(--search-bar-color); }
+.replyForm { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.repliesList { margin-top: 10px; padding-left: 14px; border-left: 2px solid var(--border-subtle-color); display: flex; flex-direction: column; gap: 10px; }
+.replyRow { display: flex; align-items: flex-start; gap: 8px; }
+.replyAvatar { width: 24px; height: 24px; border-radius: 999px; object-fit: cover; background-color: var(--search-bar-color); flex-shrink: 0; }
+
+
+/* --- Timeline Skip Segments & SponsorBlock (Parte Intro/Sponsor Skip) --- */
+.seekTrackWrap {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+}
+
+.seekTrackWrap .seekRange {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  background: transparent;
+}
+
+.seekSegmentsOverlay {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  top: 50%;
+  height: 6px;
+  transform: translateY(-50%);
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 3;
+  overflow: hidden;
+}
+
+.seekSegmentMark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 2px;
+  opacity: 0.9;
+}
+
+.sponsorTimelineRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0 4px;
+}
+
+.sponsorTimelineBadge {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #4ade80;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.sponsorTimelineTrack {
+  position: relative;
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.sponsorTimelineFill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: rgba(255, 255, 255, 0.42);
+  pointer-events: none;
+}
+
+.sponsorTimelineSeg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  opacity: 0.92;
+  border-radius: 2px;
+}
+
+.sponsorTimelineSeg:hover {
+  opacity: 1;
+  filter: brightness(1.18);
+}
+
+.skipFallbackWrap {
+  position: absolute;
+  right: 18px;
+  bottom: 20px;
+  z-index: 26;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.skipOverlayBtn {
+  position: absolute;
+  right: 18px;
+  bottom: 20px;
+  z-index: 26;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(34, 197, 94, 0.65);
+  background: rgba(15, 20, 18, 0.9);
+  color: #f0fdf4;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+
+.skipFallbackWrap .skipOverlayBtn {
+  position: static;
+}
+
+.skipOverlayBtn:hover {
+  background: rgba(22, 163, 74, 0.92);
+  transform: translateY(-1px);
+}
+
+.skipDismissBtn {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(15, 15, 20, 0.84);
+  color: rgba(255, 255, 255, 0.78);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.skipDismissBtn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.skipToastBar {
+  position: absolute;
+  left: 18px;
+  bottom: 20px;
+  z-index: 26;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(14, 18, 22, 0.92);
+  border: 1px solid rgba(34, 197, 94, 0.55);
+  color: #f0fdf4;
+  font-size: 12.5px;
+  font-weight: 600;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+
+/* --- WatchParty Side Chat enhancements --- */
+.wpChatHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wpChatHeaderLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--primary-text-color);
+}
+
+.wpChatHeaderLeft h2 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.wpChatPeerPill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background-color: var(--search-bar-color);
+  color: var(--accent-fg);
+}
+
+.wpChatCloseBtn {
+  border: none;
+  background: transparent;
+  color: var(--tertiary-text-color);
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.wpChatCloseBtn:hover {
+  background-color: var(--search-bar-color);
+  color: var(--primary-text-color);
+}
+
+.wpChatMsg {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.04);
+  word-break: break-word;
+}
+
+.wpChatMsgSelf {
+  background-color: rgba(168, 85, 247, 0.14);
+}
+
+.wpChatMsgMeta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.wpChatLeaderTag {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background-color: rgba(168, 85, 247, 0.22);
+  color: var(--accent-fg);
+}
+
+.wpChatMsgText {
+  font-size: 12.5px;
+  line-height: 1.38;
+  color: var(--primary-text-color);
+}
+
+.wpUnreadBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background-color: var(--accent, #a855f7);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+}
