@@ -753,21 +753,35 @@ class BookmarkManager:
                 if (
                     item.get("source") == "movies_tv"
                     and item.get("slug")
-                    and not item.get("seasons_info")
+                    and (
+                        not item.get("seasons_info")
+                        or (time.time() - float(item.get("seasons_checked_at") or 0)) > 600
+                    )
                     and self._sc is not None
                 ):
-                    need_sc_detail = {"media_id": item.get("media_id"), "slug": item.get("slug")}
+                    need_sc_detail = {
+                        "media_id": item.get("media_id"),
+                        "slug": item.get("slug"),
+                        "season": max(1, int(season)),
+                    }
 
         fetched_seasons: List[Dict[str, int]] = []
         fetched_status: str = ""
+        fetched_title_obj: Dict[str, Any] = {}
         if need_sc_detail is not None and self._sc is not None:
             try:
                 tid = int(str(need_sc_detail["media_id"]).split(":")[0])
-                detail = self._sc.get_title_detail(tid, need_sc_detail["slug"])
+                try:
+                    detail = self._sc.get_title_detail(
+                        tid, need_sc_detail["slug"], season_number=need_sc_detail["season"]
+                    )
+                except TypeError:
+                    detail = self._sc.get_title_detail(tid, need_sc_detail["slug"])
                 title_obj = detail.get("title") or {}
                 if title_obj.get("type") == "tv":
                     fetched_seasons = self._normalize_seasons_info(title_obj.get("seasons") or [])
                     fetched_status = str(title_obj.get("status") or "")
+                    fetched_title_obj = title_obj
             except Exception:
                 fetched_seasons = []
 
@@ -775,8 +789,13 @@ class BookmarkManager:
             item = self._items.get(target)
             if item is not None:
                 if fetched_seasons:
+                    # Mai ridurre i conteggi gia' salvati; considera anche gli episodi realmente caricati.
+                    fetched_seasons = self._merge_season_counts(
+                        fetched_seasons, item.get("seasons_info"), fetched_title_obj, max(1, int(season or 1))
+                    )
                     item["seasons_info"] = fetched_seasons
                     item["known_seasons"] = len(fetched_seasons)
+                    item["seasons_checked_at"] = int(time.time())
                 if fetched_status:
                     st = classify_series_status(fetched_status, bool(item.get("is_upcoming")))
                     item["series_status"] = st
@@ -1120,6 +1139,69 @@ class BookmarkManager:
         res["updated"] = updated
         return res
 
+    @staticmethod
+    def _merge_season_counts(
+        fresh: List[Dict[str, int]], previous: Any, title_obj: Dict[str, Any], target_season: int
+    ) -> List[Dict[str, int]]:
+        """Unisce i conteggi stagione freschi con quelli salvati senza mai ridurli, usando anche la lista episodi caricata."""
+        prev_map = {s["number"]: s["episodes_count"] for s in BookmarkManager._normalize_seasons_info(previous)}
+        valid = [s["number"] for s in fresh]
+        target = target_season if target_season in valid else (valid[-1] if valid else target_season)
+        loaded_eps = title_obj.get("episodes") or []
+        try:
+            loaded_s = int(title_obj.get("current_season") or target)
+        except Exception:
+            loaded_s = target
+        out: List[Dict[str, int]] = []
+        for s in fresh:
+            cnt = int(s["episodes_count"])
+            if s["number"] == target and loaded_s == target and len(loaded_eps) > cnt:
+                cnt = len(loaded_eps)
+            cnt = max(cnt, int(prev_map.get(s["number"], 0)))
+            out.append({"number": s["number"], "episodes_count": cnt})
+        return out
+
+    def _refresh_counts_only(self, item: Dict[str, Any]) -> None:
+        """Aggiorna i totali episodi di un bookmark senza notifiche, badge o cambi di stato (tracking spento)."""
+        bm_id = item.get("id")
+        source = item.get("source")
+        try:
+            if source == "anime" and item.get("slug"):
+                if self._au is None:
+                    return
+                res = self._au.get_episodes(item["slug"])
+                ep_count = len((res or {}).get("episodes") or [])
+                with self._lock:
+                    cur = self._items.get(bm_id)
+                    if cur is not None and ep_count > int(cur.get("known_episodes") or 0):
+                        cur["known_episodes"] = ep_count
+                        self._ensure_episode_fields(cur)
+            elif source == "movies_tv" and item.get("slug"):
+                if self._sc is None:
+                    return
+                tid = int(str(item["media_id"]).split(":")[0])
+                req_season = max(1, int(item.get("tracked_season") or 1))
+                try:
+                    detail = self._sc.get_title_detail(tid, item["slug"], season_number=req_season)
+                except TypeError:
+                    detail = self._sc.get_title_detail(tid, item["slug"])
+                title_obj = (detail or {}).get("title") or {}
+                if title_obj.get("type") != "tv":
+                    return
+                fresh = self._normalize_seasons_info(title_obj.get("seasons") or [])
+                if not fresh:
+                    return
+                with self._lock:
+                    cur = self._items.get(bm_id)
+                    if cur is None:
+                        return
+                    merged = self._merge_season_counts(fresh, cur.get("seasons_info"), title_obj, req_season)
+                    cur["seasons_info"] = merged
+                    cur["known_seasons"] = len(merged)
+                    self._ensure_episode_fields(cur)
+        except Exception:
+            pass
+
     def check_releases(self) -> Dict[str, Any]:
         with self._lock:
             if self._checking:
@@ -1134,6 +1216,9 @@ class BookmarkManager:
                 source = item.get("source")
                 if not item.get("track_releases", item.get("category") in ("tv", "upcoming_movie", "anime")):
                     if not (source in ("anime", "movies_tv") and int(item.get("known_episodes") or 0) == 0):
+                        # Tracking spento: nessuna notifica, ma i totali episodi/stagioni restano aggiornati
+                        # (prima questi bookmark non venivano mai ricontrollati e restavano fermi, es. 5/5 con 6 ep).
+                        self._refresh_counts_only(item)
                         continue
                 try:
                     if source == "anime" and item.get("slug"):
