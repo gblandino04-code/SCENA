@@ -1,8 +1,11 @@
 .page {
+  min-height: 100%;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 28px;
-  padding: 8px 0 36px;
+  justify-content: space-evenly;
+  gap: 24px;
+  padding: 16px 0;
   font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
 
@@ -114,14 +117,62 @@
   color: var(--text-2, #a1a1aa);
 }
 
-/* --- Continua a guardare (sotto le 5 app) --- */
+/* --- Continua a guardare (carosello orizzontale fino a 10 card con frecce laterali) --- */
+.resumeCarouselWrap {
+  position: relative;
+}
+
 .resumeGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
+  display: flex;
+  flex-direction: row;
   gap: 16px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-behavior: smooth;
+  scrollbar-width: none;
+  padding: 2px 2px 6px;
+}
+
+.resumeGrid::-webkit-scrollbar {
+  display: none;
+}
+
+.resumeArrowBtn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 6;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  background: rgba(14, 14, 18, 0.86);
+  color: #f4f4f8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  transition: background-color 140ms ease, transform 140ms ease;
+}
+
+.resumeArrowBtn:hover {
+  background: var(--accent, #8b5cf6);
+  color: #ffffff;
+  transform: translateY(-50%) scale(1.06);
+}
+
+.resumeArrowLeft {
+  left: -12px;
+}
+
+.resumeArrowRight {
+  right: -12px;
 }
 
 .resumeCard {
+  flex: 0 0 256px;
+  width: 256px;
   border-radius: 12px;
   overflow: hidden;
   border: 1px solid var(--border, rgba(255, 255, 255, 0.07));
@@ -375,4 +426,31 @@
 :global(:root[data-theme='light']) .appIconFrame {
   background-color: #1c1e26;
   border-color: rgba(15, 23, 42, 0.16);
+}
+
+.sectionTitleGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.clearContinueBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: transparent;
+  color: var(--text-2, #a1a1aa);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.clearContinueBtn:hover {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #f87171;
 }

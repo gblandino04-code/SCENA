@@ -104,6 +104,8 @@ class BookmarkManager:
         self._items: Dict[str, Dict[str, Any]] = {}
         self._last_check_ts: int = 0
         self._checking: bool = False
+        self._last_zero_backfill_ts: float = 0.0
+        self._zero_backfill_running: bool = False
         self._stop_ev = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._load()
@@ -266,8 +268,20 @@ class BookmarkManager:
         if series_status not in ("ongoing", "completed", "upcoming", "unknown"):
             series_status = classify_series_status(extra.get("status"), bool(item.get("is_upcoming")))
         is_ongoing = series_status == "ongoing"
+        is_episodic_rec = (
+            str(item.get("source") or "").lower() == "anime"
+            or str(item.get("category") or "").lower() in ("tv", "anime")
+            or str(extra.get("type") or "").lower() == "tv"
+            or bool(seasons_info)
+            or int(item.get("known_seasons") or 0) > 0
+        )
         notify_flag = bool(item.get("notify_new_release", False))
-        if series_status == "completed" or (unseen == 0 and not item.get("has_new_release")):
+        if is_episodic_rec and (known <= 0 or unseen <= 0):
+            notify_flag = False
+            if known <= 0:
+                item["has_new_release"] = False
+                item["release_badge"] = ""
+        elif series_status == "completed" or (unseen == 0 and not item.get("has_new_release")):
             notify_flag = False
 
         raw_ws = str(item.get("watched_state") or "").strip().lower()
@@ -326,17 +340,123 @@ class BookmarkManager:
         item["current_episode"] = cur_ep
         return item
 
-    def list_all(self) -> Dict[str, Any]:
+    def _normalize_pin_orders_locked(self) -> None:
+        pinned_items = [x for x in self._items.values() if bool(x.get("pinned"))]
+        pinned_items.sort(
+            key=lambda x: (
+                int(x.get("pin_order")) if int(x.get("pin_order") or 0) > 0 else 999999,
+                int(x.get("created_at") or 0),
+                str(x.get("id") or ""),
+            )
+        )
+        for idx, it in enumerate(pinned_items, start=1):
+            it["pin_order"] = idx
+        for it in self._items.values():
+            if not bool(it.get("pinned")):
+                it["pin_order"] = 0
+
+    def _maybe_backfill_zero_known(self) -> None:
+        now_f = time.time()
         with self._lock:
+            if self._zero_backfill_running or (now_f - self._last_zero_backfill_ts) < 45.0:
+                return
+            candidates = [
+                dict(x)
+                for x in self._items.values()
+                if self._is_episodic_item(x) and int(x.get("known_episodes") or 0) <= 0
+            ]
+            if not candidates:
+                return
+            self._zero_backfill_running = True
+            self._last_zero_backfill_ts = now_f
+
+        def _worker() -> None:
+            try:
+                changed = False
+                for c in candidates:
+                    bm_id = str(c.get("id") or "")
+                    src = str(c.get("source") or "").lower()
+                    known = 0
+                    seasons_info: List[Dict[str, int]] = []
+                    status_str = ""
+                    if src == "anime" and self._au is not None:
+                        try:
+                            aid = int(str(c.get("media_id") or "").split(":")[0])
+                            slug = str(c.get("slug") or "")
+                            if aid > 0 and slug:
+                                eps = self._au.get_episodes(aid, slug)
+                                if isinstance(eps, list) and len(eps) > 0:
+                                    known = len(eps)
+                        except Exception:
+                            pass
+                    elif src == "movies_tv" and self._sc is not None:
+                        try:
+                            tid = int(str(c.get("media_id") or "").split(":")[0])
+                            slug = str(c.get("slug") or "")
+                            if tid > 0 and slug:
+                                detail = self._sc.get_title_detail(tid, slug)
+                                tobj = detail.get("title") or {}
+                                if tobj.get("type") == "tv":
+                                    seasons_info = self._normalize_seasons_info(tobj.get("seasons") or [])
+                                    status_str = str(tobj.get("status") or "")
+                                    ts = max(1, int(c.get("tracked_season") or 1))
+                                    smap = {s["number"]: s["episodes_count"] for s in seasons_info}
+                                    known = int(smap.get(ts, 0))
+                                    if known <= 0 and seasons_info:
+                                        known = int(seasons_info[0].get("episodes_count") or 0)
+                        except Exception:
+                            pass
+
+                    if known > 0 or seasons_info:
+                        with self._lock:
+                            it = self._items.get(bm_id)
+                            if it is not None:
+                                if seasons_info:
+                                    it["seasons_info"] = seasons_info
+                                    it["known_seasons"] = len(seasons_info)
+                                if status_str:
+                                    st = classify_series_status(status_str, bool(it.get("is_upcoming")))
+                                    it["series_status"] = st
+                                    it["is_ongoing"] = st == "ongoing"
+                                if known > 0:
+                                    it["known_episodes"] = known
+                                    w = max(0, int(it.get("watched_episodes") or 0))
+                                    unseen = max(0, known - w)
+                                    it["unseen_episodes"] = unseen
+                                    if unseen > 0:
+                                        it["has_new_release"] = True
+                                        it["release_badge"] = self._format_release_badge(
+                                            unseen,
+                                            max(1, int(it.get("tracked_season") or 1)),
+                                            int(it.get("known_seasons") or 0),
+                                        )
+                                changed = True
+                if changed:
+                    with self._lock:
+                        self._save()
+            finally:
+                with self._lock:
+                    self._zero_backfill_running = False
+
+        threading.Thread(target=_worker, daemon=True, name="scena-bm-zero-backfill").start()
+
+    def list_all(self) -> Dict[str, Any]:
+        self._maybe_backfill_zero_known()
+        with self._lock:
+            self._normalize_pin_orders_locked()
             items = [
                 self._ensure_episode_fields(dict(x))
                 for x in sorted(
                     self._items.values(),
                     key=lambda x: (
-                        not bool(x.get("pinned")),
-                        not bool(x.get("notify_new_release")),
-                        not bool(x.get("has_new_release")),
-                        -int(x.get("updated_at") or x.get("created_at") or 0),
+                        (0, int(x.get("pin_order") or 999999), int(x.get("created_at") or 0), 0)
+                        if bool(x.get("pinned"))
+                        else (
+                            1,
+                            0 if bool(x.get("notify_new_release")) else 1,
+                            0 if bool(x.get("has_new_release")) else 1,
+                            -int(x.get("updated_at") or x.get("created_at") or 0),
+                        )
                     ),
                 )
             ]
@@ -524,12 +644,39 @@ class BookmarkManager:
     def toggle_pin(self, bm_id: str, pinned: Optional[bool] = None) -> Dict[str, Any]:
         target = str(bm_id or "").strip()
         with self._lock:
+            self._normalize_pin_orders_locked()
             item = self._items.get(target)
             if item is not None:
                 next_pin = (not bool(item.get("pinned", False))) if pinned is None else bool(pinned)
+                was_pinned = bool(item.get("pinned", False))
                 item["pinned"] = next_pin
+                if next_pin and not was_pinned:
+                    max_order = max((int(x.get("pin_order") or 0) for x in self._items.values() if bool(x.get("pinned")) and x is not item), default=0)
+                    item["pin_order"] = max_order + 1
+                elif not next_pin:
+                    item["pin_order"] = 0
+                self._normalize_pin_orders_locked()
                 item["updated_at"] = int(time.time())
                 self._save()
+        return self.list_all()
+
+    def reorder_pinned(self, bm_id: str, direction: str) -> Dict[str, Any]:
+        target = str(bm_id or "").strip()
+        dir_norm = str(direction or "").strip().lower()
+        if dir_norm not in ("up", "down"):
+            return self.list_all()
+        with self._lock:
+            self._normalize_pin_orders_locked()
+            pinned_items = [x for x in self._items.values() if bool(x.get("pinned"))]
+            pinned_items.sort(key=lambda x: (int(x.get("pin_order") or 999999), int(x.get("created_at") or 0), str(x.get("id") or "")))
+            idx = next((i for i, x in enumerate(pinned_items) if str(x.get("id") or "") == target), -1)
+            if idx >= 0:
+                swap_idx = idx - 1 if dir_norm == "up" else idx + 1
+                if 0 <= swap_idx < len(pinned_items):
+                    pinned_items[idx], pinned_items[swap_idx] = pinned_items[swap_idx], pinned_items[idx]
+                    for order_i, it in enumerate(pinned_items, start=1):
+                        it["pin_order"] = order_i
+                    self._save()
         return self.list_all()
 
     @staticmethod
@@ -658,9 +805,36 @@ class BookmarkManager:
                     if known > 0:
                         new_watched = min(known, new_watched)
                     wbs[str(new_season)] = new_watched
+                    ep_prog_map = dict(item.get("episode_progress") or {})
+                    prev_cur = item.get("current_episode") or {}
+                    prev_s = int(prev_cur.get("season") or item.get("tracked_season") or 1)
+                    prev_e = int(prev_cur.get("episode") or 0)
+                    if prev_e >= 1 and int(item.get("progress_sec") or 0) > 0:
+                        pk = f"s{prev_s}:e{prev_e}"
+                        prev_rec = dict(ep_prog_map.get(pk) or {})
+                        prev_rec["progress_sec"] = int(item.get("progress_sec") or 0)
+                        if int(item.get("duration_sec") or 0) > 0:
+                            prev_rec["duration_sec"] = int(item.get("duration_sec") or 0)
+                        ep_prog_map[pk] = prev_rec
+                        item["episode_progress"] = ep_prog_map
+
                     item["watched_by_season"] = wbs
                     item["known_episodes"] = known
                     item["watched_episodes"] = new_watched
+                    next_ep = (min(known, new_watched + 1) if known > 0 else max(1, new_watched + 1))
+                    nk = f"s{new_season}:e{next_ep}"
+                    saved_next = ep_prog_map.get(nk) or {}
+                    item["current_episode"] = {
+                        "season": new_season,
+                        "episode": next_ep,
+                        "episode_id": saved_next.get("episode_id"),
+                    }
+                    ex["episodeNumber"] = next_ep
+                    item["extra"] = ex
+                    item["progress_sec"] = int(saved_next.get("progress_sec") or 0)
+                    item["duration_sec"] = int(saved_next.get("duration_sec") or 0)
+                    item["progress_label"] = f"Ep. {next_ep}" if item.get("source") == "anime" else f"S{new_season:02d} E{next_ep:02d}"
+
                     unseen = max(0, known - new_watched)
                     item["unseen_episodes"] = unseen
                     if unseen == 0:
@@ -686,12 +860,42 @@ class BookmarkManager:
                         new_watched = max(0, cur_watched + int(delta or 0))
                         if known > 0:
                             new_watched = min(known, new_watched)
+                    ep_prog_map = dict(item.get("episode_progress") or {})
+                    prev_cur = item.get("current_episode") or {}
+                    prev_s = int(prev_cur.get("season") or tracked_season)
+                    prev_e = int(prev_cur.get("episode") or 0)
+                    if prev_e >= 1 and int(item.get("progress_sec") or 0) > 0:
+                        pk = f"s{prev_s}:e{prev_e}"
+                        prev_rec = dict(ep_prog_map.get(pk) or {})
+                        prev_rec["progress_sec"] = int(item.get("progress_sec") or 0)
+                        if int(item.get("duration_sec") or 0) > 0:
+                            prev_rec["duration_sec"] = int(item.get("duration_sec") or 0)
+                        ep_prog_map[pk] = prev_rec
+                        item["episode_progress"] = ep_prog_map
+
                     wbs = dict(item.get("watched_by_season") or {})
                     wbs[str(tracked_season)] = new_watched
                     unseen = max(0, known - new_watched)
                     item["watched_by_season"] = wbs
                     item["watched_episodes"] = new_watched
                     item["unseen_episodes"] = unseen
+
+                    next_ep = (min(known, new_watched + 1) if known > 0 else max(1, new_watched + 1))
+                    nk = f"s{tracked_season}:e{next_ep}"
+                    saved_next = ep_prog_map.get(nk) or {}
+                    item["current_episode"] = {
+                        "season": tracked_season,
+                        "episode": next_ep,
+                        "episode_id": saved_next.get("episode_id"),
+                    }
+                    ex = dict(item.get("extra") or {})
+                    ex["seasonNumber"] = tracked_season
+                    ex["episodeNumber"] = next_ep
+                    item["extra"] = ex
+                    item["progress_sec"] = int(saved_next.get("progress_sec") or 0)
+                    item["duration_sec"] = int(saved_next.get("duration_sec") or 0)
+                    item["progress_label"] = f"Ep. {next_ep}" if item.get("source") == "anime" else f"S{tracked_season:02d} E{next_ep:02d}"
+
                     if unseen == 0:
                         item["has_new_release"] = False
                         item["notify_new_release"] = False
@@ -857,6 +1061,22 @@ class BookmarkManager:
                     item["watched_episodes"] = next_w
                     unseen = max(0, known - next_w)
                     item["unseen_episodes"] = unseen
+                    next_ep = (min(known, next_w + 1) if known > 0 else max(1, next_w + 1))
+                    nk = f"s{s_num}:e{next_ep}"
+                    saved_next = ep_prog_map.get(nk) or {}
+                    item["current_episode"] = {
+                        "season": s_num,
+                        "episode": next_ep,
+                        "episode_id": saved_next.get("episode_id"),
+                    }
+                    ex2 = dict(item.get("extra") or {})
+                    ex2["seasonNumber"] = s_num
+                    ex2["episodeNumber"] = next_ep
+                    item["extra"] = ex2
+                    item["progress_sec"] = int(saved_next.get("progress_sec") or 0)
+                    item["duration_sec"] = int(saved_next.get("duration_sec") or 0)
+                    item["progress_label"] = f"Ep. {next_ep}" if item.get("source") == "anime" else f"S{s_num:02d} E{next_ep:02d}"
+
                     if unseen == 0:
                         item["has_new_release"] = False
                         item["notify_new_release"] = False

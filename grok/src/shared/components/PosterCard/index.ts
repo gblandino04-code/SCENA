@@ -1,1 +1,0 @@
-export { PosterCard } from './PosterCard';

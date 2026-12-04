@@ -1581,6 +1581,13 @@ class ScenaBackendServer:
                         self._send_json(200, app.bookmarks.toggle_pin(str(body.get("id") or ""), pinned=pinned_val))
                         return
 
+                    if path == "/api/v1/bookmarks/reorder":
+                        self._send_json(
+                            200,
+                            app.bookmarks.reorder_pinned(str(body.get("id") or ""), str(body.get("direction") or "")),
+                        )
+                        return
+
                     if path == "/api/v1/bookmarks/watched":
                         raw_season = body.get("season")
                         season_val = int(raw_season) if raw_season is not None and str(raw_season).strip() != "" else None
@@ -1744,6 +1751,45 @@ class ScenaBackendServer:
                         return
                     if path == "/api/v1/cast/stop":
                         self._send_json(200, app.cast_manager.stop_cast())
+                        return
+                    if path == "/api/v1/cast/control":
+                        action = str(body.get("action") or "").strip().lower()
+                        pos_val = body.get("position_sec")
+                        pos_sec = float(pos_val) if pos_val is not None else None
+                        if hasattr(app.cast_manager, "control_cast"):
+                            res = app.cast_manager.control_cast(action=action, position_sec=pos_sec)
+                            self._send_json(200, res if isinstance(res, dict) else {"ok": True})
+                            return
+                        handled = False
+                        try:
+                            cc = getattr(app.cast_manager, "_active_chromecast", None) or getattr(app.cast_manager, "active_chromecast", None)
+                            mc = getattr(cc, "media_controller", None) if cc is not None else None
+                            if mc is not None:
+                                if action == "pause":
+                                    mc.pause()
+                                    handled = True
+                                elif action == "play":
+                                    mc.play()
+                                    handled = True
+                                elif action == "seek" and pos_sec is not None:
+                                    mc.seek(max(0.0, pos_sec))
+                                    handled = True
+                        except Exception:
+                            pass
+                        if not handled:
+                            try:
+                                sess = getattr(app.cast_manager, "_session", None) or {}
+                                kind = str(sess.get("device_kind") or sess.get("kind") or "").lower()
+                                ip = str(sess.get("device_ip") or sess.get("ip") or "")
+                                if ("fire" in kind or "adb" in kind) and ip:
+                                    import subprocess
+                                    kc = "KEYCODE_MEDIA_PAUSE" if action == "pause" else ("KEYCODE_MEDIA_PLAY" if action == "play" else "")
+                                    if kc:
+                                        subprocess.run(["adb", "-s", f"{ip}:5555", "shell", "input", "keyevent", kc], timeout=3, check=False)
+                                        handled = True
+                            except Exception:
+                                pass
+                        self._send_json(200, {"ok": True, "handled": handled, "action": action})
                         return
                     if path == "/api/v1/cast/manual":
                         self._send_json(

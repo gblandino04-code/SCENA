@@ -672,11 +672,31 @@ export function YouTubePage() {
                 {ytAuth?.account_avatar ? (
                   <img
                     src={ytAuth.account_avatar}
-                    alt=""
-                    style={{ width: 22, height: 22, borderRadius: '50%', objectFit: 'cover', flexShrink: 0 }}
+                    alt={ytAuth?.account_name || 'Profilo YouTube'}
+                    referrerPolicy="no-referrer"
+                    style={{ width: 24, height: 24, borderRadius: '50%', objectFit: 'cover', flexShrink: 0 }}
                   />
-                ) : null}
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 24,
+                      height: 24,
+                      borderRadius: '50%',
+                      background: 'var(--primary-color, #8b5cf6)',
+                      color: '#fff',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontSize: 11,
+                      fontWeight: 700,
+                      flexShrink: 0,
+                    }}
+                  >
+                    {(ytAuth?.account_name || 'Y').trim().charAt(0).toUpperCase()}
+                  </span>
+                )}
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 }}>
                   {ytAuth?.account_name || 'Account YouTube'}
                 </span>
               </div>

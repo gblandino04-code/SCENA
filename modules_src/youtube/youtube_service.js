@@ -1690,11 +1690,17 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
         if (cookieStr) {
           rawData = await fetchRealBrowserContinuation(cont, cookieStr, yt, store);
         } else if (!_forceAnon && hasOAuthAuth(store)) {
-          const oauthYt = await getOAuthInnertube();
-          const resp = oauthYt
-            ? await oauthYt.actions.execute('/browse', { continuation: cont })
-            : await yt.actions.execute('/browse', { continuation: cont });
-          rawData = resp?.data || resp;
+          const tok = String(store.auth?.credentials?.access_token || '').trim();
+          if (tok) {
+            rawData = await executeDirectOAuthTvPost('/browse', { continuation: cont }, tok, profile).catch(() => null);
+          }
+          if (!rawData) {
+            const oauthYt = await getOAuthInnertube();
+            const resp = oauthYt
+              ? await oauthYt.actions.execute('/browse', { continuation: cont })
+              : await yt.actions.execute('/browse', { continuation: cont });
+            rawData = resp?.data || resp;
+          }
         } else {
           const resp = await yt.actions.execute('/browse', { continuation: cont });
           rawData = resp?.data || resp;
@@ -1761,14 +1767,48 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
       } catch (_) {}
     }
 
-    // 3) Se loggato con OAuth TV (codice dispositivo): carica FEwhat_to_watch dal client OAuth TV autenticato!
+    // 3) Se loggato con OAuth TV (codice dispositivo): chiama direttamente InnerTube TV autenticato con Bearer token!
+    if (videos.length === 0 && !_forceAnon && hasOAuthAuth(store)) {
+      const tok = String(store.auth?.credentials?.access_token || '').trim();
+      if (tok) {
+        try {
+          const directHome = await executeDirectOAuthTvPost(
+            '/browse',
+            { browseId: 'FEwhat_to_watch' },
+            tok,
+            profile
+          );
+          if (directHome) {
+            const directVids = extractVideosFromRawJson(directHome);
+            if (directVids.length > 0) {
+              videos = directVids;
+              nextCont = findNextContinuationToken(directHome);
+              gotRealPersonalizedHome = true;
+            }
+          }
+        } catch (_) {}
+      }
+    }
     if (videos.length === 0 && !_forceAnon && hasOAuthAuth(store)) {
       try {
         const oauthYt = await getOAuthInnertube();
         if (oauthYt) {
           const resp = await oauthYt.actions.execute('/browse', { browseId: 'FEwhat_to_watch' });
           const rawData = resp?.data || resp;
-          const rawVids = extractVideosFromRawJson(rawData);
+          let rawVids = extractVideosFromRawJson(rawData);
+          if (rawVids.length === 0 && ytLibCache?.Mixins?.Feed) {
+            try {
+              const feed = new ytLibCache.Mixins.Feed(oauthYt.actions, resp);
+              rawVids = extractVideosFromFeed(feed);
+            } catch (_) {}
+          }
+          if (rawVids.length === 0) {
+            try {
+              const homeFeed = await oauthYt.getHomeFeed();
+              rawVids = extractVideosFromFeed(homeFeed);
+              if (rawVids.length === 0) rawVids = extractVideosFromRawJson(homeFeed?.page || homeFeed);
+            } catch (_) {}
+          }
           if (rawVids.length > 0) {
             videos = rawVids;
             nextCont = findNextContinuationToken(rawData);
@@ -3322,6 +3362,9 @@ function extractAccountInfoFromRaw(raw) {
   let selectedName = '';
   let selectedHandle = '';
   let selectedAvatar = '';
+  let firstName = '';
+  let firstHandle = '';
+  let firstAvatar = '';
   const visited = new Set();
 
   const walk = (node, depth) => {
@@ -3342,16 +3385,30 @@ function extractAccountInfoFromRaw(raw) {
       return;
     }
 
-    // 2) accountItemRenderer: accetta SOLO quello esplicitamente selezionato (isSelected === true)
+    // 1b) googleAccountHeaderRenderer (YouTube TV OAuth accounts_list)
+    const gHdr = node.googleAccountHeaderRenderer;
+    if (gHdr && typeof gHdr === 'object') {
+      const nm = readText(gHdr.name || gHdr.email);
+      if (nm && !isGenericYouTubeLabel(nm)) firstName = firstName || nm;
+      firstHandle = firstHandle || readText(gHdr.email);
+    }
+
+    // 2) accountItemRenderer: priorità a isSelected === true, altrimenti primo account valido (YouTube TV OAuth spesso omette isSelected)
     const item = node.accountItemRenderer;
     if (item && typeof item === 'object') {
+      const nm = readText(item.accountName);
+      const hdl = readText(item.channelHandle || item.accountByline);
+      const av = pickThumbnail(item.accountPhoto, '');
       if (item.isSelected === true && !selectedName) {
-        const nm = readText(item.accountName);
         if (nm && !isGenericYouTubeLabel(nm)) {
           selectedName = nm;
-          selectedHandle = readText(item.channelHandle || item.accountByline);
-          selectedAvatar = pickThumbnail(item.accountPhoto, '');
+          selectedHandle = hdl;
+          selectedAvatar = av;
         }
+      } else if (!firstName && nm && !isGenericYouTubeLabel(nm)) {
+        firstName = nm;
+        firstHandle = hdl;
+        firstAvatar = av;
       }
       return;
     }
@@ -3365,7 +3422,10 @@ function extractAccountInfoFromRaw(raw) {
   if (activeName) {
     return { name: activeName, handle: activeHandle, avatar: activeAvatar };
   }
-  return { name: selectedName, handle: selectedHandle, avatar: selectedAvatar };
+  if (selectedName) {
+    return { name: selectedName, handle: selectedHandle, avatar: selectedAvatar };
+  }
+  return { name: firstName, handle: firstHandle, avatar: firstAvatar };
 }
 
 async function fetchIdentityFromYouTubeWebHtml(cookieStr) {
@@ -3394,7 +3454,223 @@ async function fetchIdentityFromYouTubeWebHtml(cookieStr) {
   return { name: '', handle: '', avatar: '' };
 }
 
-async function fetchActiveAccountIdentity(yt, cookieStr = '') {
+
+
+async function executeDirectOAuthTvPost(endpoint, payload, accessToken, profile) {
+  const tok = String(accessToken || '').trim();
+  if (!tok) return null;
+  const lang = profile?.lang || 'it';
+  const region = profile?.region || 'IT';
+  const ep = String(endpoint || '/browse').startsWith('/') ? endpoint : `/${endpoint}`;
+  const url = `https://www.youtube.com/youtubei/v1${ep}?prettyPrint=false`;
+  const body = {
+    context: {
+      client: {
+        clientName: 'TVHTML5',
+        clientVersion: '7.20250219.16.00',
+        hl: lang,
+        gl: region,
+        utcOffsetMinutes: 60,
+      },
+    },
+    ...(payload || {}),
+  };
+  const resp = await scenaFetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: `Bearer ${tok}`,
+      'X-Goog-AuthUser': '0',
+      'X-Youtube-Client-Name': '7',
+      'X-Youtube-Client-Version': '7.20250219.16.00',
+    },
+    body: JSON.stringify(body),
+  });
+  if (!resp.ok) return null;
+  return resp.json();
+}
+
+async function fetchOAuthProfileFromGoogle(accessToken) {
+  const tok = String(accessToken || '').trim();
+  if (!tok) return { name: '', handle: '', avatar: '' };
+  const headers = { Authorization: `Bearer ${tok}`, Accept: 'application/json' };
+  let name = '';
+  let handle = '';
+  let avatar = '';
+
+  // 1) YouTube Data API v3 channels?mine=true (nome canale, handle e foto profilo YouTube)
+  try {
+    const r = await scenaFetch(
+      'https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true',
+      { headers }
+    );
+    if (r.ok) {
+      const js = await r.json();
+      const ch = Array.isArray(js?.items) ? js.items[0] : null;
+      const sn = ch?.snippet || {};
+      if (sn.title) name = cleanText(sn.title);
+      if (sn.customUrl) handle = cleanText(sn.customUrl);
+      avatar =
+        sn.thumbnails?.high?.url ||
+        sn.thumbnails?.medium?.url ||
+        sn.thumbnails?.default?.url ||
+        '';
+    }
+  } catch (_) {}
+
+  // 2) Google OAuth2 userinfo fallback (nome + foto account Google)
+  if (!name || !avatar) {
+    try {
+      const r2 = await scenaFetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers });
+      if (r2.ok) {
+        const u = await r2.json();
+        if (!name && (u?.name || u?.given_name)) name = cleanText(u.name || u.given_name);
+        if (!avatar && u?.picture) avatar = String(u.picture);
+      }
+    } catch (_) {}
+  }
+
+  return { name, handle, avatar };
+}
+
+async function fetchOAuthSubscriptionsFromGoogle(accessToken) {
+  const tok = String(accessToken || '').trim();
+  if (!tok) return [];
+  const headers = { Authorization: `Bearer ${tok}`, Accept: 'application/json' };
+  const out = [];
+  const seen = new Set();
+  let pageToken = '';
+
+  for (let page = 0; page < 5; page += 1) {
+    try {
+      const qs = new URLSearchParams({
+        part: 'snippet',
+        mine: 'true',
+        maxResults: '50',
+      });
+      if (pageToken) qs.set('pageToken', pageToken);
+      const r = await scenaFetch(
+        `https://www.googleapis.com/youtube/v3/subscriptions?${qs.toString()}`,
+        { headers }
+      );
+      if (!r.ok) break;
+      const js = await r.json();
+      const items = Array.isArray(js?.items) ? js.items : [];
+      for (const it of items) {
+        const sn = it?.snippet || {};
+        const cid = String(sn?.resourceId?.channelId || '').trim();
+        if (!cid || seen.has(cid)) continue;
+        seen.add(cid);
+        out.push({
+          id: cid,
+          name: cleanText(sn.title || cid),
+          handle: '',
+          avatar_url:
+            sn.thumbnails?.medium?.url ||
+            sn.thumbnails?.default?.url ||
+            sn.thumbnails?.high?.url ||
+            '',
+          subscribers_text: '',
+          description: cleanText(sn.description || ''),
+          added_at: Date.now(),
+        });
+      }
+      pageToken = String(js?.nextPageToken || '').trim();
+      if (!pageToken) break;
+    } catch (_) {
+      break;
+    }
+  }
+  return out;
+}
+
+async function fetchAgeBypassPlayerDirect(videoId, lang = 'it', region = 'IT') {
+  const clients = [
+    {
+      clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+      clientVersion: '2.0',
+      clientScreen: 'EMBED',
+      thirdParty: { embedUrl: 'https://www.youtube.com/' },
+    },
+    {
+      clientName: 'ANDROID_VR',
+      clientVersion: '1.60.19',
+      androidSdkVersion: 32,
+      osName: 'Android',
+      osVersion: '12',
+    },
+  ];
+  for (const cl of clients) {
+    try {
+      const body = {
+        videoId,
+        contentCheckOk: true,
+        racyCheckOk: true,
+        context: {
+          client: {
+            hl: lang,
+            gl: region,
+            ...cl,
+          },
+          ...(cl.thirdParty ? { thirdParty: cl.thirdParty } : {}),
+        },
+      };
+      const resp = await scenaFetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+      if (!resp.ok) continue;
+      const data = await resp.json();
+      const sd = data?.streamingData;
+      const hasHls = Boolean(sd?.hlsManifestUrl);
+      const fmts = Array.isArray(sd?.formats) ? sd.formats.filter((f) => f && f.url) : [];
+      const afmts = Array.isArray(sd?.adaptiveFormats) ? sd.adaptiveFormats.filter((f) => f && f.url) : [];
+      if (hasHls || fmts.length > 0 || afmts.length > 0) {
+        return {
+          playability_status: {
+            status: data?.playabilityStatus?.status || 'OK',
+            reason: data?.playabilityStatus?.reason || '',
+          },
+          basic_info: {
+            title: data?.videoDetails?.title || '',
+            author: data?.videoDetails?.author || '',
+            channel_id: data?.videoDetails?.channelId || '',
+            short_description: data?.videoDetails?.shortDescription || '',
+            duration: Number(data?.videoDetails?.lengthSeconds || 0) || 0,
+            view_count: Number(data?.videoDetails?.viewCount || 0) || 0,
+            is_live: Boolean(data?.videoDetails?.isLiveContent),
+            thumbnail: data?.videoDetails?.thumbnail?.thumbnails || [],
+          },
+          streaming_data: {
+            hls_manifest_url: sd?.hlsManifestUrl || '',
+            formats: fmts.map((f) => ({
+              ...f,
+              mime_type: f.mimeType || f.mime_type || '',
+              quality_label: f.qualityLabel || f.quality_label || '',
+              has_video: Boolean(f.width || /video\//i.test(f.mimeType || '')),
+              has_audio: Boolean(f.audioChannels || /audio\//i.test(f.mimeType || '') || f.audioQuality),
+            })),
+            adaptive_formats: afmts.map((f) => ({
+              ...f,
+              mime_type: f.mimeType || f.mime_type || '',
+              quality_label: f.qualityLabel || f.quality_label || '',
+              has_video: Boolean(f.width || /video\//i.test(f.mimeType || '')),
+              has_audio: Boolean(f.audioChannels || /audio\//i.test(f.mimeType || '') || f.audioQuality),
+            })),
+          },
+        };
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
+async function fetchActiveAccountIdentity(yt, cookieStr = '', accessToken = '') {
   let best = { name: '', handle: '', avatar: '' };
   const merge = (cand) => {
     if (!cand) return;
@@ -3402,6 +3678,44 @@ async function fetchActiveAccountIdentity(yt, cookieStr = '') {
     if (!best.handle && cand.handle) best.handle = cand.handle;
     if (!best.avatar && cand.avatar) best.avatar = cand.avatar;
   };
+
+  const storeToken = accessToken || loadStore()?.auth?.credentials?.access_token || '';
+  if (storeToken && !cookieStr) {
+    const profile = getRegionProfile(loadStore()?.settings?.region);
+    try {
+      const directAcc = await executeDirectOAuthTvPost('/account/accounts_list', {}, storeToken, profile);
+      if (directAcc) {
+        merge(extractAccountInfoFromRaw(directAcc));
+        if (best.name && best.avatar) return best;
+      }
+    } catch (_) {}
+    try {
+      const directMenu = await executeDirectOAuthTvPost('/account/account_menu', {}, storeToken, profile);
+      if (directMenu) {
+        merge(extractAccountInfoFromRaw(directMenu));
+        if (best.name && best.avatar) return best;
+      }
+    } catch (_) {}
+    try {
+      merge(await fetchOAuthProfileFromGoogle(storeToken));
+      if (best.name && best.avatar) return best;
+    } catch (_) {}
+    try {
+      const listResp = await yt.actions.execute('/account/accounts_list', { client: 'TV' });
+      merge(extractAccountInfoFromRaw(listResp?.data || listResp));
+      if (best.name && best.avatar) return best;
+    } catch (_) {}
+    try {
+      const listResp2 = await yt.actions.execute('/account/accounts_list', {});
+      merge(extractAccountInfoFromRaw(listResp2?.data || listResp2));
+      if (best.name && best.avatar) return best;
+    } catch (_) {}
+    try {
+      const accInfo = await yt.account.getInfo();
+      merge(extractAccountInfoFromRaw(accInfo?.page || accInfo));
+      if (best.name && best.avatar) return best;
+    } catch (_) {}
+  }
 
   // 1) InnerTube /browse FEyou ("Tu"): mostra SEMPRE e SOLO il canale YouTube realmente attivo!
   try {
@@ -3654,7 +3968,7 @@ async function startDeviceAuth() {
           let accountHandle = '';
           let accountAvatar = '';
           try {
-            const info = await fetchActiveAccountIdentity(yt);
+            const info = await fetchActiveAccountIdentity(yt, '', credentials?.access_token || '');
             if (info.name) accountName = info.name;
             accountHandle = info.handle || '';
             accountAvatar = info.avatar || '';
@@ -3748,6 +4062,8 @@ function logoutAuth() {
     account_handle: '',
     account_avatar: '',
   };
+  store.subscriptions = [];
+  store.account_subscriptions = [];
   saveStore(store);
   resetInnertube();
   subFeedCache.clear();
@@ -3857,6 +4173,24 @@ async function syncAccountSubscriptions() {
         }
       }
     };
+
+    if (hasOAuthAuth(store) && store.auth?.credentials?.access_token) {
+      const tok = String(store.auth.credentials.access_token).trim();
+      const profile = getRegionProfile(store.settings?.region);
+      for (const bid of ['FEchannels', 'FEsubscriptions']) {
+        if (collected.length >= 20) break;
+        try {
+          const directSub = await executeDirectOAuthTvPost('/browse', { browseId: bid }, tok, profile);
+          if (directSub) addList(extractChannelsFromRawJson(directSub));
+        } catch (_) {}
+      }
+      if (collected.length === 0) {
+        try {
+          const apiSubs = await fetchOAuthSubscriptionsFromGoogle(tok);
+          addList(apiSubs);
+        } catch (_) {}
+      }
+    }
 
     for (const browseId of ['FEchannels', 'FEsubscriptions']) {
       if (collected.length >= 20) break;
@@ -5343,7 +5677,7 @@ async function getVideoStream(videoId, _retry = false) {
       if (!info) {
         try {
           const fastYt = await getFastStreamInnertube();
-          for (const fastClient of ['IOS', 'TV']) {
+          for (const fastClient of ['IOS', 'TV', 'TV_EMBEDDED', 'ANDROID_VR']) {
             try {
               const candidate = await fastYt.getBasicInfo(vid, fastClient);
               const sd = candidate?.streaming_data;
@@ -5374,7 +5708,31 @@ async function getVideoStream(videoId, _retry = false) {
         (Array.isArray(info?.streaming_data?.formats) && info.streaming_data.formats.some((f) => f && f.url)) ||
         (Array.isArray(info?.streaming_data?.adaptive_formats) && info.streaming_data.adaptive_formats.some((f) => f && f.url))
     );
-    if (!hasFastStream) {
+    const fastStatus = String(info?.playability_status?.status || '').toUpperCase();
+    const fastReason = String(info?.playability_status?.reason || '');
+    const fastLooksAgeBlocked = Boolean(
+      fastStatus === 'LOGIN_REQUIRED' ||
+        fastStatus === 'AGE_CHECK_REQUIRED' ||
+        /age|età|18|inappropriate|inappropriat|accedi per confermare|sign in to confirm/i.test(fastReason)
+    );
+
+    if ((!hasFastStream || fastLooksAgeBlocked) && !store.settings?.useEmbedFallback) {
+      try {
+        const profile = getRegionProfile(store.settings?.region);
+        const directBypass = await fetchAgeBypassPlayerDirect(vid, profile.lang || 'it', profile.region || 'IT');
+        if (directBypass) {
+          info = directBypass;
+        }
+      } catch (_) {}
+    }
+
+    const hasBypassStream = Boolean(
+      info?.streaming_data?.hls_manifest_url ||
+        (Array.isArray(info?.streaming_data?.formats) && info.streaming_data.formats.some((f) => f && f.url)) ||
+        (Array.isArray(info?.streaming_data?.adaptive_formats) && info.streaming_data.adaptive_formats.some((f) => f && f.url))
+    );
+
+    if (!hasBypassStream) {
       try {
         const fullYt = await getInnertube({ withPlayer: !store.settings?.useEmbedFallback });
         yt = fullYt;

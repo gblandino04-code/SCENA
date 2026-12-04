@@ -1,5 +1,24 @@
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, BellRing, Check, Pin, PinOff, Play, Radio, RefreshCw, RotateCcw, Star, Trash2, Users } from 'lucide-react';
+import {
+  Bell,
+  BellRing,
+  Check,
+  CheckCheck,
+  ChevronDown,
+  ChevronUp,
+  Minus,
+  MoreHorizontal,
+  Pin,
+  Play,
+  Plus,
+  Radio,
+  RefreshCw,
+  RotateCcw,
+  Star,
+  Trash2,
+  Users,
+} from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { buildPlayerUrl } from '@/modules/player';
 import { scenaClient } from '@/shared/api-client/scenaClient';
@@ -48,6 +67,13 @@ function matchesTab(item: IBookmarkItem, tab: BookmarkFilterTab): boolean {
   return true;
 }
 
+function getCategoryLabel(item: IBookmarkItem, isTv: boolean): string {
+  if (item.source === 'movies_tv') {
+    return isTv ? 'Serie TV' : 'Film';
+  }
+  return getSourceLabel(item.source);
+}
+
 export function BookmarksPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -58,7 +84,33 @@ export function BookmarksPage() {
   const setActiveTab = useBookmarksUiStore((s) => s.setActiveTab);
 
   const { data, isLoading, error, refetch } = useBookmarks();
-  const { upsert, remove, togglePin, checkNow, markSeen, updateWatched, setWatchedState } = useBookmarkMutations();
+  const { upsert, remove, togglePin, reorderPinned, checkNow, markSeen, updateWatched, setWatchedState } = useBookmarkMutations();
+  const [editingPinned, setEditingPinned] = useState(false);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-bm-menu-root="true"]')) return;
+      setOpenMenuId(null);
+      setConfirmRemoveId(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenMenuId(null);
+        setConfirmRemoveId(null);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openMenuId]);
 
   const twitchFavsQuery = useQuery({
     queryKey: ['twitch', 'favorites'],
@@ -113,14 +165,23 @@ export function BookmarksPage() {
       return true;
     })
     .sort((a, b) => {
-      const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
-      if (pinDiff !== 0) return pinDiff;
+      const aPin = Boolean(a.pinned);
+      const bPin = Boolean(b.pinned);
+      if (aPin !== bPin) return bPin ? 1 : -1;
+      if (aPin && bPin) {
+        const ao = a.pin_order && a.pin_order > 0 ? a.pin_order : 999999;
+        const bo = b.pin_order && b.pin_order > 0 ? b.pin_order : 999999;
+        if (ao !== bo) return ao - bo;
+        return (a.created_at || 0) - (b.created_at || 0);
+      }
       const notifDiff = Number(Boolean(b.notify_new_release)) - Number(Boolean(a.notify_new_release));
       if (notifDiff !== 0) return notifDiff;
       const relDiff = Number(Boolean(b.has_new_release)) - Number(Boolean(a.has_new_release));
       if (relDiff !== 0) return relDiff;
       return (b.updated_at || b.created_at || 0) - (a.updated_at || a.created_at || 0);
     });
+
+  const pinnedFiltered = filtered.filter((x) => Boolean(x.pinned));
 
   const handleWatchStreamer = (stream: ITwitchStreamCard) => {
     navigate(
@@ -153,7 +214,6 @@ export function BookmarksPage() {
       };
     }
 
-    // Primo episodio non visto: es. S2 5/6 -> episodio 6
     const nextUnseenEp =
       knownEps > 0
         ? watchedEps < knownEps
@@ -163,7 +223,6 @@ export function BookmarksPage() {
           ? watchedEps + 1
           : 1;
 
-    // Se l'utente ha gia iniziato proprio questo episodio (es. S2 E6 a 3:00), riprendi da quel minutaggio!
     const epKey = `s${trackedSeason}:e${nextUnseenEp}`;
     const epProg = item.episode_progress?.[epKey];
     const isSameAsCurrent =
@@ -267,6 +326,14 @@ export function BookmarksPage() {
             </button>
           );
         })}
+        <button
+          type="button"
+          className={`${styles.editPinnedBtn} ${editingPinned ? styles.editPinnedBtnActive : ''}`}
+          onClick={() => setEditingPinned((v) => !v)}
+          title="Riordina i contenuti pinnati"
+        >
+          {editingPinned ? 'Fine' : 'Modifica'}
+        </button>
       </div>
 
       {remove.error ? (
@@ -383,15 +450,15 @@ export function BookmarksPage() {
           />
         )
       ) : (
-        <div className={styles.list}>
+        <div className={styles.list} ref={listRef}>
           {filtered.map((item) => {
             const progressText =
               item.progress_label || (item.progress_sec > 0 ? formatDuration(item.progress_sec) : '');
             const coverClass = item.aspect === '2:3' ? styles.cover2x3 : styles.cover16x9;
             const isTv = isTvBookmark(item);
             const showEpTracker = item.source === 'anime' || isTv;
+            const canTrack = item.source === 'movies_tv' || item.source === 'anime';
 
-            // Costruisce SOLO le stagioni reali (nessuna stagione +1 inventata!)
             const seasonsInfo = Array.isArray(item.seasons_info) ? item.seasons_info : [];
             const rawTracked = Math.max(1, item.tracked_season || Number(item.extra?.seasonNumber || 1) || 1);
             const validSeasonNums = seasonsInfo.map((s) => s.number);
@@ -406,15 +473,19 @@ export function BookmarksPage() {
                   : validSeasonNums[validSeasonNums.length - 1]
                 : Math.min(rawTracked, maxRealSeason);
 
+            const totalSeasons = seasonsInfo.length > 0 ? seasonsInfo.length : maxRealSeason;
             const seasonOptions: Array<{ number: number; label: string }> =
               seasonsInfo.length > 0
                 ? seasonsInfo.map((s) => ({
                   number: s.number,
-                  label: s.episodes_count > 0 ? `Stagione ${s.number} (${s.episodes_count} ep.)` : `Stagione ${s.number}`,
+                  label:
+                    s.episodes_count > 0
+                      ? `Stagione ${s.number} di ${totalSeasons} (${s.episodes_count} ep.)`
+                      : `Stagione ${s.number} di ${totalSeasons}`,
                 }))
                 : Array.from({ length: maxRealSeason }, (_, idx) => ({
                   number: idx + 1,
-                  label: `Stagione ${idx + 1}`,
+                  label: totalSeasons > 1 ? `Stagione ${idx + 1} di ${totalSeasons}` : `Stagione ${idx + 1}`,
                 }));
 
             const knownEps = Math.max(0, item.known_episodes || 0);
@@ -423,8 +494,13 @@ export function BookmarksPage() {
               typeof item.unseen_episodes === 'number'
                 ? Math.max(0, item.unseen_episodes)
                 : Math.max(0, knownEps - watchedEps);
+            const epProgressPct = knownEps > 0 ? Math.min(100, Math.max(0, (watchedEps / knownEps) * 100)) : 0;
+
             const isPinned = Boolean(item.pinned);
             const isWatched = isWatchedBookmark(item);
+            const isMenuOpen = openMenuId === item.id;
+            const isConfirmingRemove = confirmRemoveId === item.id;
+
             const nextInfo = resolveNextEpisodeInfo(item);
             const watchBtnLabel = isWatched
               ? 'Riguarda'
@@ -442,179 +518,295 @@ export function BookmarksPage() {
                   ? `Riprendi (${formatDuration(nextInfo.startPosSec)})`
                   : 'Guarda';
 
+            const trackingStatusLabel =
+              item.series_status === 'completed'
+                ? 'Conclusa'
+                : item.is_upcoming
+                  ? 'In uscita'
+                  : 'In corso';
+
+            const trackingStatusClass =
+              item.series_status === 'completed'
+                ? styles.metaStatusMuted
+                : item.is_upcoming
+                  ? styles.metaStatusUpcoming
+                  : styles.metaStatusLive;
+
+            const epStatusText =
+              unseenEps > 0
+                ? `+${unseenEps} da vedere`
+                : knownEps > 0 && (item.series_status === 'ongoing' || item.is_ongoing)
+                  ? 'In attesa di nuovi episodi'
+                  : knownEps > 0 && watchedEps >= knownEps
+                    ? 'Completato'
+                    : '0 nuovi';
+
+            const pinIdx = isPinned ? pinnedFiltered.findIndex((x) => x.id === item.id) : -1;
+            const canMoveUp = isPinned && pinIdx > 0;
+            const canMoveDown = isPinned && pinIdx >= 0 && pinIdx < pinnedFiltered.length - 1;
+
             return (
-              <article key={item.id} className={`ft-card ${styles.row} ${isPinned ? styles.rowPinned : ''}`}>
-                <div className={styles.rowLeft}>
+              <article
+                key={item.id}
+                className={`${styles.row} ${isPinned ? styles.rowPinned : ''} ${isMenuOpen ? styles.rowMenuOpen : ''}`}
+              >
+                <div className={styles.mediaCluster}>
+                  {editingPinned && isPinned ? (
+                    <div className={styles.pinOrderControls}>
+                      <button
+                        type="button"
+                        className={styles.pinOrderBtn}
+                        disabled={!canMoveUp || reorderPinned.isPending}
+                        onClick={() => reorderPinned.mutate({ id: item.id, direction: 'up' })}
+                        title="Sposta in alto"
+                        aria-label={`Sposta ${item.title} in alto`}
+                      >
+                        <ChevronUp size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.pinOrderBtn}
+                        disabled={!canMoveDown || reorderPinned.isPending}
+                        onClick={() => reorderPinned.mutate({ id: item.id, direction: 'down' })}
+                        title="Sposta in basso"
+                        aria-label={`Sposta ${item.title} in basso`}
+                      >
+                        <ChevronDown size={15} />
+                      </button>
+                    </div>
+                  ) : null}
+
                   {item.cover_url ? (
                     <img className={coverClass} src={item.cover_url} alt={item.title} loading="lazy" />
                   ) : (
                     <div className={`${coverClass} ${styles.coverFallback}`}>{getSourceLabel(item.source)}</div>
                   )}
+                </div>
 
-                  <div className={styles.info}>
-                    <div className={styles.titleRow}>
-                      <span className={styles.title} title={item.title}>
-                        {item.title}
-                      </span>
-                      {isPinned ? (
-                        <span className={styles.pinnedPill}>
-                          <Pin size={10} />
-                          Fissato
-                        </span>
-                      ) : null}
-                      {item.has_new_release && item.release_badge ? (
-                        <span className={styles.releaseBadge}>{item.release_badge}</span>
-                      ) : null}
-                      {item.track_releases ? (
+                <div className={styles.info}>
+                  <div className={styles.titleRow} title={item.title}>
+                    {isPinned ? <Pin size={13} className={styles.titlePinIcon} aria-hidden="true" /> : null}
+                    <span className={styles.title}>{item.title}</span>
+                  </div>
+
+                  <div className={styles.meta}>
+                    <span>{getCategoryLabel(item, isTv)}</span>
+
+                    {!showEpTracker && progressText ? (
+                      <>
+                        <span className={styles.metaDot} aria-hidden="true">·</span>
+                        <span>{progressText}</span>
+                      </>
+                    ) : null}
+
+                    {isTv && seasonOptions.length > 1 ? (
+                      <>
+                        <span className={styles.metaDot} aria-hidden="true">·</span>
+                        <select
+                          className={styles.seasonSelect}
+                          value={trackedSeason}
+                          aria-label={`Seleziona stagione per ${item.title}`}
+                          onChange={(e) => {
+                            const nextSeason = Number(e.target.value);
+                            if (Number.isFinite(nextSeason) && nextSeason >= 1) {
+                              updateWatched.mutate({ id: item.id, season: nextSeason });
+                            }
+                          }}
+                        >
+                          {seasonOptions.map((opt) => (
+                            <option key={opt.number} value={opt.number}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </>
+                    ) : isTv && totalSeasons === 1 ? (
+                      <>
+                        <span className={styles.metaDot} aria-hidden="true">·</span>
+                        <span>Stagione 1</span>
+                      </>
+                    ) : null}
+
+                    {item.track_releases ? (
+                      <>
+                        <span className={styles.metaDot} aria-hidden="true">·</span>
                         <span
-                          className={styles.trackingPill}
+                          className={trackingStatusClass}
                           title={
                             item.series_status === 'completed'
                               ? 'Serie conclusa — nessuna notifica automatica'
                               : 'Controllo automatico nuove uscite attivo'
                           }
                         >
-                          <BellRing size={11} />
-                          {item.series_status === 'completed'
-                            ? 'Conclusa'
-                            : item.is_upcoming
-                              ? 'In uscita'
-                              : 'In corso'}
+                          <Bell size={12} aria-hidden="true" />
+                          <span>{trackingStatusLabel}</span>
                         </span>
-                      ) : null}
-                    </div>
-                    <p className={styles.meta}>
-                      {getSourceLabel(item.source)}
-                      {progressText ? ` · ${progressText}` : ''}
-                      {isTv && seasonOptions.length > 1
-                        ? ` · Stagione ${trackedSeason} di ${seasonOptions.length}`
-                        : ''}
-                      {showEpTracker && knownEps > 0 ? ` · ${watchedEps}/${knownEps} ep.` : ''}
-                    </p>
-
-                    {showEpTracker ? (
-                      <div className={styles.epTrackerRow}>
-                        {isTv && seasonOptions.length > 1 ? (
-                          <select
-                            className={styles.seasonSelect}
-                            value={trackedSeason}
-                            aria-label={`Seleziona stagione per ${item.title}`}
-                            onChange={(e) => {
-                              const nextSeason = Number(e.target.value);
-                              if (Number.isFinite(nextSeason) && nextSeason >= 1) {
-                                updateWatched.mutate({ id: item.id, season: nextSeason });
-                              }
-                            }}
-                          >
-                            {seasonOptions.map((opt) => (
-                              <option key={opt.number} value={opt.number}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        ) : null}
-                        <span className={styles.epCounterLabel}>
-                          {isTv ? `Stagione ${trackedSeason} · ` : ''}
-                          <strong>
-                            {watchedEps}
-                            {knownEps > 0 ? `/${knownEps}` : ''}
-                          </strong>
-                          {knownEps > 0 ? ' ep.' : ' visti'}
-                        </span>
-                        <span className={unseenEps > 0 ? styles.epStatusNew : styles.epStatusZero}>
-                          {unseenEps > 0
-                            ? `+${unseenEps} da vedere`
-                            : item.series_status === 'ongoing' && knownEps > 0
-                              ? 'In attesa di nuovi episodi'
-                              : '0 nuovi'}
-                        </span>
-                        <div className={styles.epBtnGroup}>
-                          {watchedEps > 0 ? (
-                            <button
-                              type="button"
-                              className={styles.epStepBtn}
-                              onClick={() => updateWatched.mutate({ id: item.id, reset: true })}
-                              title="Reimposta gli episodi visti a 0"
-                            >
-                              Inizio
-                            </button>
-                          ) : null}
-                          <button
-                            type="button"
-                            className={styles.epStepBtn}
-                            onClick={() => updateWatched.mutate({ id: item.id, delta: -1 })}
-                            disabled={watchedEps <= 0}
-                            title="Segna 1 episodio in meno (-1)"
-                          >
-                            -1
-                          </button>
-                          <button
-                            type="button"
-                            className={`${styles.epStepBtn} ${styles.epPlusBtn}`}
-                            onClick={() => updateWatched.mutate({ id: item.id, delta: 1 })}
-                            disabled={knownEps > 0 && watchedEps >= knownEps}
-                            title="Ho visto un episodio (+1)"
-                          >
-                            +1
-                          </button>
-                          {unseenEps > 1 ? (
-                            <button
-                              type="button"
-                              className={styles.epStepBtn}
-                              onClick={() => updateWatched.mutate({ id: item.id, markAll: true })}
-                              title="Segna tutti gli episodi usciti come visti"
-                            >
-                              Tutti visti
-                            </button>
-                          ) : null}
-                        </div>
-                      </div>
+                      </>
                     ) : null}
                   </div>
+
+                  {showEpTracker ? (
+                    <div className={styles.progRow}>
+                      <div className={styles.stepper}>
+                        <button
+                          type="button"
+                          className={styles.stepperBtn}
+                          onClick={() => updateWatched.mutate({ id: item.id, delta: -1 })}
+                          disabled={watchedEps <= 0}
+                          title="Un episodio in meno"
+                          aria-label="Un episodio in meno"
+                        >
+                          <Minus size={14} />
+                        </button>
+                        <b className={styles.stepperValue}>
+                          {watchedEps}
+                          {knownEps > 0 ? `/${knownEps}` : ''}
+                        </b>
+                        <button
+                          type="button"
+                          className={styles.stepperBtn}
+                          onClick={() => updateWatched.mutate({ id: item.id, delta: 1 })}
+                          disabled={knownEps > 0 && watchedEps >= knownEps}
+                          title="Ho visto un episodio"
+                          aria-label="Ho visto un episodio"
+                        >
+                          <Plus size={14} />
+                        </button>
+                      </div>
+
+                      <div className={styles.progressBar} aria-hidden="true">
+                        <span className={styles.progressBarFill} style={{ width: `${epProgressPct}%` }} />
+                      </div>
+
+                      <span className={unseenEps > 0 ? styles.epStatusNew : styles.epStatusMuted}>
+                        {epStatusText}
+                      </span>
+                    </div>
+                  ) : null}
                 </div>
 
                 <div className={styles.actions}>
                   <button
                     type="button"
-                    className={`${styles.pinBtn} ${isPinned ? styles.pinBtnActive : ''}`}
+                    className={`${styles.iconBtn} ${isPinned ? styles.iconBtnActive : ''}`}
                     onClick={() => togglePin.mutate({ id: item.id, pinned: !isPinned })}
-                    title={isPinned ? 'Rimuovi PIN' : 'Fissa in alto (PIN)'}
+                    title={isPinned ? 'Rimuovi PIN' : 'Fissa in alto'}
                     aria-label={isPinned ? 'Rimuovi PIN' : 'Fissa in alto'}
+                    aria-pressed={isPinned}
                   >
-                    {isPinned ? <PinOff size={15} /> : <Pin size={15} />}
+                    <Pin size={16} />
                   </button>
-                  {item.source === 'movies_tv' || item.source === 'anime' ? (
+
+                  {canTrack ? (
                     <button
                       type="button"
-                      className="sc-btn-secondary"
+                      className={`${styles.iconBtn} ${item.track_releases ? styles.iconBtnActive : ''}`}
                       onClick={() => handleToggleTracking(item)}
-                      title={item.track_releases ? 'Disattiva tracking nuove uscite' : 'Attiva tracking nuove uscite'}
+                      title={item.track_releases ? 'Disattiva tracking nuove uscite' : 'Segui nuove uscite'}
+                      aria-label={item.track_releases ? 'Disattiva tracking nuove uscite' : 'Segui nuove uscite'}
+                      aria-pressed={Boolean(item.track_releases)}
                     >
-                      {item.track_releases ? <BellRing size={14} /> : <Bell size={14} />}
-                      {item.track_releases ? 'Tracking' : 'Segui uscite'}
+                      {item.track_releases ? <BellRing size={16} /> : <Bell size={16} />}
                     </button>
                   ) : null}
+
                   <button
                     type="button"
-                    className="sc-btn-secondary"
-                    onClick={() => setWatchedState.mutate({ id: item.id, watchedState: isWatched ? 'in_progress' : 'watched' })}
-                    title={isWatched ? 'Riporta nei contenuti in corso' : 'Segna come Visto (sposta nella scheda Visti)'}
-                    aria-label={isWatched ? 'Riporta in corso' : 'Segna come Visto'}
-                    style={isWatched ? { height: 34, padding: '0 10px', fontSize: 12 } : { height: 34, minWidth: 34, padding: '0 9px', fontWeight: 700 }}
+                    className={`${styles.iconBtn} ${isWatched ? styles.iconBtnDone : ''}`}
+                    onClick={() =>
+                      setWatchedState.mutate({
+                        id: item.id,
+                        watchedState: isWatched ? 'in_progress' : 'watched',
+                      })
+                    }
+                    title={isWatched ? 'Riporta nei contenuti in corso' : 'Segna come visto'}
+                    aria-label={isWatched ? 'Riporta nei contenuti in corso' : 'Segna come visto'}
+                    aria-pressed={isWatched}
                   >
-                    {isWatched ? <><RotateCcw size={13} />Riporta in corso</> : <><Check size={14} />V</>}
+                    <Check size={16} />
                   </button>
-                  <button type="button" className="sc-btn-primary" onClick={() => handleWatch(item)}>
-                    <Play size={14} />
-                    {watchBtnLabel}
-                  </button>
+
+                  <div className={styles.menuWrap} data-bm-menu-root="true">
+                    <button
+                      type="button"
+                      className={`${styles.iconBtn} ${isMenuOpen ? styles.iconBtnOpen : ''}`}
+                      onClick={() => {
+                        setOpenMenuId((prev) => (prev === item.id ? null : item.id));
+                        setConfirmRemoveId(null);
+                      }}
+                      title="Altre azioni"
+                      aria-label="Altre azioni"
+                      aria-haspopup="menu"
+                      aria-expanded={isMenuOpen}
+                    >
+                      <MoreHorizontal size={16} />
+                    </button>
+
+                    {isMenuOpen ? (
+                      <div className={styles.menu} role="menu">
+                        {showEpTracker ? (
+                          <>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className={styles.menuItem}
+                              disabled={knownEps > 0 && watchedEps >= knownEps}
+                              onClick={() => {
+                                updateWatched.mutate({ id: item.id, markAll: true });
+                                setOpenMenuId(null);
+                                setConfirmRemoveId(null);
+                              }}
+                            >
+                              <CheckCheck size={15} />
+                              <span>Segna tutti come visti</span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className={styles.menuItem}
+                              disabled={watchedEps <= 0}
+                              onClick={() => {
+                                updateWatched.mutate({ id: item.id, reset: true });
+                                setOpenMenuId(null);
+                                setConfirmRemoveId(null);
+                              }}
+                            >
+                              <RotateCcw size={15} />
+                              <span>Ricomincia dall&apos;inizio</span>
+                            </button>
+                            <hr className={styles.menuDivider} />
+                          </>
+                        ) : null}
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className={`${styles.menuItem} ${styles.menuItemDanger}`}
+                          onClick={() => {
+                            if (!isConfirmingRemove) {
+                              setConfirmRemoveId(item.id);
+                              return;
+                            }
+                            remove.mutate(item.id);
+                            setOpenMenuId(null);
+                            setConfirmRemoveId(null);
+                          }}
+                        >
+                          <Trash2 size={15} />
+                          <span>{isConfirmingRemove ? 'Conferma rimozione' : 'Rimuovi'}</span>
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+
                   <button
                     type="button"
-                    className="sc-btn-destructive"
-                    onClick={() => remove.mutate(item.id)}
+                    className={styles.goBtn}
+                    onClick={() => handleWatch(item)}
+                    title={watchBtnLabel}
                   >
-                    <Trash2 size={14} />
-                    Rimuovi
+                    <Play size={14} fill="currentColor" />
+                    <span className={styles.goBtnLabel}>{watchBtnLabel}</span>
                   </button>
                 </div>
               </article>

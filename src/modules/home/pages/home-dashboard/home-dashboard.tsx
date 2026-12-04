@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Trash2, X } from 'lucide-react';
 import { useQueries } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { useBookmarks } from '@/modules/bookmarks';
@@ -204,6 +204,22 @@ export function HomePage() {
     });
   };
 
+  const handleClearAllContinue = () => {
+    const nowTs = Math.floor(Date.now() / 1000);
+    setDismissedMap((prev) => {
+      const next = { ...prev };
+      for (const item of continueItems) {
+        next[item.key] = Math.max(item.updatedAt, nowTs);
+      }
+      try {
+        window.localStorage.setItem(HOME_DISMISSED_KEY, JSON.stringify(next));
+      } catch {
+        // ignora errori storage
+      }
+      return next;
+    });
+  };
+
   const installedApps = useMemo(() => {
     const raw = storeOverview?.installed || [];
     return [...raw].sort((a, b) => {
@@ -282,21 +298,30 @@ export function HomePage() {
               ? watchedEps + 1
               : 1;
 
-        if (curEp?.episode && progressSec > 3) {
-          epNum = curEp.episode;
-          epId = curEp.episode_id ?? (extra.episodeId ? Number(extra.episodeId) : undefined);
-        } else if (unseen > 0) {
-          epNum = nextUnseenEp;
-          const epKey = `s${seasonNum || 1}:e${epNum}`;
-          const epProg = bm.episode_progress?.[epKey];
-          progressSec = epProg && !epProg.completed ? epProg.progress_sec : 0;
-          durationSec = epProg?.duration_sec || durationSec;
-          if (curEp?.episode === epNum && curEp.episode_id) {
-            epId = curEp.episode_id;
-          }
+        // Punta sempre all'episodio successivo a quelli visti, ripristinando il minutaggio salvato per quell'episodio
+        epNum = nextUnseenEp;
+        const epKey = `s${seasonNum || 1}:e${epNum}`;
+        const epProg = bm.episode_progress?.[epKey];
+        const isCurSame =
+          curEp &&
+          (curEp.season || seasonNum || 1) === (seasonNum || 1) &&
+          curEp.episode === epNum;
+        if (epProg && !epProg.completed && epProg.progress_sec > 3) {
+          progressSec = epProg.progress_sec;
+          durationSec = epProg.duration_sec || durationSec;
+        } else if (isCurSame && bm.progress_sec > 3) {
+          progressSec = bm.progress_sec;
         } else {
-          epNum = curEp?.episode || hist?.episode_number || (watchedEps > 0 ? watchedEps : 1);
-          epId = curEp?.episode_id ?? hist?.episode_id ?? (extra.episodeId ? Number(extra.episodeId) : undefined);
+          progressSec = 0;
+        }
+        if (isCurSame && curEp?.episode_id) {
+          epId = curEp.episode_id;
+        } else if (
+          Number(extra.seasonNumber || seasonNum || 1) === (seasonNum || 1) &&
+          Number(extra.episodeNumber || 0) === epNum &&
+          extra.episodeId
+        ) {
+          epId = Number(extra.episodeId);
         }
       } else if (hist && histTs > bmTs && hist.progress_sec > 3) {
         progressSec = hist.progress_sec;
@@ -371,7 +396,7 @@ export function HomePage() {
         return !dismissedTs || it.updatedAt > dismissedTs;
       })
       .sort((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, 8);
+      ;
   }, [bookmarksData?.items, historyData?.items, dismissedMap]);
 
   // Recupera i dettagli della stagione corrente per le Serie TV in Continua a guardare (per usare l'anteprima reale dell'episodio!)
@@ -408,6 +433,30 @@ export function HomePage() {
   const handleOpenApp = (mod: IInstalledModule) => {
     const route = resolveModuleRoute(mod) || APP_CARDS_META[mod.id]?.route || '/';
     navigate(route);
+  };
+
+  const resumeScrollRef = useRef<HTMLDivElement | null>(null);
+  const [canScrollResumeLeft, setCanScrollResumeLeft] = useState(false);
+  const [canScrollResumeRight, setCanScrollResumeRight] = useState(false);
+
+  const updateResumeScrollState = useCallback(() => {
+    const el = resumeScrollRef.current;
+    if (!el) return;
+    setCanScrollResumeLeft(el.scrollLeft > 4);
+    setCanScrollResumeRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  useEffect(() => {
+    updateResumeScrollState();
+    window.addEventListener('resize', updateResumeScrollState);
+    return () => window.removeEventListener('resize', updateResumeScrollState);
+  }, [continueItems.length, updateResumeScrollState]);
+
+  const scrollResumeBy = (direction: -1 | 1) => {
+    const el = resumeScrollRef.current;
+    if (!el) return;
+    const step = Math.max(280, Math.round(el.clientWidth * 0.75));
+    el.scrollBy({ left: direction * step, behavior: 'smooth' });
   };
 
   const handleResumeCard = (item: IContinueCardItem) => {
@@ -479,10 +528,39 @@ export function HomePage() {
       {continueItems.length > 0 ? (
         <section className={styles.section} aria-label="Continua a guardare">
           <div className={styles.sectionHeader}>
-            <h2 className={styles.sectionTitle}>Continua a guardare</h2>
+            <div className={styles.sectionTitleGroup}>
+              <h2 className={styles.sectionTitle}>Continua a guardare</h2>
+              <button
+                type="button"
+                className={styles.clearContinueBtn}
+                onClick={handleClearAllContinue}
+                title="Pulisci tutti i contenuti da Continua a guardare (restano nei Bookmark)"
+                aria-label="Pulisci Continua a guardare"
+              >
+                <Trash2 size={13} strokeWidth={2} />
+                <span>Pulisci</span>
+              </button>
+            </div>
           </div>
 
-          <div className={styles.resumeGrid}>
+          <div className={styles.resumeCarouselWrap}>
+            {canScrollResumeLeft ? (
+              <button
+                type="button"
+                className={`${styles.resumeArrowBtn} ${styles.resumeArrowLeft}`}
+                onClick={() => scrollResumeBy(-1)}
+                aria-label="Scorri a sinistra"
+                title="Scorri a sinistra"
+              >
+                <ChevronLeft size={20} strokeWidth={2} />
+              </button>
+            ) : null}
+
+            <div
+              ref={resumeScrollRef}
+              className={styles.resumeGrid}
+              onScroll={updateResumeScrollState}
+            >
             {continueItems.map((item) => {
               const epLabel = item.isEpisodic
                 ? item.isTv
@@ -590,6 +668,19 @@ export function HomePage() {
                 </div>
               );
             })}
+            </div>
+
+            {canScrollResumeRight ? (
+              <button
+                type="button"
+                className={`${styles.resumeArrowBtn} ${styles.resumeArrowRight}`}
+                onClick={() => scrollResumeBy(1)}
+                aria-label="Scorri a destra"
+                title="Scorri a destra"
+              >
+                <ChevronRight size={20} strokeWidth={2} />
+              </button>
+            ) : null}
           </div>
         </section>
       ) : null}
