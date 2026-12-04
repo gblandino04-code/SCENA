@@ -237,5 +237,13 @@ export function useBookmarkMutations() {
     },
   });
 
-  return { upsert, remove, togglePin, checkNow, markSeen, updateWatched, setWatchedState };
+  const reorderPinned = useMutation({
+    mutationFn: ({ id, direction }: { id: string; direction: 'up' | 'down' }) =>
+      scenaClient.reorderPinnedBookmark(id, direction),
+    onSuccess: (res) => {
+      queryClient.setQueryData(bookmarkKeys.list(), res);
+    },
+  });
+
+  return { upsert, remove, togglePin, reorderPinned, checkNow, markSeen, updateWatched, setWatchedState };
 }

@@ -95,6 +95,29 @@ export function AppShell({
   const navigationType = useNavigationType();
 
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState('');
+  const searchFormRef = useRef<HTMLFormElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (paletteOpen) {
+      setPaletteQuery('');
+      window.setTimeout(() => searchInputRef.current?.focus(), 10);
+    } else {
+      setPaletteQuery('');
+    }
+  }, [paletteOpen]);
+
+  useEffect(() => {
+    if (!paletteOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (searchFormRef.current && !searchFormRef.current.contains(e.target as Node)) {
+        setPaletteOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onOutside);
+    return () => document.removeEventListener('mousedown', onOutside);
+  }, [paletteOpen]);
   const [updatesOpen, setUpdatesOpen] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [activeDownloadsCount, setActiveDownloadsCount] = useState(0);
@@ -304,6 +327,7 @@ export function AppShell({
 
   const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (paletteOpen) return;
     const trimmed = searchInput.trim();
     commitSearch(trimmed);
     if (!trimmed) return;
@@ -404,19 +428,46 @@ export function AppShell({
           </nav>
 
           {/* Barra di ricerca centrale */}
-          <form className={styles.searchForm} onSubmit={handleSearchSubmit} role="search">
+          <form
+            ref={searchFormRef}
+            className={styles.searchForm}
+            style={{ position: 'relative' }}
+            onSubmit={handleSearchSubmit}
+            role="search"
+          >
             <input
+              ref={searchInputRef}
               type="search"
               className={styles.searchInput}
-              value={isWpGuest ? '' : searchInput}
+              value={isWpGuest ? '' : paletteOpen ? paletteQuery : searchInput}
               onChange={(e) => {
-                if (!isWpGuest) setSearchInput(e.target.value);
+                if (isWpGuest) return;
+                if (paletteOpen) {
+                  setPaletteQuery(e.target.value);
+                } else {
+                  setSearchInput(e.target.value);
+                }
               }}
               disabled={isWpGuest}
-              placeholder={isWpGuest ? 'Ospite WatchParty — contenuto controllato dal Leader' : searchPlaceholder}
-              aria-label={searchPlaceholder}
+              placeholder={
+                isWpGuest
+                  ? 'Ospite WatchParty — contenuto controllato dal Leader'
+                  : paletteOpen
+                    ? 'Salta a una sezione o cerca ovunque in SCENA…'
+                    : searchPlaceholder
+              }
+              aria-label={paletteOpen ? 'Salta a una sezione o cerca ovunque in SCENA' : searchPlaceholder}
             />
-            {searchInput ? (
+            {paletteOpen ? (
+              <button
+                type="button"
+                className={styles.shortcutBadge}
+                onClick={() => setPaletteOpen(false)}
+                title="Chiudi ricerca rapida (ESC)"
+              >
+                ESC
+              </button>
+            ) : searchInput ? (
               <button
                 type="button"
                 className={styles.searchIconBtn}
@@ -438,6 +489,12 @@ export function AppShell({
             <button type="submit" className={styles.searchIconBtn} aria-label="Cerca">
               <Search size={16} />
             </button>
+
+            <CommandPalette
+              open={paletteOpen}
+              query={paletteQuery}
+              onClose={() => setPaletteOpen(false)}
+            />
           </form>
 
           {/* Lato destro: solo Aggiornamenti / Changelog */}
@@ -727,7 +784,7 @@ export function AppShell({
         </main>
       </div>
 
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+
     </div>
   );
 }

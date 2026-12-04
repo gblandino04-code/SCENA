@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Bookmark,
   Film,
   Home,
   PlaySquare,
-  Search,
   Settings,
   Sparkles,
   Trophy,
@@ -17,6 +16,7 @@ import styles from './CommandPalette.module.css';
 
 interface ICommandPaletteProps {
   open: boolean;
+  query: string;
   onClose: () => void;
 }
 
@@ -28,20 +28,10 @@ interface IPaletteAction {
   run: () => void;
 }
 
-export function CommandPalette({ open, onClose }: ICommandPaletteProps) {
+export function CommandPalette({ open, query, onClose }: ICommandPaletteProps) {
   const navigate = useNavigate();
   const commitSearch = useAppShellStore((s) => s.commitSearch);
-  const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
-  const inputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    if (open) {
-      setQuery('');
-      setActiveIdx(0);
-      window.setTimeout(() => inputRef.current?.focus(), 10);
-    }
-  }, [open]);
 
   const actions = useMemo<IPaletteAction[]>(() => {
     const q = query.trim();
@@ -121,73 +111,63 @@ export function CommandPalette({ open, onClose }: ICommandPaletteProps) {
 
   useEffect(() => {
     setActiveIdx(0);
-  }, [actions.length]);
+  }, [actions.length, open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setActiveIdx((prev) => (actions.length > 0 ? (prev + 1) % actions.length : 0));
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActiveIdx((prev) => (actions.length > 0 ? (prev - 1 + actions.length) % actions.length : 0));
+      } else if (e.key === 'Enter' && actions[activeIdx]) {
+        e.preventDefault();
+        actions[activeIdx].run();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, actions, activeIdx, onClose]);
 
   if (!open) return null;
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      onClose();
-    } else if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      setActiveIdx((prev) => (actions.length > 0 ? (prev + 1) % actions.length : 0));
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setActiveIdx((prev) => (actions.length > 0 ? (prev - 1 + actions.length) % actions.length : 0));
-    } else if (e.key === 'Enter' && actions[activeIdx]) {
-      e.preventDefault();
-      actions[activeIdx].run();
-      onClose();
-    }
-  };
-
   return (
-    <div className={styles.backdrop} onClick={onClose} role="presentation">
-      <div
-        className={styles.dialog}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Ricerca rapida SCENA"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={handleKeyDown}
-      >
-        <div className={styles.inputRow}>
-          <Search size={16} className={styles.itemIcon} />
-          <input
-            ref={inputRef}
-            type="text"
-            className={styles.input}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Salta a una sezione o cerca ovunque in SCENA…"
-          />
-          <span className={styles.escTag}>ESC</span>
-        </div>
-
-        <div className={styles.list}>
-          {actions.map((act, idx) => {
-            const Icon = act.icon;
-            return (
-              <button
-                key={act.id}
-                type="button"
-                className={`${styles.item} ${idx === activeIdx ? styles.itemActive : ''}`}
-                onMouseEnter={() => setActiveIdx(idx)}
-                onClick={() => {
-                  act.run();
-                  onClose();
-                }}
-              >
-                <span className={styles.itemLeft}>
-                  <Icon size={16} className={styles.itemIcon} />
-                  <span className={styles.itemLabel}>{act.label}</span>
-                </span>
-                <span className={styles.itemHint}>{act.hint}</span>
-              </button>
-            );
-          })}
-        </div>
+    <div
+      className={styles.dropdown}
+      role="listbox"
+      aria-label="Ricerca rapida SCENA"
+      onMouseDown={(e) => e.preventDefault()}
+    >
+      <div className={styles.list}>
+        {actions.map((act, idx) => {
+          const Icon = act.icon;
+          return (
+            <button
+              key={act.id}
+              type="button"
+              role="option"
+              aria-selected={idx === activeIdx}
+              className={`${styles.item} ${idx === activeIdx ? styles.itemActive : ''}`}
+              onMouseEnter={() => setActiveIdx(idx)}
+              onClick={() => {
+                act.run();
+                onClose();
+              }}
+            >
+              <span className={styles.itemLeft}>
+                <Icon size={16} className={styles.itemIcon} />
+                <span className={styles.itemLabel}>{act.label}</span>
+              </span>
+              <span className={styles.itemHint}>{act.hint}</span>
+            </button>
+          );
+        })}
       </div>
     </div>
   );

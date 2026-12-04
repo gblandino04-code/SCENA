@@ -87,11 +87,57 @@ const REGION_PROFILES = {
   },
 };
 
+const HOME_DISCOVERY_POOLS = {
+  IT: [
+    ['documentari italia', 'tecnologia recensioni italia'],
+    ['gaming gameplay italia', 'scienza curiosità italia'],
+    ['cinema serie tv recensioni italia', 'podcast interviste italia'],
+    ['sport calcio highlights italia', 'motori auto italia'],
+    ['musica nuova italia', 'intrattenimento comedy italia'],
+    ['informatica programmazione ai italia', 'viaggi vlog cucina italia'],
+    ['storia geopolitica italia', 'esports tornei italia'],
+    ['anime manga recensioni italia', 'misteri crime italia'],
+  ],
+  US: [
+    ['science documentary', 'tech reviews'],
+    ['gaming highlights', 'movie video essay'],
+    ['interesting podcasts', 'space astronomy'],
+    ['sports highlights', 'new music videos'],
+    ['coding programming ai', 'travel food vlog'],
+    ['history documentary', 'comedy sketches'],
+  ],
+  GB: [
+    ['science documentary uk', 'tech reviews uk'],
+    ['gaming uk', 'football highlights uk'],
+    ['cinema video essay', 'interesting podcasts uk'],
+  ],
+  DE: [
+    ['dokumentation deutsch', 'technik tests deutsch'],
+    ['gaming deutsch', 'wissenschaft deutsch'],
+    ['podcast deutsch', 'kino kritik deutsch'],
+  ],
+  FR: [
+    ['documentaire france', 'tech tests france'],
+    ['gaming france', 'science vulgarisation france'],
+    ['podcast france', 'cinéma critique france'],
+  ],
+  ES: [
+    ['documentales español', 'tecnología reviews español'],
+    ['gaming español', 'ciencia curiosidades español'],
+    ['podcast español', 'cine reseñas español'],
+  ],
+  JP: [
+    ['科学 ドキュメンタリー', 'ガジェット レビュー'],
+    ['ゲーム実況 人気', '音楽 最新'],
+  ],
+};
+
 function getRegionProfile(regionCode) {
   const reg = String(regionCode || 'IT').trim().toUpperCase() || 'IT';
   return {
     region: reg,
     ...(REGION_PROFILES[reg] || REGION_PROFILES.US),
+    discoveryPool: HOME_DISCOVERY_POOLS[reg] || HOME_DISCOVERY_POOLS.US,
   };
 }
 
@@ -118,6 +164,13 @@ const rssSubCache = new Map();
 const nativeSubsCache = new Map();
 let accountIdentityRefreshed = false;
 let accountIdentityPromise = null;
+let browserHomeSessionCache = {
+  cookieHash: '',
+  apiKey: '',
+  context: null,
+  visitorData: '',
+  ts: 0,
+};
 
 function resetInnertube() {
   ytBrowsePromise = null;
@@ -134,6 +187,10 @@ function resetInnertube() {
   rssSubCache.clear();
   accountIdentityRefreshed = false;
   accountIdentityPromise = null;
+  if (typeof browserHomeSessionCache === 'object' && browserHomeSessionCache) {
+    browserHomeSessionCache.ts = 0;
+    browserHomeSessionCache.context = null;
+  }
 }
 
 function hasCookieAuth(store) {
@@ -164,18 +221,23 @@ async function scenaFetch(input, init) {
           : String(input || '');
   const method = String(init?.method || (isReqObj ? input.method : '') || 'GET').toUpperCase();
   const hdrs = {};
+  const setHdr = (k, v) => {
+    const low = String(k || '').toLowerCase();
+    for (const existing of Object.keys(hdrs)) {
+      if (existing.toLowerCase() === low && existing !== k) {
+        delete hdrs[existing];
+      }
+    }
+    hdrs[k] = v;
+  };
   const collectHeaders = (rawHeaders) => {
     if (!rawHeaders) return;
     if (typeof rawHeaders.forEach === 'function') {
-      rawHeaders.forEach((v, k) => {
-        hdrs[k] = v;
-      });
+      rawHeaders.forEach((v, k) => setHdr(k, v));
     } else if (Array.isArray(rawHeaders)) {
-      for (const [k, v] of rawHeaders) {
-        hdrs[k] = v;
-      }
+      for (const [k, v] of rawHeaders) setHdr(k, v);
     } else if (typeof rawHeaders === 'object') {
-      Object.assign(hdrs, rawHeaders);
+      for (const [k, v] of Object.entries(rawHeaders)) setHdr(k, v);
     }
   };
   if (isReqObj && input.headers) collectHeaders(input.headers);
@@ -215,6 +277,96 @@ async function scenaFetch(input, init) {
     throw nodeErr;
   } finally {
     clearTimeout(tmr);
+  }
+}
+
+
+function extractCookieValue(cookieStr, name) {
+  const escaped = String(name || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const rx = new RegExp('(?:^|;\\s*)' + escaped + '=([^;]+)');
+  const m = String(cookieStr || '').match(rx);
+  return m && m[1] ? m[1].trim() : '';
+}
+
+function buildYouTubeCookieAuthHeaders(cookieStr, origin = 'https://www.youtube.com') {
+  const cookie = String(cookieStr || '').trim();
+  if (!cookie) return {};
+  const ts = Math.floor(Date.now() / 1000);
+  const hashPart = (scheme, val) => {
+    if (!val) return '';
+    const digest = crypto.createHash('sha1').update(`${ts} ${val} ${origin}`).digest('hex');
+    return `${scheme} ${ts}_${digest}`;
+  };
+  const sapisid = extractCookieValue(cookie, 'SAPISID') || extractCookieValue(cookie, '__Secure-3PAPISID');
+  const p1 = extractCookieValue(cookie, '__Secure-1PAPISID');
+  const p3 = extractCookieValue(cookie, '__Secure-3PAPISID') || sapisid;
+  const authParts = [
+    hashPart('SAPISIDHASH', sapisid),
+    hashPart('SAPISID1PHASH', p1),
+    hashPart('SAPISID3PHASH', p3),
+  ].filter(Boolean);
+
+  return {
+    Cookie: cookie,
+    Origin: origin,
+    'X-Origin': origin,
+    Referer: `${origin}/`,
+    'X-Goog-AuthUser': '0',
+    'X-Youtube-Bootstrap-Logged-In': 'true',
+    ...(authParts.length > 0 ? { Authorization: authParts.join(' ') } : {}),
+  };
+}
+
+async function executeAuthenticatedYouTubePost(yt, endpoint, payload, store) {
+  try {
+    return await yt.actions.execute(endpoint, payload);
+  } catch (primaryErr) {
+    const cookieStr = hasCookieAuth(store) ? String(store.auth.cookie).trim() : '';
+    if (!cookieStr) throw primaryErr;
+
+    const cleanEp = String(endpoint || '').startsWith('/') ? endpoint : `/${endpoint}`;
+    const apiKey = String(yt?.session?.key || '').trim();
+    const qs = apiKey ? `key=${encodeURIComponent(apiKey)}&prettyPrint=false` : 'prettyPrint=false';
+    const url = `https://www.youtube.com/youtubei/v1${cleanEp}?${qs}`;
+    const baseCtx = yt?.session?.context || {
+      client: {
+        clientName: 'WEB',
+        clientVersion: '2.20251201.00.00',
+        hl: store?.settings?.lang || 'it',
+        gl: store?.settings?.region || 'IT',
+      },
+    };
+    const authHdrs = buildYouTubeCookieAuthHeaders(cookieStr, 'https://www.youtube.com');
+    const visitorData = yt?.session?.context?.client?.visitorData;
+    const reqHeaders = {
+      'Content-Type': 'application/json',
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+      'X-YouTube-Client-Name': '1',
+      'X-YouTube-Client-Version': String(baseCtx?.client?.clientVersion || '2.20251201.00.00'),
+      ...(visitorData ? { 'X-Goog-Visitor-Id': String(visitorData) } : {}),
+      ...authHdrs,
+    };
+
+    const res = await scenaFetch(url, {
+      method: 'POST',
+      headers: reqHeaders,
+      body: JSON.stringify({ context: baseCtx, ...payload }),
+    });
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const errJson = await res.json();
+        detail = errJson?.error?.message || '';
+      } catch (_) {}
+      const err = new Error(
+        `Request to ${url} failed with status ${res.status}${detail ? ` (${detail})` : ''}`
+      );
+      err.status = res.status;
+      throw err;
+    }
+    const data = await res.json();
+    return { data };
   }
 }
 
@@ -797,7 +949,7 @@ function normalizeVideo(raw, fallbackAuthor = '', fallbackAuthorId = '', forceSh
       nodeType === 'ShortsVideo' ||
       /^shorts?$/i.test(durText) ||
       tapUrls.includes('/shorts/') ||
-      (!isLive && durSec > 0 && durSec <= 62 && /#shorts?/i.test(title))
+      (!isLive && durSec > 0 && durSec <= 62 && /#shorts?\b/i.test(title))
   );
 
   return {
@@ -930,7 +1082,7 @@ function walkFeedNodes(root, visitor, maxDepth = 8) {
       nextShorts = true;
     } else if (nType === 'RichShelf' || nType === 'Shelf') {
       const shelfTitle = readText(safeGet(node, 'title') || safeGet(node, 'header')?.title);
-      if (/shorts|video brevi/i.test(shelfTitle)) {
+      if (/\bshorts\b|video brevi/i.test(shelfTitle)) {
         nextShorts = true;
       }
     }
@@ -1102,7 +1254,7 @@ function extractVideosFromRawJson(rawRoot, fallbackAuthor = '', fallbackAuthorId
       nextShorts = true;
     } else if (node.richShelfRenderer) {
       const shTitle = readText(node.richShelfRenderer.title);
-      if (/shorts|video brevi/i.test(shTitle)) {
+      if (/\bshorts\b|video brevi/i.test(shTitle)) {
         nextShorts = true;
       }
     }
@@ -1366,6 +1518,433 @@ function extractVideosFromRawJson(rawRoot, fallbackAuthor = '', fallbackAuthorId
 
   walkRaw(rawRoot, 0, false);
   return out;
+}
+
+function extractYtCfgFromHtml(html) {
+  if (!html || typeof html !== 'string') return null;
+  let idx = 0;
+  while (idx >= 0) {
+    idx = html.indexOf('ytcfg.set(', idx);
+    if (idx < 0) break;
+    const obj = extractBalancedJsonAfter(html.slice(idx, idx + 45000), 'ytcfg.set(');
+    if (obj && (obj.INNERTUBE_CONTEXT || obj.INNERTUBE_API_KEY)) {
+      return obj;
+    }
+    idx += 10;
+  }
+  return null;
+}
+
+async function fetchRealBrowserHomeData(cookieStr, profile) {
+  if (!cookieStr) return null;
+  const langHdr = profile?.lang === 'en' ? 'en-US,en;q=0.9' : `${profile?.lang || 'it'}-${profile?.region || 'IT'},${profile?.lang || 'it'};q=0.9,en;q=0.8`;
+  const res = await scenaFetch('https://www.youtube.com/', {
+    method: 'GET',
+    headers: {
+      Cookie: cookieStr,
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+      'Accept-Language': langHdr,
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    },
+  });
+  if (!res || !res.ok) return null;
+  const html = await res.text();
+  if (!html) return null;
+
+  const initData =
+    extractBalancedJsonAfter(html, 'var ytInitialData =') ||
+    extractBalancedJsonAfter(html, 'window["ytInitialData"] =') ||
+    extractBalancedJsonAfter(html, 'ytInitialData =');
+  if (!initData) return null;
+
+  const cfg = extractYtCfgFromHtml(html);
+  const cHash = crypto.createHash('sha1').update(cookieStr).digest('hex').slice(0, 12);
+  if (cfg) {
+    browserHomeSessionCache = {
+      cookieHash: cHash,
+      apiKey: String(cfg.INNERTUBE_API_KEY || ''),
+      context: cfg.INNERTUBE_CONTEXT || null,
+      visitorData: String(cfg.VISITOR_DATA || cfg.INNERTUBE_CONTEXT?.client?.visitorData || ''),
+      ts: Date.now(),
+    };
+  }
+  return initData;
+}
+
+async function fetchRealBrowserContinuation(continuation, cookieStr, yt, store) {
+  if (cookieStr) {
+    const cHash = crypto.createHash('sha1').update(cookieStr).digest('hex').slice(0, 12);
+    const hasFreshCfg =
+      browserHomeSessionCache.cookieHash === cHash &&
+      browserHomeSessionCache.context &&
+      Date.now() - browserHomeSessionCache.ts < 30 * 60 * 1000;
+    if (hasFreshCfg) {
+      try {
+        const qs = browserHomeSessionCache.apiKey
+          ? `key=${encodeURIComponent(browserHomeSessionCache.apiKey)}&prettyPrint=false`
+          : 'prettyPrint=false';
+        const url = `https://www.youtube.com/youtubei/v1/browse?${qs}`;
+        const authHdrs = buildYouTubeCookieAuthHeaders(cookieStr, 'https://www.youtube.com');
+        const reqHeaders = {
+          'Content-Type': 'application/json',
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+          'X-YouTube-Client-Name': '1',
+          'X-YouTube-Client-Version': String(browserHomeSessionCache.context?.client?.clientVersion || '2.20251201.00.00'),
+          ...(browserHomeSessionCache.visitorData ? { 'X-Goog-Visitor-Id': browserHomeSessionCache.visitorData } : {}),
+          ...authHdrs,
+        };
+        const res = await scenaFetch(url, {
+          method: 'POST',
+          headers: reqHeaders,
+          body: JSON.stringify({ context: browserHomeSessionCache.context, continuation }),
+        });
+        if (res && res.ok) {
+          return await res.json();
+        }
+      } catch (_) {}
+    }
+    const resp = await executeAuthenticatedYouTubePost(yt, '/browse', { continuation }, store);
+    return resp?.data || resp;
+  }
+  const resp = await yt.actions.execute('/browse', { continuation });
+  return resp?.data || resp;
+}
+
+async function getRecommendedHome(tab = 'videos', continuation = '', _retry = false, _forceAnon = false) {
+  try {
+    const store = loadStore();
+    const profile = getRegionProfile(store.settings?.region);
+    const yt = await getInnertube({ withPlayer: false, forceAnon: _forceAnon });
+    const t = String(tab || 'videos').toLowerCase();
+    const cont = String(continuation || '').trim();
+
+    if (t === 'posts') {
+      const pRes = await getSubscriptionsFeed('posts', false);
+      return { ...pRes, continuation: '', has_more: false };
+    }
+
+    const pool = profile.discoveryPool || HOME_DISCOVERY_POOLS.US;
+
+    const runDiscoveryPage = async (pageNum, mode) => {
+      const idx = Math.max(0, (pageNum - 1) % pool.length);
+      const queries = pool[idx] || pool[0];
+      const found = [];
+      for (const baseQ of queries) {
+        if (found.length >= 28) break;
+        const q = mode === 'shorts' ? `${baseQ} #shorts` : mode === 'live' ? `${baseQ} live` : baseQ;
+        try {
+          const opts = mode === 'live' ? { type: 'video', features: ['live'] } : { type: 'video' };
+          const res = await yt.search(q, opts);
+          let batch = extractVideosFromFeed(res, '', '', mode === 'shorts');
+          if (batch.length === 0) batch = extractVideosFromRawJson(res?.page || res, '', '', mode === 'shorts');
+          found.push(...batch);
+        } catch (_) {}
+      }
+      if (found.length === 0 && queries[0]) {
+        try {
+          const m = await searchViaYouTubeMusicFallback(yt, queries[0]);
+          found.push(...m);
+        } catch (_) {}
+      }
+      const dedup = [];
+      const seen = new Set();
+      for (const v of found) {
+        if (mode === 'videos' && v.is_short) continue;
+        if (!seen.has(v.id)) {
+          seen.add(v.id);
+          dedup.push(
+            mode === 'shorts'
+              ? { ...v, is_short: true, duration_text: 'SHORT' }
+              : mode === 'live'
+                ? { ...v, is_live: true, duration_text: 'LIVE' }
+                : v
+          );
+        }
+      }
+      const nextNum = pageNum + 1;
+      return {
+        ok: true,
+        tab: mode,
+        region: profile.region,
+        videos: dedup.slice(0, 36),
+        posts: [],
+        continuation: nextNum <= 15 ? `page:${nextNum}` : '',
+        has_more: nextNum <= 15,
+      };
+    };
+
+    // Paginazione sintetica ("page:N") per Carica altri infinito
+    if (cont.startsWith('page:')) {
+      const pageNum = Math.max(1, parseInt(cont.slice(5), 10) || 2);
+      return runDiscoveryPage(pageNum, t);
+    }
+
+    const cookieStr = !_forceAnon && hasCookieAuth(store) ? String(store.auth.cookie).trim() : '';
+
+    // Continuation reale di InnerTube / Browser Home FEwhat_to_watch
+    if (cont) {
+      try {
+        let rawData = null;
+        if (cookieStr) {
+          rawData = await fetchRealBrowserContinuation(cont, cookieStr, yt, store);
+        } else if (!_forceAnon && hasOAuthAuth(store)) {
+          const tok = String(store.auth?.credentials?.access_token || '').trim();
+          if (tok) {
+            rawData = await executeDirectOAuthTvPost('/browse', { continuation: cont }, tok, profile).catch(() => null);
+          }
+          if (!rawData) {
+            const oauthYt = await getOAuthInnertube();
+            const resp = oauthYt
+              ? await oauthYt.actions.execute('/browse', { continuation: cont })
+              : await yt.actions.execute('/browse', { continuation: cont });
+            rawData = resp?.data || resp;
+          }
+        } else {
+          const resp = await yt.actions.execute('/browse', { continuation: cont });
+          rawData = resp?.data || resp;
+        }
+        const vids = extractVideosFromRawJson(rawData, '', '', t === 'shorts');
+        const filtered = [];
+        const seen = new Set();
+        for (const v of vids) {
+          if (t === 'videos' && v.is_short) continue;
+          if (t === 'shorts' && !v.is_short) continue;
+          if (t === 'live' && !v.is_live) continue;
+          if (!seen.has(v.id)) {
+            seen.add(v.id);
+            filtered.push(v);
+          }
+        }
+        const nextCont = findNextContinuationToken(rawData);
+        if (filtered.length > 0) {
+          return {
+            ok: true,
+            tab: t,
+            region: profile.region,
+            videos: filtered.slice(0, 48),
+            posts: [],
+            continuation: nextCont || 'page:2',
+            has_more: true,
+          };
+        }
+      } catch (_) {}
+      return runDiscoveryPage(2, t);
+    }
+
+    // Pagina 1: vera Home di YouTube (identica al browser!) + continuation reale
+    let videos = [];
+    let nextCont = '';
+    let gotRealPersonalizedHome = false;
+
+    // 1) Se loggato con Cookie F12: carica direttamente https://www.youtube.com/ (ytInitialData = identica 1:1 al browser!)
+    if (cookieStr) {
+      try {
+        const initData = await fetchRealBrowserHomeData(cookieStr, profile);
+        if (initData) {
+          const webVids = extractVideosFromRawJson(initData);
+          if (webVids.length > 0) {
+            videos = webVids;
+            nextCont = findNextContinuationToken(initData);
+            gotRealPersonalizedHome = true;
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 2) Fallback autenticato Cookie su /browse FEwhat_to_watch con tutti e 3 gli hash SAPISID
+    if (videos.length === 0 && cookieStr) {
+      try {
+        const resp = await executeAuthenticatedYouTubePost(yt, '/browse', { browseId: 'FEwhat_to_watch' }, store);
+        const rawData = resp?.data || resp;
+        const rawVids = extractVideosFromRawJson(rawData);
+        if (rawVids.length > 0) {
+          videos = rawVids;
+          nextCont = findNextContinuationToken(rawData);
+          gotRealPersonalizedHome = true;
+        }
+      } catch (_) {}
+    }
+
+    // 3) Se loggato con OAuth TV (codice dispositivo): chiama direttamente InnerTube TV autenticato con Bearer token!
+    if (videos.length === 0 && !_forceAnon && hasOAuthAuth(store)) {
+      const tok = String(store.auth?.credentials?.access_token || '').trim();
+      if (tok) {
+        try {
+          const directHome = await executeDirectOAuthTvPost(
+            '/browse',
+            { browseId: 'FEwhat_to_watch' },
+            tok,
+            profile
+          );
+          if (directHome) {
+            const directVids = extractVideosFromRawJson(directHome);
+            if (directVids.length > 0) {
+              videos = directVids;
+              nextCont = findNextContinuationToken(directHome);
+              gotRealPersonalizedHome = true;
+            }
+          }
+        } catch (_) {}
+      }
+    }
+    if (videos.length === 0 && !_forceAnon && hasOAuthAuth(store)) {
+      try {
+        const oauthYt = await getOAuthInnertube();
+        if (oauthYt) {
+          const resp = await oauthYt.actions.execute('/browse', { browseId: 'FEwhat_to_watch' });
+          const rawData = resp?.data || resp;
+          let rawVids = extractVideosFromRawJson(rawData);
+          if (rawVids.length === 0 && ytLibCache?.Mixins?.Feed) {
+            try {
+              const feed = new ytLibCache.Mixins.Feed(oauthYt.actions, resp);
+              rawVids = extractVideosFromFeed(feed);
+            } catch (_) {}
+          }
+          if (rawVids.length === 0) {
+            try {
+              const homeFeed = await oauthYt.getHomeFeed();
+              rawVids = extractVideosFromFeed(homeFeed);
+              if (rawVids.length === 0) rawVids = extractVideosFromRawJson(homeFeed?.page || homeFeed);
+            } catch (_) {}
+          }
+          if (rawVids.length > 0) {
+            videos = rawVids;
+            nextCont = findNextContinuationToken(rawData);
+            gotRealPersonalizedHome = true;
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 4) Fallback standard youtubei.js (anonimo o se i passaggi sopra falliscono)
+    if (videos.length === 0) {
+      try {
+        const resp = await yt.actions.execute('/browse', { browseId: 'FEwhat_to_watch' });
+        const rawData = resp?.data || resp;
+        const rawVids = extractVideosFromRawJson(rawData);
+        let feedVids = [];
+        if (ytLibCache?.Mixins?.Feed) {
+          try {
+            const feed = new ytLibCache.Mixins.Feed(yt.actions, resp);
+            feedVids = extractVideosFromFeed(feed);
+          } catch (_) {}
+        }
+        const feedById = new Map(feedVids.map((v) => [v.id, v]));
+        const merged = rawVids.length > 0 ? rawVids : feedVids;
+        for (const v of merged) {
+          const fv = feedById.get(v.id);
+          videos.push(
+            fv
+              ? {
+                  ...fv,
+                  ...v,
+                  author: v.author || fv.author,
+                  author_id: v.author_id || fv.author_id,
+                  is_short: Boolean(v.is_short || fv.is_short),
+                  is_live: Boolean(v.is_live || fv.is_live),
+                }
+              : v
+          );
+        }
+        nextCont = findNextContinuationToken(rawData);
+      } catch (_) {}
+    }
+
+    if (videos.length === 0) {
+      try {
+        const home = await yt.getHomeFeed();
+        videos = extractVideosFromFeed(home);
+        if (videos.length === 0) videos = extractVideosFromRawJson(home?.page || home);
+        if (!nextCont) nextCont = findNextContinuationToken(home?.page || home);
+      } catch (_) {}
+    }
+
+    const dedup = [];
+    const seen = new Set();
+    const appendFiltered = (list) => {
+      for (const v of list) {
+        if (t === 'videos' && v.is_short) continue;
+        if (t === 'shorts' && !v.is_short) continue;
+        if (t === 'live' && !v.is_live) continue;
+        if (!seen.has(v.id)) {
+          seen.add(v.id);
+          dedup.push(
+            t === 'shorts'
+              ? { ...v, is_short: true, duration_text: 'SHORT' }
+              : t === 'live'
+                ? { ...v, is_live: true, duration_text: 'LIVE' }
+                : v
+          );
+        }
+      }
+    };
+    appendFiltered(videos);
+
+    // Se abbiamo la vera Home personalizzata ma la 1a pagina ha pochi video nella tab scelta, segui 1 continuation REALE (mai mischiare ricerche finte!)
+    if (gotRealPersonalizedHome && dedup.length < 16 && nextCont) {
+      try {
+        let moreRaw = null;
+        if (cookieStr) {
+          moreRaw = await fetchRealBrowserContinuation(nextCont, cookieStr, yt, store);
+        } else if (!_forceAnon && hasOAuthAuth(store)) {
+          const oauthInst = await getOAuthInnertube();
+          if (oauthInst) {
+            const moreResp = await oauthInst.actions.execute('/browse', { continuation: nextCont });
+            moreRaw = moreResp?.data || moreResp || null;
+          }
+        }
+        if (moreRaw) {
+          appendFiltered(extractVideosFromRawJson(moreRaw, '', '', t === 'shorts'));
+          const c2 = findNextContinuationToken(moreRaw);
+          if (c2) nextCont = c2;
+        }
+      } catch (_) {}
+    }
+
+    // Usa la discovery sintetica SOLO se non siamo riusciti a caricare la Home reale (es. anonimo EU senza cookie/cronologia)
+    if (!gotRealPersonalizedHome && dedup.length < 12) {
+      const disc = await runDiscoveryPage(1, t);
+      for (const v of disc.videos || []) {
+        if (!seen.has(v.id)) {
+          seen.add(v.id);
+          dedup.push(v);
+        }
+      }
+      if (!nextCont) nextCont = 'page:2';
+    }
+
+    if (dedup.length === 0 && !_forceAnon && hasCookieAuth(store)) {
+      return getRecommendedHome(tab, continuation, _retry, true);
+    }
+    if (dedup.length === 0 && !_retry) {
+      resetInnertube();
+      return getRecommendedHome(tab, continuation, true, true);
+    }
+
+    return {
+      ok: true,
+      tab: t,
+      region: profile.region,
+      videos: dedup.slice(0, 36),
+      posts: [],
+      continuation: nextCont || 'page:2',
+      has_more: true,
+    };
+  } catch (err) {
+    if (!_forceAnon) return getRecommendedHome(tab, continuation, _retry, true);
+    if (!_retry) {
+      resetInnertube();
+      return getRecommendedHome(tab, continuation, true, true);
+    }
+    return {
+      ok: false,
+      error_code: 'YOUTUBE_HOME_ERROR',
+      message: `Impossibile caricare la Home di YouTube: ${err?.message || String(err)}`,
+      retryable: true,
+    };
+  }
 }
 
 async function getHome(tab = 'videos', _retry = false, _forceAnon = false) {
@@ -2533,9 +3112,13 @@ async function getSubscriptionsFeed(tab = 'videos', force = false) {
 
 // --- Gestione FreeTube Store (Iscrizioni, Playlist, Cronologia, Impostazioni, Importazione FreeTube) ---
 
-async function ensureFreshAccountIdentity() {
+const IDENTITY_SCHEMA_VERSION = 3;
+
+async function ensureFreshAccountIdentity(force = false) {
   const store = loadStore();
-  if (!isUserAuthenticated(store) || accountIdentityRefreshed) return;
+  if (!isUserAuthenticated(store)) return;
+  const needsUpgrade = Number(store.auth?.identity_version || 0) < IDENTITY_SCHEMA_VERSION;
+  if (!force && !needsUpgrade && accountIdentityRefreshed) return;
   if (accountIdentityPromise) {
     await accountIdentityPromise;
     return;
@@ -2545,14 +3128,17 @@ async function ensureFreshAccountIdentity() {
     try {
       const yt = hasCookieAuth(store) ? await getInnertube({ withPlayer: false }) : await getOAuthInnertube();
       if (!yt) return;
-      const info = await fetchActiveAccountIdentity(yt);
-      if (info.name) {
+      const cookieStr = hasCookieAuth(store) ? String(store.auth.cookie).trim() : '';
+      const info = await fetchActiveAccountIdentity(yt, cookieStr);
+      if (info.name || info.avatar) {
         const cur = loadStore();
+        const nameChanged = Boolean(info.name && info.name !== cur.auth?.account_name);
         cur.auth = {
           ...(cur.auth || {}),
-          account_name: info.name,
-          account_handle: info.handle || cur.auth?.account_handle || '',
-          account_avatar: info.avatar || cur.auth?.account_avatar || '',
+          account_name: info.name || cur.auth?.account_name || 'Account YouTube',
+          account_handle: info.handle || (nameChanged ? '' : cur.auth?.account_handle || ''),
+          account_avatar: info.avatar || (nameChanged ? '' : cur.auth?.account_avatar || ''),
+          identity_version: IDENTITY_SCHEMA_VERSION,
         };
         saveStore(cur);
       }
@@ -2660,6 +3246,115 @@ function parseCookieOrTokenInput(rawInput) {
   return { kind: 'cookie', cookie: raw };
 }
 
+function isGenericYouTubeLabel(txt) {
+  const s = cleanText(txt).toLowerCase();
+  if (!s) return true;
+  return /^(tu|you|raccolta|library|home|youtube|account|account youtube|impostazioni|settings|menu account|accedi|sign in|visualizza canale|view channel)$/.test(s);
+}
+
+function extractBalancedJsonAfter(text, marker) {
+  const idx = text.indexOf(marker);
+  if (idx < 0) return null;
+  const start = text.indexOf('{', idx + marker.length);
+  if (start < 0) return null;
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        try {
+          return JSON.parse(text.slice(start, i + 1));
+        } catch (_) {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function extractTopbarAvatarFromRaw(raw) {
+  const btns = raw?.topbar?.desktopTopbarRenderer?.topbarButtons;
+  if (Array.isArray(btns)) {
+    for (const b of btns) {
+      const m = b?.topbarMenuButtonRenderer;
+      if (m && m.avatar) {
+        const url = pickThumbnail(m.avatar, '');
+        if (url) return url;
+      }
+    }
+  }
+  return '';
+}
+
+function extractProfileFromYouPageRaw(raw) {
+  if (!raw || typeof raw !== 'object') return { name: '', handle: '', avatar: '' };
+  let name = '';
+  let handle = '';
+  let avatar = '';
+
+  // 1) pageHeaderRenderer -> pageHeaderViewModel (pagina "Tu" / FEyou di YouTube 2024-2026)
+  const phr = raw?.header?.pageHeaderRenderer;
+  if (phr && typeof phr === 'object') {
+    const vm = phr.content?.pageHeaderViewModel || {};
+    const vmTitle = readText(vm.title?.dynamicTextViewModel?.text || vm.title);
+    const pageTitle = cleanText(phr.pageTitle || '');
+    if (vmTitle && !isGenericYouTubeLabel(vmTitle)) name = vmTitle;
+    else if (pageTitle && !isGenericYouTubeLabel(pageTitle)) name = pageTitle;
+
+    avatar =
+      pickThumbnail(vm.image?.decoratedAvatarViewModel?.avatar?.avatarViewModel?.image, '') ||
+      pickThumbnail(vm.image?.decoratedAvatarViewModel?.avatar, '') ||
+      pickThumbnail(vm.image, '') ||
+      '';
+
+    const rows = vm.metadata?.contentMetadataViewModel?.metadataRows || [];
+    for (const r of rows) {
+      for (const mp of r?.metadataParts || []) {
+        const txt = readText(mp?.text?.content || mp?.text);
+        if (txt && txt.startsWith('@') && !handle) {
+          handle = txt;
+        }
+      }
+    }
+  }
+
+  // 2) c4TabbedHeaderRenderer (layout classico)
+  const c4 = raw?.header?.c4TabbedHeaderRenderer;
+  if (c4 && typeof c4 === 'object') {
+    const c4Title = cleanText(c4.title || '');
+    if (!name && c4Title && !isGenericYouTubeLabel(c4Title)) name = c4Title;
+    if (!avatar) avatar = pickThumbnail(c4.avatar, '');
+  }
+
+  // 3) channelMetadataRenderer
+  const cm = raw?.metadata?.channelMetadataRenderer;
+  if (cm && typeof cm === 'object') {
+    const cmTitle = cleanText(cm.title || '');
+    if (!name && cmTitle && !isGenericYouTubeLabel(cmTitle)) name = cmTitle;
+    if (!avatar) avatar = pickThumbnail(cm.avatar, '');
+  }
+
+  // 4) Topbar avatar dell'account attivo in alto a destra su YouTube
+  const topbarAvatar = extractTopbarAvatarFromRaw(raw);
+  if (!avatar && topbarAvatar) avatar = topbarAvatar;
+
+  return { name, handle, avatar };
+}
+
 function extractAccountInfoFromRaw(raw) {
   let activeName = '';
   let activeHandle = '';
@@ -2667,44 +3362,55 @@ function extractAccountInfoFromRaw(raw) {
   let selectedName = '';
   let selectedHandle = '';
   let selectedAvatar = '';
+  let firstName = '';
+  let firstHandle = '';
+  let firstAvatar = '';
   const visited = new Set();
 
   const walk = (node, depth) => {
-    if (!node || typeof node !== 'object' || depth > 18 || visited.has(node)) return;
+    if (!node || typeof node !== 'object' || depth > 20 || visited.has(node)) return;
     visited.add(node);
     if (Array.isArray(node)) {
       for (const el of node) walk(el, depth + 1);
       return;
     }
 
-    // 1) Header dell'account ATTIVO nel menu YouTube (priorità assoluta, mai altri account secondari!)
+    // 1) Header dell'account ATTIVO nel menu YouTube (priorità assoluta)
     const hdr = node.activeAccountHeaderRenderer;
     if (hdr && typeof hdr === 'object') {
-      activeName = activeName || readText(hdr.accountName);
+      const nm = readText(hdr.accountName);
+      if (nm && !isGenericYouTubeLabel(nm)) activeName = activeName || nm;
       activeHandle = activeHandle || readText(hdr.channelHandle);
       activeAvatar = activeAvatar || pickThumbnail(hdr.accountPhoto, '');
       return;
     }
 
-    // 2) accountItemRenderer: accetta SOLO quello esplicitamente selezionato (isSelected === true)
-    const item = node.accountItemRenderer;
-    if (item && typeof item === 'object') {
-      if (item.isSelected === true && !selectedName) {
-        selectedName = readText(item.accountName);
-        selectedHandle = readText(item.channelHandle || item.accountByline);
-        selectedAvatar = pickThumbnail(item.accountPhoto, '');
-      }
-      return;
+    // 1b) googleAccountHeaderRenderer (YouTube TV OAuth accounts_list)
+    const gHdr = node.googleAccountHeaderRenderer;
+    if (gHdr && typeof gHdr === 'object') {
+      const nm = readText(gHdr.name || gHdr.email);
+      if (nm && !isGenericYouTubeLabel(nm)) firstName = firstName || nm;
+      firstHandle = firstHandle || readText(gHdr.email);
     }
 
-    // 3) Oggetto parsato AccountItem di youtubei.js con is_selected === true
-    if (node.is_selected === true && !selectedName) {
-      const nm = readText(node.account_name || node.name);
-      if (nm) {
-        selectedName = nm;
-        selectedHandle = readText(node.channel_handle || node.handle || '');
-        selectedAvatar = pickThumbnail(node.account_photo || node.avatar || node, '');
+    // 2) accountItemRenderer: priorità a isSelected === true, altrimenti primo account valido (YouTube TV OAuth spesso omette isSelected)
+    const item = node.accountItemRenderer;
+    if (item && typeof item === 'object') {
+      const nm = readText(item.accountName);
+      const hdl = readText(item.channelHandle || item.accountByline);
+      const av = pickThumbnail(item.accountPhoto, '');
+      if (item.isSelected === true && !selectedName) {
+        if (nm && !isGenericYouTubeLabel(nm)) {
+          selectedName = nm;
+          selectedHandle = hdl;
+          selectedAvatar = av;
+        }
+      } else if (!firstName && nm && !isGenericYouTubeLabel(nm)) {
+        firstName = nm;
+        firstHandle = hdl;
+        firstAvatar = av;
       }
+      return;
     }
 
     for (const v of Object.values(node)) {
@@ -2716,39 +3422,344 @@ function extractAccountInfoFromRaw(raw) {
   if (activeName) {
     return { name: activeName, handle: activeHandle, avatar: activeAvatar };
   }
-  return { name: selectedName, handle: selectedHandle, avatar: selectedAvatar };
+  if (selectedName) {
+    return { name: selectedName, handle: selectedHandle, avatar: selectedAvatar };
+  }
+  return { name: firstName, handle: firstHandle, avatar: firstAvatar };
 }
 
-async function fetchActiveAccountIdentity(yt) {
-  // 1) /account/account_menu contiene activeAccountHeaderRenderer del canale realmente attivo
+async function fetchIdentityFromYouTubeWebHtml(cookieStr) {
+  if (!cookieStr) return { name: '', handle: '', avatar: '' };
   try {
-    const menuResp = await yt.actions.execute('/account/account_menu', {});
-    const info = extractAccountInfoFromRaw(menuResp?.data || menuResp);
-    if (info.name) return info;
+    const res = await scenaFetch('https://www.youtube.com/feed/you', {
+      method: 'GET',
+      headers: {
+        Cookie: cookieStr,
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+        'Accept-Language': 'it-IT,it;q=0.9,en;q=0.8',
+      },
+    });
+    if (!res || !res.ok) return { name: '', handle: '', avatar: '' };
+    const html = await res.text();
+    const initData =
+      extractBalancedJsonAfter(html, 'var ytInitialData =') ||
+      extractBalancedJsonAfter(html, 'window["ytInitialData"] =') ||
+      extractBalancedJsonAfter(html, 'ytInitialData =');
+    if (initData) {
+      const prof = extractProfileFromYouPageRaw(initData);
+      if (prof.name || prof.avatar) return prof;
+    }
   } catch (_) {}
+  return { name: '', handle: '', avatar: '' };
+}
 
-  // 2) Fallback: /account/accounts_list cercando ESCLUSIVAMENTE l'account con isSelected/is_selected === true
+
+
+async function executeDirectOAuthTvPost(endpoint, payload, accessToken, profile) {
+  const tok = String(accessToken || '').trim();
+  if (!tok) return null;
+  const lang = profile?.lang || 'it';
+  const region = profile?.region || 'IT';
+  const ep = String(endpoint || '/browse').startsWith('/') ? endpoint : `/${endpoint}`;
+  const url = `https://www.youtube.com/youtubei/v1${ep}?prettyPrint=false`;
+  const body = {
+    context: {
+      client: {
+        clientName: 'TVHTML5',
+        clientVersion: '7.20250219.16.00',
+        hl: lang,
+        gl: region,
+        utcOffsetMinutes: 60,
+      },
+    },
+    ...(payload || {}),
+  };
+  const resp = await scenaFetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: `Bearer ${tok}`,
+      'X-Goog-AuthUser': '0',
+      'X-Youtube-Client-Name': '7',
+      'X-Youtube-Client-Version': '7.20250219.16.00',
+    },
+    body: JSON.stringify(body),
+  });
+  if (!resp.ok) return null;
+  return resp.json();
+}
+
+async function fetchOAuthProfileFromGoogle(accessToken) {
+  const tok = String(accessToken || '').trim();
+  if (!tok) return { name: '', handle: '', avatar: '' };
+  const headers = { Authorization: `Bearer ${tok}`, Accept: 'application/json' };
+  let name = '';
+  let handle = '';
+  let avatar = '';
+
+  // 1) YouTube Data API v3 channels?mine=true (nome canale, handle e foto profilo YouTube)
   try {
-    const acc = await yt.account.getInfo();
-    const fromRaw = extractAccountInfoFromRaw(acc?.page || acc);
-    if (fromRaw.name) return fromRaw;
-    const list = acc?.contents?.contents || acc?.contents || [];
-    if (Array.isArray(list)) {
-      const selected = list.find((item) => item && (item.is_selected === true || item.isSelected === true));
-      if (selected) {
-        const name = readText(selected.account_name || selected.name);
-        if (name) {
-          return {
-            name,
-            handle: readText(selected.channel_handle || selected.handle || ''),
-            avatar: pickThumbnail(selected.account_photo || selected.avatar || selected, ''),
-          };
-        }
-      }
+    const r = await scenaFetch(
+      'https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true',
+      { headers }
+    );
+    if (r.ok) {
+      const js = await r.json();
+      const ch = Array.isArray(js?.items) ? js.items[0] : null;
+      const sn = ch?.snippet || {};
+      if (sn.title) name = cleanText(sn.title);
+      if (sn.customUrl) handle = cleanText(sn.customUrl);
+      avatar =
+        sn.thumbnails?.high?.url ||
+        sn.thumbnails?.medium?.url ||
+        sn.thumbnails?.default?.url ||
+        '';
     }
   } catch (_) {}
 
-  return { name: '', handle: '', avatar: '' };
+  // 2) Google OAuth2 userinfo fallback (nome + foto account Google)
+  if (!name || !avatar) {
+    try {
+      const r2 = await scenaFetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers });
+      if (r2.ok) {
+        const u = await r2.json();
+        if (!name && (u?.name || u?.given_name)) name = cleanText(u.name || u.given_name);
+        if (!avatar && u?.picture) avatar = String(u.picture);
+      }
+    } catch (_) {}
+  }
+
+  return { name, handle, avatar };
+}
+
+async function fetchOAuthSubscriptionsFromGoogle(accessToken) {
+  const tok = String(accessToken || '').trim();
+  if (!tok) return [];
+  const headers = { Authorization: `Bearer ${tok}`, Accept: 'application/json' };
+  const out = [];
+  const seen = new Set();
+  let pageToken = '';
+
+  for (let page = 0; page < 5; page += 1) {
+    try {
+      const qs = new URLSearchParams({
+        part: 'snippet',
+        mine: 'true',
+        maxResults: '50',
+      });
+      if (pageToken) qs.set('pageToken', pageToken);
+      const r = await scenaFetch(
+        `https://www.googleapis.com/youtube/v3/subscriptions?${qs.toString()}`,
+        { headers }
+      );
+      if (!r.ok) break;
+      const js = await r.json();
+      const items = Array.isArray(js?.items) ? js.items : [];
+      for (const it of items) {
+        const sn = it?.snippet || {};
+        const cid = String(sn?.resourceId?.channelId || '').trim();
+        if (!cid || seen.has(cid)) continue;
+        seen.add(cid);
+        out.push({
+          id: cid,
+          name: cleanText(sn.title || cid),
+          handle: '',
+          avatar_url:
+            sn.thumbnails?.medium?.url ||
+            sn.thumbnails?.default?.url ||
+            sn.thumbnails?.high?.url ||
+            '',
+          subscribers_text: '',
+          description: cleanText(sn.description || ''),
+          added_at: Date.now(),
+        });
+      }
+      pageToken = String(js?.nextPageToken || '').trim();
+      if (!pageToken) break;
+    } catch (_) {
+      break;
+    }
+  }
+  return out;
+}
+
+async function fetchAgeBypassPlayerDirect(videoId, lang = 'it', region = 'IT') {
+  const clients = [
+    {
+      clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+      clientVersion: '2.0',
+      clientScreen: 'EMBED',
+      thirdParty: { embedUrl: 'https://www.youtube.com/' },
+    },
+    {
+      clientName: 'ANDROID_VR',
+      clientVersion: '1.60.19',
+      androidSdkVersion: 32,
+      osName: 'Android',
+      osVersion: '12',
+    },
+  ];
+  for (const cl of clients) {
+    try {
+      const body = {
+        videoId,
+        contentCheckOk: true,
+        racyCheckOk: true,
+        context: {
+          client: {
+            hl: lang,
+            gl: region,
+            ...cl,
+          },
+          ...(cl.thirdParty ? { thirdParty: cl.thirdParty } : {}),
+        },
+      };
+      const resp = await scenaFetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+      if (!resp.ok) continue;
+      const data = await resp.json();
+      const sd = data?.streamingData;
+      const hasHls = Boolean(sd?.hlsManifestUrl);
+      const fmts = Array.isArray(sd?.formats) ? sd.formats.filter((f) => f && f.url) : [];
+      const afmts = Array.isArray(sd?.adaptiveFormats) ? sd.adaptiveFormats.filter((f) => f && f.url) : [];
+      if (hasHls || fmts.length > 0 || afmts.length > 0) {
+        return {
+          playability_status: {
+            status: data?.playabilityStatus?.status || 'OK',
+            reason: data?.playabilityStatus?.reason || '',
+          },
+          basic_info: {
+            title: data?.videoDetails?.title || '',
+            author: data?.videoDetails?.author || '',
+            channel_id: data?.videoDetails?.channelId || '',
+            short_description: data?.videoDetails?.shortDescription || '',
+            duration: Number(data?.videoDetails?.lengthSeconds || 0) || 0,
+            view_count: Number(data?.videoDetails?.viewCount || 0) || 0,
+            is_live: Boolean(data?.videoDetails?.isLiveContent),
+            thumbnail: data?.videoDetails?.thumbnail?.thumbnails || [],
+          },
+          streaming_data: {
+            hls_manifest_url: sd?.hlsManifestUrl || '',
+            formats: fmts.map((f) => ({
+              ...f,
+              mime_type: f.mimeType || f.mime_type || '',
+              quality_label: f.qualityLabel || f.quality_label || '',
+              has_video: Boolean(f.width || /video\//i.test(f.mimeType || '')),
+              has_audio: Boolean(f.audioChannels || /audio\//i.test(f.mimeType || '') || f.audioQuality),
+            })),
+            adaptive_formats: afmts.map((f) => ({
+              ...f,
+              mime_type: f.mimeType || f.mime_type || '',
+              quality_label: f.qualityLabel || f.quality_label || '',
+              has_video: Boolean(f.width || /video\//i.test(f.mimeType || '')),
+              has_audio: Boolean(f.audioChannels || /audio\//i.test(f.mimeType || '') || f.audioQuality),
+            })),
+          },
+        };
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
+async function fetchActiveAccountIdentity(yt, cookieStr = '', accessToken = '') {
+  let best = { name: '', handle: '', avatar: '' };
+  const merge = (cand) => {
+    if (!cand) return;
+    if (!best.name && cand.name && !isGenericYouTubeLabel(cand.name)) best.name = cand.name;
+    if (!best.handle && cand.handle) best.handle = cand.handle;
+    if (!best.avatar && cand.avatar) best.avatar = cand.avatar;
+  };
+
+  const storeToken = accessToken || loadStore()?.auth?.credentials?.access_token || '';
+  if (storeToken && !cookieStr) {
+    const profile = getRegionProfile(loadStore()?.settings?.region);
+    try {
+      const directAcc = await executeDirectOAuthTvPost('/account/accounts_list', {}, storeToken, profile);
+      if (directAcc) {
+        merge(extractAccountInfoFromRaw(directAcc));
+        if (best.name && best.avatar) return best;
+      }
+    } catch (_) {}
+    try {
+      const directMenu = await executeDirectOAuthTvPost('/account/account_menu', {}, storeToken, profile);
+      if (directMenu) {
+        merge(extractAccountInfoFromRaw(directMenu));
+        if (best.name && best.avatar) return best;
+      }
+    } catch (_) {}
+    try {
+      merge(await fetchOAuthProfileFromGoogle(storeToken));
+      if (best.name && best.avatar) return best;
+    } catch (_) {}
+    try {
+      const listResp = await yt.actions.execute('/account/accounts_list', { client: 'TV' });
+      merge(extractAccountInfoFromRaw(listResp?.data || listResp));
+      if (best.name && best.avatar) return best;
+    } catch (_) {}
+    try {
+      const listResp2 = await yt.actions.execute('/account/accounts_list', {});
+      merge(extractAccountInfoFromRaw(listResp2?.data || listResp2));
+      if (best.name && best.avatar) return best;
+    } catch (_) {}
+    try {
+      const accInfo = await yt.account.getInfo();
+      merge(extractAccountInfoFromRaw(accInfo?.page || accInfo));
+      if (best.name && best.avatar) return best;
+    } catch (_) {}
+  }
+
+  // 1) InnerTube /browse FEyou ("Tu"): mostra SEMPRE e SOLO il canale YouTube realmente attivo!
+  try {
+    const youResp = await yt.actions.execute('/browse', { browseId: 'FEyou' });
+    merge(extractProfileFromYouPageRaw(youResp?.data || youResp));
+    if (best.name && best.avatar) return best;
+  } catch (_) {}
+
+  // 2) InnerTube /account/account_menu con payload WEB completo -> activeAccountHeaderRenderer
+  try {
+    const menuResp = await yt.actions.execute('/account/account_menu', {
+      deviceTheme: 'DEVICE_THEME_SUPPORTED',
+      userInterfaceTheme: 'USER_INTERFACE_THEME_DARK',
+    });
+    merge(extractAccountInfoFromRaw(menuResp?.data || menuResp));
+    if (best.name && best.avatar) return best;
+  } catch (_) {}
+
+  // 3) HTML diretto https://www.youtube.com/feed/you col Cookie (identico al browser reale!)
+  if (cookieStr) {
+    try {
+      merge(await fetchIdentityFromYouTubeWebHtml(cookieStr));
+      if (best.name && best.avatar) return best;
+    } catch (_) {}
+  }
+
+  // 4) Topbar avatar da FEwhat_to_watch se manca ancora solo l'avatar
+  if (!best.avatar) {
+    try {
+      const homeResp = await yt.actions.execute('/browse', { browseId: 'FEwhat_to_watch' });
+      const av = extractTopbarAvatarFromRaw(homeResp?.data || homeResp);
+      if (av) best.avatar = av;
+    } catch (_) {}
+  }
+
+  // 5) Ultimo fallback solo se ancora nessun nome: accounts_list filtrando ESCLUSIVAMENTE isSelected === true
+  if (!best.name) {
+    try {
+      const acc = await yt.account.getInfo();
+      merge(extractAccountInfoFromRaw(acc?.page || acc));
+    } catch (_) {}
+  }
+
+  return best;
 }
 
 async function loginWithToken(rawInput) {
@@ -2803,7 +3814,7 @@ async function loginWithToken(rawInput) {
       }
 
       try {
-        const info = await fetchActiveAccountIdentity(yt);
+        const info = await fetchActiveAccountIdentity(yt, parsed.cookie);
         accountName = info.name || '';
         accountHandle = info.handle || '';
         accountAvatar = info.avatar || '';
@@ -2839,6 +3850,7 @@ async function loginWithToken(rawInput) {
         account_name: accountName || 'Account YouTube',
         account_handle: accountHandle,
         account_avatar: accountAvatar,
+        identity_version: IDENTITY_SCHEMA_VERSION,
       };
       saveStore(cur);
       resetInnertube();
@@ -2956,7 +3968,7 @@ async function startDeviceAuth() {
           let accountHandle = '';
           let accountAvatar = '';
           try {
-            const info = await fetchActiveAccountIdentity(yt);
+            const info = await fetchActiveAccountIdentity(yt, '', credentials?.access_token || '');
             if (info.name) accountName = info.name;
             accountHandle = info.handle || '';
             accountAvatar = info.avatar || '';
@@ -3050,6 +4062,8 @@ function logoutAuth() {
     account_handle: '',
     account_avatar: '',
   };
+  store.subscriptions = [];
+  store.account_subscriptions = [];
   saveStore(store);
   resetInnertube();
   subFeedCache.clear();
@@ -3139,6 +4153,7 @@ async function syncAccountSubscriptions() {
     if (!yt) {
       return { ok: false, error_code: 'YOUTUBE_AUTH_REQUIRED', message: 'Sessione YouTube non attiva.', retryable: false };
     }
+    await ensureFreshAccountIdentity(true).catch(() => {});
 
     const collected = [];
     const seen = new Set();
@@ -3158,6 +4173,24 @@ async function syncAccountSubscriptions() {
         }
       }
     };
+
+    if (hasOAuthAuth(store) && store.auth?.credentials?.access_token) {
+      const tok = String(store.auth.credentials.access_token).trim();
+      const profile = getRegionProfile(store.settings?.region);
+      for (const bid of ['FEchannels', 'FEsubscriptions']) {
+        if (collected.length >= 20) break;
+        try {
+          const directSub = await executeDirectOAuthTvPost('/browse', { browseId: bid }, tok, profile);
+          if (directSub) addList(extractChannelsFromRawJson(directSub));
+        } catch (_) {}
+      }
+      if (collected.length === 0) {
+        try {
+          const apiSubs = await fetchOAuthSubscriptionsFromGoogle(tok);
+          addList(apiSubs);
+        } catch (_) {}
+      }
+    }
 
     for (const browseId of ['FEchannels', 'FEsubscriptions']) {
       if (collected.length >= 20) break;
@@ -3276,12 +4309,218 @@ function findCreateCommentParams(rawRoot) {
   return params;
 }
 
+function findStringFieldDeep(obj, fieldName, maxDepth = 14) {
+  if (!obj || typeof obj !== 'object') return '';
+  const visited = new Set();
+  const stack = [{ node: obj, depth: 0 }];
+  while (stack.length > 0) {
+    const { node, depth } = stack.pop();
+    if (!node || typeof node !== 'object' || depth > maxDepth || visited.has(node)) continue;
+    visited.add(node);
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i -= 1) {
+        if (node[i] && typeof node[i] === 'object') stack.push({ node: node[i], depth: depth + 1 });
+      }
+      continue;
+    }
+    if (typeof node[fieldName] === 'string' && node[fieldName].trim()) {
+      return node[fieldName].trim();
+    }
+    for (const v of Object.values(node)) {
+      if (v && typeof v === 'object') stack.push({ node: v, depth: depth + 1 });
+    }
+  }
+  return '';
+}
+
+function extractActionCmdFromObject(obj) {
+  if (!obj || typeof obj !== 'object') return '';
+  const visited = new Set();
+  const stack = [{ node: obj, depth: 0 }];
+  while (stack.length > 0) {
+    const { node, depth } = stack.pop();
+    if (!node || typeof node !== 'object' || depth > 14 || visited.has(node)) continue;
+    visited.add(node);
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i -= 1) {
+        if (node[i] && typeof node[i] === 'object') stack.push({ node: node[i], depth: depth + 1 });
+      }
+      continue;
+    }
+    const act = node.performCommentActionEndpoint?.action;
+    if (typeof act === 'string' && act.trim()) return act.trim();
+    for (const v of Object.values(node)) {
+      if (v && typeof v === 'object') stack.push({ node: v, depth: depth + 1 });
+    }
+  }
+  return '';
+}
+
+function extractReplyParamsFromObject(obj) {
+  if (!obj || typeof obj !== 'object') return '';
+  return findStringFieldDeep(obj, 'createReplyParams', 18);
+}
+
+function encodeProtobufVarint(value) {
+  const bytes = [];
+  let v = Number(value) >>> 0;
+  while (v > 0x7f) {
+    bytes.push((v & 0x7f) | 0x80);
+    v >>>= 7;
+  }
+  bytes.push(v & 0x7f);
+  return Buffer.from(bytes);
+}
+
+function encodeProtobufString(fieldNumber, str) {
+  const data = Buffer.from(String(str || ''), 'utf-8');
+  const tag = encodeProtobufVarint((fieldNumber << 3) | 2);
+  const len = encodeProtobufVarint(data.length);
+  return Buffer.concat([tag, len, data]);
+}
+
+function buildCreateReplyParams(videoId, parentCommentId) {
+  const vid = String(videoId || '').trim();
+  const cid = String(parentCommentId || '').trim();
+  if (!vid || !cid) return '';
+  // InnerTube protobuf per /comment/create_comment_reply:
+  // field 2 (string) = videoId, field 4 (string) = parentCommentId, field 6 (varint) = 1
+  const buf = Buffer.concat([
+    encodeProtobufString(2, vid),
+    encodeProtobufString(4, cid),
+    Buffer.from([0x30, 0x01]),
+  ]);
+  return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function extractDeleteActionFromObject(obj) {
+  if (!obj || typeof obj !== 'object') return '';
+  const visited = new Set();
+  const stack = [{ node: obj, depth: 0 }];
+  while (stack.length > 0) {
+    const { node, depth } = stack.pop();
+    if (!node || typeof node !== 'object' || depth > 18 || visited.has(node)) continue;
+    visited.add(node);
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i -= 1) {
+        if (node[i] && typeof node[i] === 'object') stack.push({ node: node[i], depth: depth + 1 });
+      }
+      continue;
+    }
+    const item = node.menuServiceItemRenderer || node.menuNavigationItemRenderer || node.listItemViewModel;
+    if (item && typeof item === 'object') {
+      const iconType = String(
+        item.icon?.iconType ||
+        item.leadingImage?.sources?.[0]?.clientResource?.imageName ||
+        ''
+      ).toUpperCase();
+      const label = (
+        readText(item.text) ||
+        readText(item.title) ||
+        String(item.accessibility?.accessibilityData?.label || '')
+      ).toLowerCase();
+      if (iconType.includes('DELETE') || iconType.includes('TRASH') || /\b(elimina|delete|rimuovi)\b/.test(label)) {
+        const act = extractActionCmdFromObject(item);
+        if (act) return act;
+      }
+    }
+    for (const v of Object.values(node)) {
+      if (v && typeof v === 'object') stack.push({ node: v, depth: depth + 1 });
+    }
+  }
+  return '';
+}
+
 function extractCommentsFromRawJson(rawRoot) {
   const out = [];
-  const seen = new Set();
+  const byId = new Map();
   let totalText = '';
 
+  const toolbarStateByKey = new Map();
+  const surfaceByKey = new Map();
+  const commentSurfaceByKey = new Map();
+  const threadMetaByCommentKey = new Map();
+  const replyParamsAll = [];
+
+  const putKeyVariants = (map, k1, k2, val) => {
+    for (const rawK of [k1, k2]) {
+      const s = String(rawK || '').trim();
+      if (!s) continue;
+      map.set(s, val);
+      try {
+        const dec = decodeURIComponent(s);
+        if (dec && dec !== s) map.set(dec, val);
+      } catch (_) {}
+    }
+  };
+
   const mutations = rawRoot?.frameworkUpdates?.entityBatchUpdate?.mutations;
+  if (Array.isArray(mutations)) {
+    for (const m of mutations) {
+      const ts = m?.payload?.engagementToolbarStateEntityPayload;
+      if (ts && typeof ts === 'object') putKeyVariants(toolbarStateByKey, m.entityKey, ts.key, ts);
+      const surf = m?.payload?.engagementToolbarSurfaceEntityPayload;
+      if (surf && typeof surf === 'object') putKeyVariants(surfaceByKey, m.entityKey, surf.key, surf);
+      const csurf = m?.payload?.commentSurfaceEntityPayload;
+      if (csurf && typeof csurf === 'object') putKeyVariants(commentSurfaceByKey, m.entityKey, csurf.key, csurf);
+    }
+  }
+
+  const visitedRp = new Set();
+  const collectReplyParams = (node, depth) => {
+    if (!node || typeof node !== 'object' || depth > 26 || visitedRp.has(node)) return;
+    visitedRp.add(node);
+    if (Array.isArray(node)) { for (const el of node) collectReplyParams(el, depth + 1); return; }
+    if (typeof node.createReplyParams === 'string' && node.createReplyParams.trim()) {
+      const tok = node.createReplyParams.trim();
+      let decoded = '';
+      try {
+        const norm = tok.replace(/-/g, '+').replace(/_/g, '/');
+        decoded = Buffer.from(norm, 'base64').toString('latin1');
+      } catch (_) {}
+      replyParamsAll.push({ tok, decoded });
+    }
+    for (const v of Object.values(node)) { if (v && typeof v === 'object') collectReplyParams(v, depth + 1); }
+  };
+  collectReplyParams(rawRoot, 0);
+
+  const visitedMeta = new Set();
+  const walkThreads = (node, depth) => {
+    if (!node || typeof node !== 'object' || depth > 24 || visitedMeta.has(node)) return;
+    visitedMeta.add(node);
+    if (Array.isArray(node)) { for (const el of node) walkThreads(el, depth + 1); return; }
+    if (!totalText && node.commentsHeaderRenderer) {
+      totalText = readText(node.commentsHeaderRenderer.countText || node.commentsHeaderRenderer.commentsCount);
+    }
+    const ctr = node.commentThreadRenderer;
+    if (ctr && typeof ctr === 'object') {
+      const cvm = ctr.commentViewModel?.commentViewModel;
+      const cKey = String(cvm?.commentKey || cvm?.commentId || ctr.comment?.commentRenderer?.commentId || '').trim();
+      const cId = String(cvm?.commentId || ctr.comment?.commentRenderer?.commentId || '').trim();
+      let repliesCont = '';
+      for (const rc of ctr.replies?.commentRepliesRenderer?.contents || []) {
+        const tok = rc?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
+        if (tok) { repliesCont = tok; break; }
+      }
+      if (!repliesCont) repliesCont = ctr.replies?.commentRepliesRenderer?.viewReplies?.buttonRenderer?.command?.continuationCommand?.token || '';
+      if (!repliesCont) repliesCont = ctr.replies?.commentRepliesRenderer?.subThreads?.[0]?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token || '';
+      const meta = { repliesCont, surfKey: String(cvm?.toolbarSurfaceKey || ''), cSurfKey: String(cvm?.commentSurfaceKey || ''), stateKey: String(cvm?.toolbarStateKey || ''), commentId: cId };
+      if (cKey) threadMetaByCommentKey.set(cKey, meta);
+      if (cId) threadMetaByCommentKey.set(cId, meta);
+    }
+    const cvmOnly = node.commentViewModel;
+    if (cvmOnly && typeof cvmOnly === 'object' && (cvmOnly.commentId || cvmOnly.commentKey)) {
+      const cId = String(cvmOnly.commentId || '').trim();
+      const cKey = String(cvmOnly.commentKey || '').trim();
+      const prev = threadMetaByCommentKey.get(cId) || threadMetaByCommentKey.get(cKey) || {};
+      const next = { ...prev, surfKey: prev.surfKey || String(cvmOnly.toolbarSurfaceKey || ''), cSurfKey: prev.cSurfKey || String(cvmOnly.commentSurfaceKey || ''), stateKey: prev.stateKey || String(cvmOnly.toolbarStateKey || ''), commentId: cId || prev.commentId || '' };
+      if (cId) threadMetaByCommentKey.set(cId, next);
+      if (cKey) threadMetaByCommentKey.set(cKey, next);
+    }
+    for (const v of Object.values(node)) { if (v && typeof v === 'object') walkThreads(v, depth + 1); }
+  };
+  walkThreads(rawRoot, 0);
+
   if (Array.isArray(mutations)) {
     for (const m of mutations) {
       const p = m?.payload?.commentEntityPayload;
@@ -3289,22 +4528,52 @@ function extractCommentsFromRawJson(rawRoot) {
       const props = p.properties || {};
       const id = String(props.commentId || p.key || '').trim();
       const text = readText(props.content);
-      if (!id || !text || seen.has(id)) continue;
-      seen.add(id);
+      if (!id || !text || byId.has(id)) continue;
       const auth = p.author || {};
       const tb = p.toolbar || {};
       const replyNum = parseInt(String(tb.replyCount || '0').replace(/[^\d]/g, ''), 10) || 0;
-      out.push({
+      const meta =
+        threadMetaByCommentKey.get(id) ||
+        threadMetaByCommentKey.get(String(m.entityKey || '')) ||
+        threadMetaByCommentKey.get(String(p.key || '')) ||
+        {};
+      const stateObj = (props.toolbarStateKey && toolbarStateByKey.get(String(props.toolbarStateKey))) || (meta.stateKey && toolbarStateByKey.get(meta.stateKey)) || null;
+      const surfKey = String(meta.surfKey || props.toolbarSurfaceKey || '');
+      const surfObj = (surfKey && surfaceByKey.get(surfKey)) || null;
+      const cSurfObj = (meta.cSurfKey && commentSurfaceByKey.get(meta.cSurfKey)) || null;
+      const isLiked = String(stateObj?.likeState || '').toUpperCase() === 'TOOLBAR_LIKE_STATE_LIKED';
+      const decodedReplyMatch = replyParamsAll.find((x) => x.decoded && x.decoded.includes(id))?.tok || '';
+      const replyParamsFound =
+        extractReplyParamsFromObject(surfObj?.replyCommand) ||
+        extractReplyParamsFromObject(surfObj?.prepareAccountCommand) ||
+        extractReplyParamsFromObject(surfObj) ||
+        extractReplyParamsFromObject(cSurfObj) ||
+        extractReplyParamsFromObject(p) ||
+        decodedReplyMatch;
+      const deleteActionFound =
+        extractDeleteActionFromObject(cSurfObj) ||
+        extractDeleteActionFromObject(surfObj) ||
+        extractDeleteActionFromObject(p);
+      const entry = {
         id,
         author: cleanText(auth.displayName || 'Utente'),
         author_id: String(auth.channelId || ''),
         avatar_url: String(auth.avatarThumbnailUrl || ''),
         text,
         published_text: cleanText(props.publishedTime || ''),
-        likes_text: cleanText(tb.likeCountNotliked || tb.likeCountLiked || ''),
+        likes_text: cleanText((isLiked ? tb.likeCountLiked : tb.likeCountNotliked) || tb.likeCountNotliked || tb.likeCountLiked || ''),
         reply_count: replyNum,
         is_pinned: Boolean(p.pinnedText),
-      });
+        is_liked: isLiked,
+        replies_continuation: meta.repliesCont || '',
+        reply_params: replyParamsFound,
+        like_action: extractActionCmdFromObject(surfObj?.likeCommand) || extractActionCmdFromObject(cSurfObj?.likeCommand),
+        unlike_action: extractActionCmdFromObject(surfObj?.unlikeCommand) || extractActionCmdFromObject(cSurfObj?.unlikeCommand),
+        delete_action: deleteActionFound,
+        can_delete: Boolean(deleteActionFound),
+      };
+      byId.set(id, entry);
+      out.push(entry);
     }
   }
 
@@ -3312,20 +4581,17 @@ function extractCommentsFromRawJson(rawRoot) {
   const walk = (node, depth) => {
     if (!node || typeof node !== 'object' || depth > 22 || visited.has(node)) return;
     visited.add(node);
-    if (Array.isArray(node)) {
-      for (const el of node) walk(el, depth + 1);
-      return;
-    }
-    if (!totalText && node.commentsHeaderRenderer) {
-      totalText = readText(node.commentsHeaderRenderer.countText || node.commentsHeaderRenderer.commentsCount);
-    }
+    if (Array.isArray(node)) { for (const el of node) walk(el, depth + 1); return; }
     const cr = node.commentRenderer;
     if (cr && typeof cr === 'object') {
       const id = String(cr.commentId || '').trim();
       const text = readText(cr.contentText);
-      if (id && text && !seen.has(id)) {
-        seen.add(id);
-        out.push({
+      if (id && text && !byId.has(id)) {
+        const ab = cr.actionButtons?.commentActionButtonsRenderer || {};
+        const likeBtn = ab.likeButton?.toggleButtonRenderer || {};
+        const replyBtn = ab.replyButton?.buttonRenderer || {};
+        const meta = threadMetaByCommentKey.get(id) || {};
+        const entry = {
           id,
           author: readText(cr.authorText) || 'Utente',
           author_id: String(cr.authorEndpoint?.browseEndpoint?.browseId || ''),
@@ -3335,13 +4601,20 @@ function extractCommentsFromRawJson(rawRoot) {
           likes_text: readText(cr.voteCount),
           reply_count: Number(cr.replyCount || 0) || 0,
           is_pinned: Boolean(cr.pinnedCommentBadge),
-        });
+          is_liked: Boolean(likeBtn.isToggled),
+          replies_continuation: meta.repliesCont || '',
+          reply_params: extractReplyParamsFromObject(replyBtn),
+          like_action: extractActionCmdFromObject(likeBtn.defaultServiceEndpoint),
+          unlike_action: extractActionCmdFromObject(likeBtn.toggledServiceEndpoint),
+          delete_action: extractDeleteActionFromObject(cr.actionMenu),
+          can_delete: Boolean(extractDeleteActionFromObject(cr.actionMenu)),
+        };
+        byId.set(id, entry);
+        out.push(entry);
       }
       return;
     }
-    for (const v of Object.values(node)) {
-      if (v && typeof v === 'object') walk(v, depth + 1);
-    }
+    for (const v of Object.values(node)) { if (v && typeof v === 'object') walk(v, depth + 1); }
   };
   walk(rawRoot, 0);
 
@@ -3357,10 +4630,13 @@ async function getVideoComments(videoId, _forceAnon = false) {
     let comments = [];
     let totalText = '';
 
-    // 1) youtubei.js v13 getComments (Comment & CommentView)
+    // 1) youtubei.js v13 getComments + arricchimento raw per token risposte, reply_params e like_action
     try {
       const res = await yt.getComments(vid);
       totalText = readText(res?.header?.count || res?.header?.comments_count || '');
+      const rawParsed = res?.page ? extractCommentsFromRawJson(res.page) : { comments: [], totalText: '' };
+      const rawById = new Map((rawParsed.comments || []).map((rc) => [rc.id, rc]));
+      totalText = totalText || rawParsed.totalText;
       const threads = Array.isArray(res?.contents) ? res.contents : [];
       const seen = new Set();
       for (const th of threads) {
@@ -3370,37 +4646,62 @@ async function getVideoComments(videoId, _forceAnon = false) {
         const text = readText(c.content || c.content_text);
         if (!id || !text || seen.has(id)) continue;
         seen.add(id);
+        const rawItem = rawById.get(id) || {};
         comments.push({
           id,
-          author: readText(c.author?.name || c.author) || 'Utente',
-          author_id: extractBrowseId(c.author) || String(c.author?.id || ''),
-          avatar_url: pickThumbnail(c.author, ''),
+          author: readText(c.author?.name || c.author) || rawItem.author || 'Utente',
+          author_id: extractBrowseId(c.author) || String(c.author?.id || '') || rawItem.author_id || '',
+          avatar_url: pickThumbnail(c.author, '') || rawItem.avatar_url || '',
           text,
-          published_text: readText(c.published || c.published_time),
-          likes_text:
-            readText(c.vote_count || c.like_count) ||
-            (typeof c.like_count === 'number' && c.like_count > 0 ? String(c.like_count) : ''),
-          reply_count: Number(c.reply_count || th?.reply_count || 0) || 0,
-          is_pinned: Boolean(c.is_pinned),
+          published_text: readText(c.published || c.published_time) || rawItem.published_text || '',
+          likes_text: readText(c.vote_count || c.like_count) || (typeof c.like_count === 'number' && c.like_count > 0 ? String(c.like_count) : '') || rawItem.likes_text || '',
+          reply_count: Number(c.reply_count || th?.reply_count || rawItem.reply_count || 0) || 0,
+          is_pinned: Boolean(c.is_pinned || rawItem.is_pinned),
+          is_liked: Boolean(c.is_liked || rawItem.is_liked),
+          replies_continuation: rawItem.replies_continuation || '',
+          reply_params: rawItem.reply_params || '',
+          like_action: rawItem.like_action || '',
+          unlike_action: rawItem.unlike_action || '',
+          delete_action: rawItem.delete_action || '',
+          can_delete: Boolean(rawItem.can_delete || rawItem.delete_action),
         });
       }
-      if (comments.length === 0 && res?.page) {
-        const rawParsed = extractCommentsFromRawJson(res.page);
-        comments = rawParsed.comments;
-        totalText = totalText || rawParsed.totalText;
-      }
+      if (comments.length === 0 && rawParsed.comments.length > 0) comments = rawParsed.comments;
     } catch (_) {}
 
-    // 2) Fallback raw /next -> continuation -> commentEntityPayload / commentRenderer
-    if (comments.length === 0) {
+    // 2) Raw /next -> continuation: carica commenti se vuoti OPPURE arricchisci token like/reply/delete (persi da youtubei.js AST)
+    const needsRawEnrich = comments.length === 0 || (
+      !_forceAnon &&
+      hasCookieAuth(loadStore()) &&
+      !comments.some((c) => Boolean(c.like_action || c.reply_params || c.delete_action))
+    );
+    if (needsRawEnrich) {
       try {
         const next1 = await yt.actions.execute('/next', { videoId: vid });
         const token = findCommentsContinuation(next1?.data || next1);
         if (token) {
           const next2 = await yt.actions.execute('/next', { continuation: token });
           const rawParsed = extractCommentsFromRawJson(next2?.data || next2);
-          comments = rawParsed.comments;
           totalText = totalText || rawParsed.totalText;
+          if (comments.length === 0) {
+            comments = rawParsed.comments;
+          } else if (rawParsed.comments.length > 0) {
+            const rawById = new Map(rawParsed.comments.map((rc) => [rc.id, rc]));
+            comments = comments.map((c) => {
+              const r = rawById.get(c.id);
+              if (!r) return c;
+              return {
+                ...c,
+                is_liked: Boolean(c.is_liked || r.is_liked),
+                replies_continuation: c.replies_continuation || r.replies_continuation || '',
+                reply_params: c.reply_params || r.reply_params || '',
+                like_action: c.like_action || r.like_action || '',
+                unlike_action: c.unlike_action || r.unlike_action || '',
+                delete_action: c.delete_action || r.delete_action || '',
+                can_delete: Boolean(c.can_delete || r.can_delete || r.delete_action),
+              };
+            });
+          }
         }
       } catch (_) {}
     }
@@ -3409,11 +4710,25 @@ async function getVideoComments(videoId, _forceAnon = false) {
       return getVideoComments(vid, true);
     }
 
+    const stAuth = loadStore().auth || {};
+    const myName = cleanText(stAuth.account_name || '').toLowerCase();
+    const myHandle = cleanText(stAuth.account_handle || '').toLowerCase();
+    const tagged = comments.slice(0, 50).map((c) => {
+      const aLow = cleanText(c.author || '').toLowerCase();
+      const isOwn = Boolean(
+        c.can_delete ||
+        c.delete_action ||
+        (myHandle && aLow === myHandle) ||
+        (myName && myName !== 'account youtube' && (aLow === myName || aLow === `@${myName.replace(/\s+/g, '')}`))
+      );
+      return { ...c, is_own: isOwn, can_delete: Boolean(c.can_delete || c.delete_action || isOwn) };
+    });
+
     return {
       ok: true,
       video_id: vid,
       total_text: totalText,
-      comments: comments.slice(0, 50),
+      comments: tagged,
     };
   } catch (err) {
     if (!_forceAnon) return getVideoComments(vid, true);
@@ -3446,24 +4761,51 @@ async function postVideoComment(videoId, text) {
     if (hasCookieAuth(store)) {
       const yt = await getInnertube({ withPlayer: false });
       let posted = false;
-      if (yt?.interact && typeof yt.interact.comment === 'function') {
-        try {
-          await yt.interact.comment(vid, clean);
-          posted = true;
-        } catch (_) {}
-      }
-      if (!posted) {
-        const next1 = await yt.actions.execute('/next', { videoId: vid });
-        const token = findCommentsContinuation(next1?.data || next1);
-        const next2 = token ? await yt.actions.execute('/next', { continuation: token }) : next1;
-        const createCommentParams = findCreateCommentParams(next2?.data || next2);
-        if (!createCommentParams) {
-          throw new Error('Impossibile ottenere i parametri commento (verifica che i commenti siano attivi e il cookie valido).');
-        }
-        await yt.actions.execute('/comment/create_comment', {
+      let createdObj = null;
+      const next1 = await yt.actions.execute('/next', { videoId: vid });
+      const token = findCommentsContinuation(next1?.data || next1);
+      const next2 = token ? await yt.actions.execute('/next', { continuation: token }) : next1;
+      const createCommentParams = findCreateCommentParams(next2?.data || next2);
+      if (createCommentParams) {
+        const createResp = await yt.actions.execute('/comment/create_comment', {
           createCommentParams,
           commentText: clean,
         });
+        posted = true;
+        try {
+          const parsedPosted = extractCommentsFromRawJson(createResp?.data || createResp);
+          const postedFirst = parsedPosted.comments?.[0];
+          if (postedFirst) {
+            createdObj = postedFirst;
+            if (postedFirst.author && !isGenericYouTubeLabel(postedFirst.author)) {
+              const cur = loadStore();
+              cur.auth = {
+                ...(cur.auth || {}),
+                account_name: postedFirst.author,
+                account_avatar: postedFirst.avatar_url || cur.auth?.account_avatar || '',
+                identity_version: IDENTITY_SCHEMA_VERSION,
+              };
+              saveStore(cur);
+            }
+          }
+        } catch (_) {}
+      }
+      if (!posted && yt?.interact && typeof yt.interact.comment === 'function') {
+        await yt.interact.comment(vid, clean);
+        posted = true;
+      }
+      if (!posted) {
+        throw new Error('Impossibile ottenere i parametri commento (verifica che i commenti siano attivi e il cookie valido).');
+      }
+      if (createdObj) {
+        return {
+          ok: true,
+          comment: {
+            ...createdObj,
+            is_own: true,
+            can_delete: true,
+          },
+        };
       }
     } else {
       const oauthYt = await getOAuthInnertube();
@@ -3495,6 +4837,8 @@ async function postVideoComment(videoId, text) {
         likes_text: '0',
         reply_count: 0,
         is_pinned: false,
+        is_own: true,
+        can_delete: true,
       },
     };
   } catch (err) {
@@ -3504,6 +4848,344 @@ async function postVideoComment(videoId, text) {
       message: `Impossibile pubblicare il commento: ${err?.message || String(err)}`,
       retryable: true,
     };
+  }
+}
+
+async function getCommentReplies(videoId, commentId, continuation = '') {
+  const vid = String(videoId || '').trim();
+  const cid = String(commentId || '').trim();
+  let cont = String(continuation || '').trim();
+  if (!vid || !cid) return { ok: false, error_code: 'BAD_REQUEST', message: 'ID video o commento mancante.', retryable: false };
+  try {
+    const yt = await getInnertube({ withPlayer: false });
+    if (!cont) {
+      try {
+        const res = await yt.getComments(vid);
+        const threads = Array.isArray(res?.contents) ? res.contents : [];
+        const matchTh = threads.find((th) => String((th?.comment || th)?.comment_id || (th?.comment || th)?.id || '').trim() === cid);
+        if (matchTh && typeof matchTh.getReplies === 'function') {
+          const repFeed = await matchTh.getReplies();
+          const rawRep = repFeed?.page ? extractCommentsFromRawJson(repFeed.page) : { comments: [] };
+          const rawById = new Map((rawRep.comments || []).map((r) => [r.id, r]));
+          const repItems = Array.isArray(repFeed?.replies) ? repFeed.replies : Array.isArray(repFeed?.contents) ? repFeed.contents : [];
+          const parsed = [];
+          const seen = new Set();
+          for (const item of repItems) {
+            const c = item?.comment || item;
+            if (!c || typeof c !== 'object') continue;
+            const id = String(c.comment_id || c.id || '').trim();
+            const text = readText(c.content || c.content_text);
+            if (!id || !text || seen.has(id) || id === cid) continue;
+            seen.add(id);
+            const ri = rawById.get(id) || {};
+            parsed.push({
+              id, author: readText(c.author?.name || c.author) || ri.author || 'Utente',
+              author_id: extractBrowseId(c.author) || String(c.author?.id || '') || ri.author_id || '',
+              avatar_url: pickThumbnail(c.author, '') || ri.avatar_url || '',
+              text, published_text: readText(c.published || c.published_time) || ri.published_text || '',
+              likes_text: readText(c.vote_count || c.like_count) || (typeof c.like_count === 'number' && c.like_count > 0 ? String(c.like_count) : '') || ri.likes_text || '',
+              reply_count: 0, is_pinned: false, is_liked: Boolean(c.is_liked || ri.is_liked),
+              like_action: ri.like_action || '', unlike_action: ri.unlike_action || '',
+            });
+          }
+          if (parsed.length > 0) return { ok: true, video_id: vid, comment_id: cid, replies: parsed };
+          if (rawRep.comments.length > 0) return { ok: true, video_id: vid, comment_id: cid, replies: rawRep.comments.filter((r) => r.id !== cid) };
+        }
+        if (res?.page) {
+          const found = extractCommentsFromRawJson(res.page).comments.find((c) => c.id === cid);
+          if (found?.replies_continuation) cont = found.replies_continuation;
+        }
+      } catch (_) {}
+    }
+    if (!cont) {
+      const next1 = await yt.actions.execute('/next', { videoId: vid });
+      const cTok = findCommentsContinuation(next1?.data || next1);
+      if (cTok) {
+        const next2 = await yt.actions.execute('/next', { continuation: cTok });
+        const found = extractCommentsFromRawJson(next2?.data || next2).comments.find((c) => c.id === cid);
+        if (found?.replies_continuation) cont = found.replies_continuation;
+      }
+    }
+    if (!cont) return { ok: true, video_id: vid, comment_id: cid, replies: [] };
+    const repResp = await yt.actions.execute('/next', { continuation: cont });
+    const rawData = repResp?.data || repResp;
+    const stAuth = loadStore().auth || {};
+    const myName = cleanText(stAuth.account_name || '').toLowerCase();
+    const myHandle = cleanText(stAuth.account_handle || '').toLowerCase();
+    const reps = extractCommentsFromRawJson(rawData).comments
+      .filter((r) => r.id !== cid)
+      .map((r) => {
+        const aLow = cleanText(r.author || '').toLowerCase();
+        const isOwn = Boolean(
+          r.can_delete ||
+          r.delete_action ||
+          (myHandle && aLow === myHandle) ||
+          (myName && myName !== 'account youtube' && (aLow === myName || aLow === `@${myName.replace(/\s+/g, '')}`))
+        );
+        return { ...r, is_own: isOwn, can_delete: Boolean(r.can_delete || r.delete_action || isOwn) };
+      });
+    return { ok: true, video_id: vid, comment_id: cid, replies: reps, continuation: findNextContinuationToken(rawData) || '' };
+  } catch (err) {
+    return { ok: false, error_code: 'YOUTUBE_REPLIES_ERROR', message: `Impossibile caricare le risposte: ${err?.message || String(err)}`, retryable: true };
+  }
+}
+
+async function replyToComment(videoId, commentId, replyParams, text) {
+  const vid = String(videoId || '').trim();
+  const cid = String(commentId || '').trim();
+  const clean = String(text || '').trim();
+  let params = String(replyParams || '').trim();
+  if (!vid || !cid || !clean) return { ok: false, error_code: 'BAD_REQUEST', message: 'Dati risposta commento mancanti.', retryable: false };
+  const store = loadStore();
+  if (!isUserAuthenticated(store)) return { ok: false, error_code: 'YOUTUBE_AUTH_REQUIRED', message: 'Accedi al tuo account YouTube per rispondere ai commenti.', retryable: false };
+  if (!hasCookieAuth(store)) return { ok: false, error_code: 'YOUTUBE_COOKIE_REQUIRED_FOR_COMMENTS', message: 'YouTube richiede l’accesso con Cookie F12 per rispondere ai commenti (il codice dispositivo TV non abilita questa azione).', retryable: false };
+  try {
+    const yt = await getInnertube({ withPlayer: false });
+    let replied = false;
+    let createdReply = null;
+
+    if (!params) {
+      try {
+        const res = await yt.getComments(vid);
+        const matchTh = (res?.contents || []).find((th) => String((th?.comment || th)?.comment_id || (th?.comment || th)?.id || '').trim() === cid);
+        const targetComment = matchTh?.comment || matchTh;
+        if (targetComment && typeof targetComment.reply === 'function') {
+          const repResp = await targetComment.reply(clean);
+          replied = true;
+          try {
+            const parsed = extractCommentsFromRawJson(repResp?.data || repResp);
+            if (parsed.comments?.[0]) createdReply = parsed.comments[0];
+          } catch (_) {}
+        }
+      } catch (_) {}
+    }
+
+    if (!replied && !params) {
+      try {
+        const next1 = await executeAuthenticatedYouTubePost(yt, '/next', { videoId: vid }, store);
+        const cTok = findCommentsContinuation(next1?.data || next1);
+        if (cTok) {
+          const next2 = await executeAuthenticatedYouTubePost(yt, '/next', { continuation: cTok }, store);
+          const found = extractCommentsFromRawJson(next2?.data || next2).comments.find((c) => c.id === cid);
+          if (found?.reply_params) params = found.reply_params;
+        }
+      } catch (_) {}
+    }
+
+    if (!replied && !params) {
+      params = buildCreateReplyParams(vid, cid);
+    }
+
+    if (!replied) {
+      if (!params) {
+        return {
+          ok: false,
+          error_code: 'YOUTUBE_COOKIE_REQUIRED_FOR_COMMENTS',
+          message: 'YouTube non ha restituito i permessi di risposta per questo commento. Aggiorna il Cookie F12 in «Accedi a YouTube» e riprova.',
+          retryable: false,
+        };
+      }
+      const repResp = await executeAuthenticatedYouTubePost(
+        yt,
+        '/comment/create_comment_reply',
+        { createReplyParams: params, commentText: clean },
+        store
+      );
+      try {
+        const parsed = extractCommentsFromRawJson(repResp?.data || repResp);
+        if (parsed.comments?.[0]) createdReply = parsed.comments[0];
+      } catch (_) {}
+    }
+
+    if (createdReply) {
+      return { ok: true, reply: { ...createdReply, is_own: true, can_delete: true } };
+    }
+    return {
+      ok: true,
+      reply: {
+        id: `local_rep_${Date.now().toString(36)}`,
+        author: store.auth?.account_name || 'Tu',
+        author_id: '',
+        avatar_url: store.auth?.account_avatar || '',
+        text: clean,
+        published_text: 'Adesso',
+        likes_text: '',
+        reply_count: 0,
+        is_pinned: false,
+        is_liked: false,
+        is_own: true,
+        can_delete: true,
+      },
+    };
+  } catch (err) {
+    const rawMsg = err?.message || String(err);
+    if (err?.status === 403 || /status 403/i.test(rawMsg)) {
+      return {
+        ok: false,
+        error_code: 'YOUTUBE_COOKIE_REQUIRED_FOR_COMMENTS',
+        message: 'YouTube ha rifiutato la risposta (HTTP 403): il Cookie F12 potrebbe essere scaduto o appartenere a un canale diverso. Copia un Cookie F12 aggiornato da youtube.com in «Accedi a YouTube» e riprova.',
+        retryable: false,
+      };
+    }
+    return { ok: false, error_code: 'YOUTUBE_REPLY_FAILED', message: `Impossibile inviare la risposta: ${rawMsg}`, retryable: true };
+  }
+}
+
+async function deleteComment(videoId, commentId, deleteAction = '', parentCommentId = '') {
+  const vid = String(videoId || '').trim();
+  const cid = String(commentId || '').trim();
+  let action = String(deleteAction || '').trim();
+  const parentId = String(parentCommentId || '').trim();
+  if (!vid || !cid) return { ok: false, error_code: 'BAD_REQUEST', message: 'ID video o commento mancante.', retryable: false };
+  if (cid.startsWith('local_')) return { ok: true, comment_id: cid, local_only: true };
+
+  const store = loadStore();
+  if (!isUserAuthenticated(store)) {
+    return { ok: false, error_code: 'YOUTUBE_AUTH_REQUIRED', message: 'Accedi al tuo account YouTube per eliminare i commenti.', retryable: false };
+  }
+  if (!hasCookieAuth(store)) {
+    return { ok: false, error_code: 'YOUTUBE_COOKIE_REQUIRED_FOR_COMMENTS', message: 'YouTube richiede l’accesso con Cookie F12 per eliminare i commenti.', retryable: false };
+  }
+
+  try {
+    const yt = await getInnertube({ withPlayer: false });
+    let done = false;
+
+    if (action) {
+      try {
+        await executeAuthenticatedYouTubePost(yt, '/comment/perform_comment_action', { actions: [action] }, store);
+        done = true;
+      } catch (_) {
+        action = '';
+      }
+    }
+
+    if (!done) {
+      try {
+        const res = await yt.getComments(vid);
+        const threads = Array.isArray(res?.contents) ? res.contents : [];
+        if (parentId) {
+          const parentTh = threads.find((th) => String((th?.comment || th)?.comment_id || (th?.comment || th)?.id || '').trim() === parentId);
+          if (parentTh && typeof parentTh.getReplies === 'function') {
+            const repFeed = await parentTh.getReplies();
+            const repItems = Array.isArray(repFeed?.replies) ? repFeed.replies : Array.isArray(repFeed?.contents) ? repFeed.contents : [];
+            const targetRep = repItems.map((it) => it?.comment || it).find((c) => String(c?.comment_id || c?.id || '').trim() === cid);
+            if (targetRep && typeof targetRep.delete === 'function') {
+              await targetRep.delete();
+              done = true;
+            }
+          }
+        } else {
+          const matchTh = threads.find((th) => String((th?.comment || th)?.comment_id || (th?.comment || th)?.id || '').trim() === cid);
+          const targetComment = matchTh?.comment || matchTh;
+          if (targetComment && typeof targetComment.delete === 'function') {
+            await targetComment.delete();
+            done = true;
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!done) {
+      const next1 = await yt.actions.execute('/next', { videoId: vid });
+      const cTok = findCommentsContinuation(next1?.data || next1);
+      if (cTok) {
+        const next2 = await yt.actions.execute('/next', { continuation: cTok });
+        const topComments = extractCommentsFromRawJson(next2?.data || next2).comments;
+        if (parentId) {
+          const parentObj = topComments.find((c) => c.id === parentId);
+          if (parentObj?.replies_continuation) {
+            const repResp = await yt.actions.execute('/next', { continuation: parentObj.replies_continuation });
+            const repFound = extractCommentsFromRawJson(repResp?.data || repResp).comments.find((r) => r.id === cid);
+            if (repFound?.delete_action) {
+              await yt.actions.execute('/comment/perform_comment_action', { actions: [repFound.delete_action] });
+              done = true;
+            }
+          }
+        } else {
+          const found = topComments.find((c) => c.id === cid);
+          if (found?.delete_action) {
+            await yt.actions.execute('/comment/perform_comment_action', { actions: [found.delete_action] });
+            done = true;
+          }
+        }
+      }
+    }
+
+    if (!done) {
+      throw new Error('Impossibile trovare il permesso di eliminazione per questo commento (puoi eliminare solo i tuoi commenti).');
+    }
+    return { ok: true, comment_id: cid };
+  } catch (err) {
+    return { ok: false, error_code: 'YOUTUBE_COMMENT_DELETE_FAILED', message: `Impossibile eliminare il commento: ${err?.message || String(err)}`, retryable: true };
+  }
+}
+
+async function likeComment(videoId, commentId, likeAction = '', liked = true) {
+  const vid = String(videoId || '').trim();
+  const cid = String(commentId || '').trim();
+  let action = String(likeAction || '').trim();
+  const wantLiked = Boolean(liked);
+  if (!vid || !cid) return { ok: false, error_code: 'BAD_REQUEST', message: 'ID video o commento mancante.', retryable: false };
+  const store = loadStore();
+  if (!isUserAuthenticated(store)) return { ok: false, error_code: 'YOUTUBE_AUTH_REQUIRED', message: 'Accedi al tuo account YouTube per mettere Mi piace ai commenti.', retryable: false };
+  if (!hasCookieAuth(store)) return { ok: false, error_code: 'YOUTUBE_COOKIE_REQUIRED_FOR_COMMENTS', message: 'YouTube richiede l’accesso con Cookie F12 per mettere Mi piace ai commenti.', retryable: false };
+  try {
+    const yt = await getInnertube({ withPlayer: false });
+    let done = false;
+    if (action) {
+      try {
+        await executeAuthenticatedYouTubePost(yt, '/comment/perform_comment_action', { actions: [action] }, store);
+        done = true;
+      } catch (_) {
+        action = '';
+      }
+    }
+    if (!done) {
+      try {
+        const res = await yt.getComments(vid);
+        const matchTh = (res?.contents || []).find((th) => String((th?.comment || th)?.comment_id || (th?.comment || th)?.id || '').trim() === cid);
+        const targetComment = matchTh?.comment || matchTh;
+        if (targetComment) {
+          if (wantLiked && typeof targetComment.like === 'function') {
+            await targetComment.like();
+            done = true;
+          } else if (!wantLiked && typeof targetComment.unlike === 'function') {
+            await targetComment.unlike();
+            done = true;
+          } else if (typeof targetComment.like === 'function') {
+            await targetComment.like();
+            done = true;
+          }
+        }
+        if (!done && res?.page) {
+          const found = extractCommentsFromRawJson(res.page).comments.find((c) => c.id === cid);
+          const fallbackAction = wantLiked ? found?.like_action : found?.unlike_action || found?.like_action;
+          if (fallbackAction) {
+            await yt.actions.execute('/comment/perform_comment_action', { actions: [fallbackAction] });
+            done = true;
+          }
+        }
+      } catch (_) {}
+    }
+    // Fallback diretto su raw /next con header autenticati completi
+    if (!done) {
+      const next1 = await executeAuthenticatedYouTubePost(yt, '/next', { videoId: vid }, store);
+      const cTok = findCommentsContinuation(next1?.data || next1);
+      if (cTok) {
+        const next2 = await executeAuthenticatedYouTubePost(yt, '/next', { continuation: cTok }, store);
+        const found = extractCommentsFromRawJson(next2?.data || next2).comments.find((c) => c.id === cid);
+        const fallbackAction = wantLiked ? found?.like_action : found?.unlike_action || found?.like_action;
+        if (fallbackAction) {
+          await executeAuthenticatedYouTubePost(yt, '/comment/perform_comment_action', { actions: [fallbackAction] }, store);
+          done = true;
+        }
+      }
+    }
+    if (!done) throw new Error('Azione Mi piace non disponibile per questo commento.');
+    return { ok: true, comment_id: cid, liked: wantLiked };
+  } catch (err) {
+    return { ok: false, error_code: 'YOUTUBE_COMMENT_LIKE_FAILED', message: `Impossibile aggiornare il Mi piace al commento: ${err?.message || String(err)}`, retryable: true };
   }
 }
 
@@ -3995,7 +5677,7 @@ async function getVideoStream(videoId, _retry = false) {
       if (!info) {
         try {
           const fastYt = await getFastStreamInnertube();
-          for (const fastClient of ['IOS', 'TV']) {
+          for (const fastClient of ['IOS', 'TV', 'TV_EMBEDDED', 'ANDROID_VR']) {
             try {
               const candidate = await fastYt.getBasicInfo(vid, fastClient);
               const sd = candidate?.streaming_data;
@@ -4026,7 +5708,31 @@ async function getVideoStream(videoId, _retry = false) {
         (Array.isArray(info?.streaming_data?.formats) && info.streaming_data.formats.some((f) => f && f.url)) ||
         (Array.isArray(info?.streaming_data?.adaptive_formats) && info.streaming_data.adaptive_formats.some((f) => f && f.url))
     );
-    if (!hasFastStream) {
+    const fastStatus = String(info?.playability_status?.status || '').toUpperCase();
+    const fastReason = String(info?.playability_status?.reason || '');
+    const fastLooksAgeBlocked = Boolean(
+      fastStatus === 'LOGIN_REQUIRED' ||
+        fastStatus === 'AGE_CHECK_REQUIRED' ||
+        /age|età|18|inappropriate|inappropriat|accedi per confermare|sign in to confirm/i.test(fastReason)
+    );
+
+    if ((!hasFastStream || fastLooksAgeBlocked) && !store.settings?.useEmbedFallback) {
+      try {
+        const profile = getRegionProfile(store.settings?.region);
+        const directBypass = await fetchAgeBypassPlayerDirect(vid, profile.lang || 'it', profile.region || 'IT');
+        if (directBypass) {
+          info = directBypass;
+        }
+      } catch (_) {}
+    }
+
+    const hasBypassStream = Boolean(
+      info?.streaming_data?.hls_manifest_url ||
+        (Array.isArray(info?.streaming_data?.formats) && info.streaming_data.formats.some((f) => f && f.url)) ||
+        (Array.isArray(info?.streaming_data?.adaptive_formats) && info.streaming_data.adaptive_formats.some((f) => f && f.url))
+    );
+
+    if (!hasBypassStream) {
       try {
         const fullYt = await getInnertube({ withPlayer: !store.settings?.useEmbedFallback });
         yt = fullYt;
@@ -4268,7 +5974,118 @@ async function getVideoStream(videoId, _retry = false) {
   }
 }
 
+async function getDownloadOptions(videoId) {
+  const vid = String(videoId || '').trim();
+  if (!vid) return { ok: false, error_code: 'BAD_REQUEST', message: 'ID video YouTube mancante.', retryable: false };
+  try {
+    const store = loadStore();
+    // Carica sempre il player JS così fmt.decipher(player) risolve challenge n/signature evitando HTTP 403
+    const ytWithPlayer = await getInnertube({ withPlayer: true }).catch(() => getInnertube({ withPlayer: false }));
+    const oauthYt = hasOAuthAuth(store) ? await getOAuthInnertube().catch(() => null) : null;
+    const player = ytWithPlayer?.session?.player || oauthYt?.session?.player || null;
+    const cookieHeader = hasCookieAuth(store) ? String(store.auth.cookie || '').trim() : '';
+
+    const clientsToTry = ['TV', 'ANDROID_VR', 'ANDROID', 'IOS', 'WEB'];
+    const progressive = [];
+    const seenProg = new Set();
+    const adaptiveVideo = [];
+    const seenAdap = new Set();
+    const audioCandidates = [];
+    const seenAudioUrls = new Set();
+    let hlsManifestUrl = '';
+    let bestBasicInfo = null;
+
+    for (const client of clientsToTry) {
+      try {
+        const inst = client === 'TV' && oauthYt ? oauthYt : ytWithPlayer;
+        if (!inst) continue;
+        const cand = await inst.getBasicInfo(vid, client);
+        const bi = cand?.basic_info;
+        if (bi && !bestBasicInfo) bestBasicInfo = bi;
+        if (bi?.is_live) {
+          return { ok: false, error_code: 'YOUTUBE_LIVE_NOT_DOWNLOADABLE', message: 'Le dirette live non possono essere scaricate finché sono in corso.', retryable: false };
+        }
+        const sd = cand?.streaming_data;
+        if (!sd) continue;
+        if (!hlsManifestUrl && sd.hls_manifest_url) hlsManifestUrl = String(sd.hls_manifest_url);
+
+        for (const f of [...(sd.formats || [])].filter((x) => x && x.has_video && x.has_audio).sort((a, b) => (b.height || 0) - (a.height || 0))) {
+          const url = decipherFormatUrl(f, player);
+          const label = f.quality_label || `${f.height || 360}p`;
+          if (!url) continue;
+          const key = `${label}:${client}`;
+          if (seenProg.has(key)) continue;
+          seenProg.add(key);
+          progressive.push({ label, height: Number(f.height || 0) || 0, url, client, mime_type: String(f.mime_type || 'video/mp4'), content_length: Number(f.content_length || 0) || 0, requires_ffmpeg: false });
+        }
+
+        const adapResolved = (sd.adaptive_formats || [])
+          .map((f) => ({ f, url: decipherFormatUrl(f, player), mime: String(f?.mime_type || '').toLowerCase() }))
+          .filter((x) => Boolean(x.url));
+
+        const mp4H264 = adapResolved.filter((x) => x.f.has_video && !x.f.has_audio && x.mime.includes('video/mp4') && x.mime.includes('avc1')).sort((a, b) => (b.f.height || 0) - (a.f.height || 0));
+        const otherVid = adapResolved.filter((x) => x.f.has_video && !x.f.has_audio && x.mime.includes('video/mp4')).sort((a, b) => (b.f.height || 0) - (a.f.height || 0));
+        for (const item of [...mp4H264, ...otherVid]) {
+          const label = item.f.quality_label || `${item.f.height || 720}p`;
+          const key = `${label}:${client}`;
+          if (seenAdap.has(key)) continue;
+          seenAdap.add(key);
+          adaptiveVideo.push({ label, height: Number(item.f.height || 0) || 0, url: item.url, client, mime_type: String(item.f.mime_type || 'video/mp4'), content_length: Number(item.f.content_length || 0) || 0, requires_ffmpeg: true });
+        }
+
+        const m4aAudios = adapResolved.filter((x) => x.f.has_audio && !x.f.has_video && x.mime.includes('audio/mp4')).sort((a, b) => (b.f.bitrate || 0) - (a.f.bitrate || 0));
+        const allAudios = m4aAudios.length > 0 ? m4aAudios : adapResolved.filter((x) => x.f.has_audio && !x.f.has_video).sort((a, b) => (b.f.bitrate || 0) - (a.f.bitrate || 0));
+        for (const a of allAudios.slice(0, 2)) {
+          if (seenAudioUrls.has(a.url)) continue;
+          seenAudioUrls.add(a.url);
+          audioCandidates.push({
+            url: a.url,
+            client,
+            ext: a.mime.includes('webm') ? 'webm' : 'm4a',
+            bitrate: Number(a.f.bitrate || 0) || 0,
+          });
+        }
+        // Se abbiamo già trovato TV o ANDROID_VR + HLS o audio, basta raccogliere al massimo 3 client per velocità
+        if (audioCandidates.length >= 2 && (progressive.length > 0 || adaptiveVideo.length > 0) && hlsManifestUrl) {
+          break;
+        }
+      } catch (_) {
+        continue;
+      }
+    }
+
+    if (progressive.length === 0 && adaptiveVideo.length === 0 && audioCandidates.length === 0 && !hlsManifestUrl) {
+      return { ok: false, error_code: 'YOUTUBE_DOWNLOAD_UNAVAILABLE', message: 'Impossibile estrarre i formati scaricabili per questo video (potrebbe essere live o protetto).', retryable: true };
+    }
+
+    const bestAudio = audioCandidates[0] || null;
+    const qualityMap = new Map();
+    for (const p of progressive) { if (!qualityMap.has(p.label)) qualityMap.set(p.label, p); }
+    for (const a of adaptiveVideo) { if (!qualityMap.has(a.label)) qualityMap.set(a.label, a); }
+    const videoQualities = [...qualityMap.values()].sort((a, b) => (b.height || 0) - (a.height || 0));
+
+    return {
+      ok: true,
+      video_id: vid,
+      title: readText(bestBasicInfo?.title) || vid,
+      author: readText(bestBasicInfo?.author) || '',
+      duration_sec: Number(bestBasicInfo?.duration || 0) || 0,
+      progressive,
+      adaptive_video: adaptiveVideo,
+      video_qualities: videoQualities,
+      best_audio_url: bestAudio ? bestAudio.url : '',
+      best_audio_ext: bestAudio ? bestAudio.ext : 'm4a',
+      audio_candidates: audioCandidates,
+      hls_manifest_url: hlsManifestUrl,
+      cookie_header: cookieHeader,
+    };
+  } catch (err) {
+    return { ok: false, error_code: 'YOUTUBE_DOWNLOAD_ERROR', message: `Impossibile preparare il download: ${err?.message || String(err)}`, retryable: true };
+  }
+}
+
 module.exports = {
+  getRecommendedHome,
   getHome,
   search,
   getChannel,
@@ -4284,6 +6101,11 @@ module.exports = {
   rateVideo,
   getVideoComments,
   postVideoComment,
+  getCommentReplies,
+  replyToComment,
+  likeComment,
+  deleteComment,
+  getDownloadOptions,
   reportPlayback,
   toggleSubscription,
   createPlaylist,

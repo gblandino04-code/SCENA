@@ -178,6 +178,7 @@ export function useYouTubeMutations() {
   const logoutYouTube = useMutation({
     mutationFn: () => scenaClient.logoutYouTubeAuth(),
     onSuccess: () => {
+      void queryClient.resetQueries({ queryKey: youtubeKeys.all });
       invalidateAll();
       queryClient.invalidateQueries({ queryKey: [...youtubeKeys.all, 'recommended-home'] });
       queryClient.invalidateQueries({ queryKey: [...youtubeKeys.all, 'home'] });

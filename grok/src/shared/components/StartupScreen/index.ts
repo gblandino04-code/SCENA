@@ -1,1 +1,0 @@
-export { StartupScreen } from './StartupScreen';

@@ -791,6 +791,7 @@ export interface IBookmarkItem {
   notify_new_release?: boolean;
   release_badge: string;
   pinned?: boolean;
+  pin_order?: number;
   extra: Record<string, unknown>;
   created_at: number;
   updated_at: number;

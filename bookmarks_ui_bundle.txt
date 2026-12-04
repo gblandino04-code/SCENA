@@ -1,0 +1,1906 @@
+﻿
+===== FILE: src\modules\bookmarks\pages\bookmarks-list\bookmarks-list.tsx =====
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Bell, BellRing, Check, ChevronDown, ChevronUp, Pin, PinOff, Play, Radio, RefreshCw, RotateCcw, Star, Trash2, Users } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { buildPlayerUrl } from '@/modules/player';
+import { scenaClient } from '@/shared/api-client/scenaClient';
+import { ErrorCard } from '@/shared/components/ErrorCard';
+import { useAppShellStore } from '@/shared/store/appShell.store';
+import type { IBookmarkItem, ITwitchStreamCard } from '@/shared/types/scena.types';
+import { formatDuration, formatRelativeCheck, formatViewers, getSourceLabel } from '@/shared/utils/format';
+import { useBookmarkMutations, useBookmarks } from '../../hooks/useBookmarks';
+import { type BookmarkFilterTab, useBookmarksUiStore } from '../../stores/bookmarks.store';
+import styles from './bookmarks-list.module.css';
+
+const FILTER_TABS: Array<{ id: BookmarkFilterTab; label: string }> = [
+  { id: 'all', label: 'In corso' },
+  { id: 'anime', label: 'Anime' },
+  { id: 'movies', label: 'Film' },
+  { id: 'tv', label: 'Serie TV' },
+  { id: 'sport', label: 'Sport' },
+  { id: 'twitch', label: 'Twitch' },
+  { id: 'youtube', label: 'YouTube' },
+  { id: 'watched', label: 'Visti' },
+];
+
+function isTvBookmark(item: IBookmarkItem): boolean {
+  if (item.source !== 'movies_tv') return false;
+  if (item.category === 'tv') return true;
+  if (String(item.extra?.type || '').toLowerCase() === 'tv') return true;
+  if ((item.seasons_info?.length || 0) > 0) return true;
+  if ((item.known_seasons || 0) > 0) return true;
+  return false;
+}
+
+function isWatchedBookmark(item: IBookmarkItem): boolean {
+  return item.watched_state === 'watched';
+}
+
+function matchesTab(item: IBookmarkItem, tab: BookmarkFilterTab): boolean {
+  if (tab === 'watched') return isWatchedBookmark(item);
+  if (isWatchedBookmark(item)) return false;
+  if (tab === 'all') return true;
+  if (tab === 'anime') return item.source === 'anime';
+  if (tab === 'tv') return isTvBookmark(item);
+  if (tab === 'movies') return item.source === 'movies_tv' && !isTvBookmark(item);
+  if (tab === 'sport') return item.source === 'sport';
+  if (tab === 'twitch') return item.source === 'twitch';
+  if (tab === 'youtube') return item.source === 'youtube';
+  return true;
+}
+
+export function BookmarksPage() {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const committedSearch = useAppShellStore((s) => s.committedSearch);
+  const clearSearch = useAppShellStore((s) => s.clearSearch);
+
+  const activeTab = useBookmarksUiStore((s) => s.activeTab);
+  const setActiveTab = useBookmarksUiStore((s) => s.setActiveTab);
+
+  const { data, isLoading, error, refetch } = useBookmarks();
+  const { upsert, remove, togglePin, reorderPinned, checkNow, markSeen, updateWatched, setWatchedState } = useBookmarkMutations();
+  const [editingPinned, setEditingPinned] = useState(false);
+
+  const twitchFavsQuery = useQuery({
+    queryKey: ['twitch', 'favorites'],
+    queryFn: () => scenaClient.getTwitchFavorites(),
+    staleTime: 45_000,
+    refetchInterval: 60_000,
+  });
+
+  const toggleTwitchFav = useMutation({
+    mutationFn: (channel: string) => scenaClient.toggleTwitchFavorite(channel),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['twitch', 'favorites'] });
+    },
+  });
+
+  const items = data?.items ?? [];
+  const query = committedSearch.toLowerCase();
+
+  const allLiveFavorites = (twitchFavsQuery.data?.streams ?? []).filter((s) => s.is_live);
+  const filteredLiveFavorites = allLiveFavorites.filter((s) => {
+    if (!query) return true;
+    return (
+      s.display_name.toLowerCase().includes(query) ||
+      s.login.toLowerCase().includes(query) ||
+      s.title.toLowerCase().includes(query) ||
+      s.game.toLowerCase().includes(query)
+    );
+  });
+
+  const handleToggleTracking = (item: IBookmarkItem) => {
+    upsert.mutate({
+      ...item,
+      track_releases: !item.track_releases,
+    });
+  };
+
+  const tabCounts: Record<BookmarkFilterTab, number> = {
+    all: items.filter((it) => matchesTab(it, 'all')).length,
+    anime: items.filter((it) => matchesTab(it, 'anime')).length,
+    movies: items.filter((it) => matchesTab(it, 'movies')).length,
+    tv: items.filter((it) => matchesTab(it, 'tv')).length,
+    sport: items.filter((it) => matchesTab(it, 'sport')).length,
+    twitch: items.filter((it) => matchesTab(it, 'twitch')).length + allLiveFavorites.length,
+    youtube: items.filter((it) => matchesTab(it, 'youtube')).length,
+    watched: items.filter((it) => matchesTab(it, 'watched')).length,
+  };
+
+  const filtered = items
+    .filter((item) => {
+      if (!matchesTab(item, activeTab)) return false;
+      if (query && !item.title.toLowerCase().includes(query)) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      const aPin = Boolean(a.pinned);
+      const bPin = Boolean(b.pinned);
+      if (aPin !== bPin) return bPin ? 1 : -1;
+      if (aPin && bPin) {
+        const ao = a.pin_order && a.pin_order > 0 ? a.pin_order : 999999;
+        const bo = b.pin_order && b.pin_order > 0 ? b.pin_order : 999999;
+        if (ao !== bo) return ao - bo;
+        return (a.created_at || 0) - (b.created_at || 0);
+      }
+      const notifDiff = Number(Boolean(b.notify_new_release)) - Number(Boolean(a.notify_new_release));
+      if (notifDiff !== 0) return notifDiff;
+      const relDiff = Number(Boolean(b.has_new_release)) - Number(Boolean(a.has_new_release));
+      if (relDiff !== 0) return relDiff;
+      return (b.updated_at || b.created_at || 0) - (a.updated_at || a.created_at || 0);
+    });
+
+  const handleWatchStreamer = (stream: ITwitchStreamCard) => {
+    navigate(
+      buildPlayerUrl({
+        source: 'twitch',
+        mediaId: stream.login,
+        title: stream.title || stream.display_name,
+        subtitle: stream.game || stream.display_name,
+        coverUrl: stream.thumbnail_url || stream.avatar_url,
+      })
+    );
+  };
+
+  const resolveNextEpisodeInfo = (item: IBookmarkItem) => {
+    const isTv = isTvBookmark(item);
+    const isEpisodic = item.source === 'anime' || isTv;
+    const extra = item.extra || {};
+    const trackedSeason = Math.max(1, item.tracked_season || Number(extra.seasonNumber || 1) || 1);
+    const knownEps = Math.max(0, item.known_episodes || 0);
+    const watchedEps = Math.max(0, item.watched_episodes ?? 0);
+    const curEp = item.current_episode;
+
+    if (!isEpisodic) {
+      return {
+        isEpisodic: false,
+        season: undefined as number | undefined,
+        episode: undefined as number | undefined,
+        episodeId: undefined as number | undefined,
+        startPosSec: !isWatchedBookmark(item) && item.progress_sec > 3 ? item.progress_sec : 0,
+      };
+    }
+
+    // Primo episodio non visto: es. S2 5/6 -> episodio 6
+    const nextUnseenEp =
+      knownEps > 0
+        ? watchedEps < knownEps
+          ? watchedEps + 1
+          : knownEps
+        : watchedEps > 0
+          ? watchedEps + 1
+          : 1;
+
+    // Se l'utente ha gia iniziato proprio questo episodio (es. S2 E6 a 3:00), riprendi da quel minutaggio!
+    const epKey = `s${trackedSeason}:e${nextUnseenEp}`;
+    const epProg = item.episode_progress?.[epKey];
+    const isSameAsCurrent =
+      curEp &&
+      (curEp.season || trackedSeason) === trackedSeason &&
+      curEp.episode === nextUnseenEp;
+
+    let startSec = 0;
+    let epId: number | undefined = undefined;
+    if (!isWatchedBookmark(item)) {
+      if (epProg && !epProg.completed && epProg.progress_sec > 3) {
+        startSec = epProg.progress_sec;
+      } else if (isSameAsCurrent && item.progress_sec > 3) {
+        startSec = item.progress_sec;
+      }
+      if (isSameAsCurrent && curEp?.episode_id) {
+        epId = curEp.episode_id;
+      } else if (
+        Number(extra.seasonNumber || trackedSeason) === trackedSeason &&
+        Number(extra.episodeNumber || 0) === nextUnseenEp &&
+        extra.episodeId
+      ) {
+        epId = Number(extra.episodeId);
+      }
+    }
+
+    return {
+      isEpisodic: true,
+      season: trackedSeason,
+      episode: nextUnseenEp,
+      episodeId: epId,
+      startPosSec: startSec,
+    };
+  };
+
+  const handleWatch = (item: IBookmarkItem) => {
+    const isTv = isTvBookmark(item);
+    const info = resolveNextEpisodeInfo(item);
+    if (item.has_new_release && !info.isEpisodic) markSeen.mutate(item.id);
+    const extra = item.extra || {};
+    const mediaId =
+      item.source === 'anime' && info.episode
+        ? `${item.slug || item.media_id.split(':')[0]}:${info.episode}`
+        : item.media_id;
+    const params = new URLSearchParams({ source: item.source, mediaId, title: item.title });
+    if (item.slug) params.set('slug', item.slug);
+    if (item.cover_url) params.set('coverUrl', item.cover_url);
+    if (info.startPosSec > 0) params.set('startPosSec', String(info.startPosSec));
+    if (extra.type) params.set('mediaType', String(extra.type));
+    if (info.season && isTv) params.set('seasonNumber', String(info.season));
+    if (info.episodeId) params.set('episodeId', String(info.episodeId));
+    if (info.episode) params.set('episodeNumber', String(info.episode));
+    if (extra.lang) params.set('lang', String(extra.lang));
+    if (extra.sportType) params.set('sportType', String(extra.sportType));
+    if (extra.vodId) params.set('vodId', String(extra.vodId));
+    navigate(`/player?${params.toString()}`);
+  };
+
+  const showLiveStreamersSection =
+    (activeTab === 'all' || activeTab === 'twitch') && filteredLiveFavorites.length > 0;
+
+  return (
+    <div className={styles.page}>
+      <div className={styles.headerRow}>
+        <div className={styles.headerMeta}>
+          <h1>Bookmark</h1>
+          <p className={styles.subtitle}>
+            Controllo automatico ogni 15 minuti (notifiche solo per serie e anime in corso) · Ultimo controllo:{' '}
+            {formatRelativeCheck(data?.last_check_ts || 0)}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          className="sc-btn-primary"
+          onClick={() => {
+            checkNow.mutate();
+            void twitchFavsQuery.refetch();
+          }}
+          disabled={checkNow.isPending || Boolean(data?.checking)}
+        >
+          <RefreshCw size={15} />
+          {checkNow.isPending || data?.checking ? 'Controllo in corso…' : 'Controlla ora'}
+        </button>
+      </div>
+
+      <div className={styles.tabs} role="tablist" aria-label="Filtri Bookmark">
+        {FILTER_TABS.map((tab) => {
+          const count = tabCounts[tab.id];
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.id}
+              className={`${styles.tabBtn} ${activeTab === tab.id ? styles.tabBtnActive : ''}`}
+              onClick={() => setActiveTab(tab.id)}
+            >
+              {tab.label}
+              {count > 0 ? ` (${count})` : ''}
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          className={`${styles.editPinnedBtn} ${editingPinned ? styles.editPinnedBtnActive : ''}`}
+          onClick={() => setEditingPinned((v) => !v)}
+          title="Riordina i contenuti pinnati"
+        >
+          {editingPinned ? 'Fine' : 'Modifica'}
+        </button>
+      </div>
+
+      {remove.error ? (
+        <div className={styles.errorBanner} role="alert">
+          Impossibile rimuovere il bookmark:{' '}
+          {remove.error instanceof Error ? remove.error.message : 'errore imprevisto.'}
+        </div>
+      ) : null}
+
+      {showLiveStreamersSection ? (
+        <section className={styles.liveSection} aria-label="Streamer preferiti in live">
+          <div className={styles.liveSectionHeader}>
+            <h2 className={styles.liveSectionTitle}>
+              <Radio size={16} className={styles.liveDotIcon} />
+              <span>Streamer preferiti in live</span>
+              <span className={styles.liveCountPill}>{filteredLiveFavorites.length}</span>
+            </h2>
+            <button
+              type="button"
+              className="sc-btn-link"
+              onClick={() => navigate('/twitch')}
+              style={{ fontSize: 12 }}
+            >
+              Vai a Twitch →
+            </button>
+          </div>
+
+          <div className={styles.liveGrid}>
+            {filteredLiveFavorites.map((st) => (
+              <article key={st.login} className={`ft-card ${styles.liveCard}`}>
+                <button
+                  type="button"
+                  className={styles.liveThumbBtn}
+                  onClick={() => handleWatchStreamer(st)}
+                  aria-label={`Guarda ${st.display_name} in diretta`}
+                >
+                  {st.thumbnail_url ? (
+                    <img
+                      className={styles.liveThumbImg}
+                      src={st.thumbnail_url}
+                      alt={st.display_name}
+                      loading="lazy"
+                    />
+                  ) : (
+                    <div className={styles.liveThumbFallback}>{st.display_name}</div>
+                  )}
+                  <span className={styles.liveBadge}>● LIVE</span>
+                  <span className={styles.liveViewersBadge}>
+                    <Users size={11} />
+                    {formatViewers(st.viewers)}
+                  </span>
+                </button>
+
+                <div className={styles.liveCardBody}>
+                  <div className={styles.liveCardTop}>
+                    {st.avatar_url ? (
+                      <img className={styles.liveAvatar} src={st.avatar_url} alt={st.display_name} loading="lazy" />
+                    ) : null}
+                    <div className={styles.liveMetaCol}>
+                      <button
+                        type="button"
+                        className={styles.liveNameBtn}
+                        onClick={() => handleWatchStreamer(st)}
+                        title={st.display_name}
+                      >
+                        {st.display_name}
+                      </button>
+                      <span className={styles.liveGame}>{st.game || 'Twitch Live'}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className={styles.unfavBtn}
+                      onClick={() => toggleTwitchFav.mutate(st.login)}
+                      title="Rimuovi dai preferiti Twitch"
+                      aria-label={`Rimuovi ${st.display_name} dai preferiti`}
+                    >
+                      <Star size={14} fill="currentColor" />
+                    </button>
+                  </div>
+                  {st.title ? (
+                    <p className={styles.liveStreamTitle} title={st.title}>
+                      {st.title}
+                    </p>
+                  ) : null}
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {error ? (
+        <ErrorCard
+          variant="offline"
+          title="Impossibile caricare i Bookmark"
+          detail={error instanceof Error ? error.message : 'Errore di comunicazione con il backend locale.'}
+          primaryLabel="Riprova"
+          onPrimary={() => refetch()}
+        />
+      ) : isLoading ? (
+        <p className={styles.subtitle}>Caricamento segnalibri…</p>
+      ) : filtered.length === 0 ? (
+        showLiveStreamersSection ? null : (
+          <ErrorCard
+            variant="empty"
+            title={committedSearch ? `Nessun risultato per «${committedSearch}»` : 'Nessun Bookmark in questa categoria'}
+            detail={
+              committedSearch
+                ? 'Nessun contenuto salvato corrisponde alla ricerca corrente.'
+                : 'Salva film, serie TV, anime, partite, canali o video dalle schede sorgente o dal Player per ritrovarli qui.'
+            }
+            primaryLabel={committedSearch ? 'Pulisci ricerca' : 'Vai alla Home'}
+            onPrimary={committedSearch ? clearSearch : () => navigate('/')}
+          />
+        )
+      ) : (
+        <div className={styles.list}>
+          {filtered.map((item) => {
+            const progressText =
+              item.progress_label || (item.progress_sec > 0 ? formatDuration(item.progress_sec) : '');
+            const coverClass = item.aspect === '2:3' ? styles.cover2x3 : styles.cover16x9;
+            const isTv = isTvBookmark(item);
+            const showEpTracker = item.source === 'anime' || isTv;
+
+            // Costruisce SOLO le stagioni reali (nessuna stagione +1 inventata!)
+            const seasonsInfo = Array.isArray(item.seasons_info) ? item.seasons_info : [];
+            const rawTracked = Math.max(1, item.tracked_season || Number(item.extra?.seasonNumber || 1) || 1);
+            const validSeasonNums = seasonsInfo.map((s) => s.number);
+            const maxRealSeason =
+              validSeasonNums.length > 0
+                ? validSeasonNums[validSeasonNums.length - 1]
+                : Math.max(1, item.known_seasons || rawTracked);
+            const trackedSeason =
+              validSeasonNums.length > 0
+                ? validSeasonNums.includes(rawTracked)
+                  ? rawTracked
+                  : validSeasonNums[validSeasonNums.length - 1]
+                : Math.min(rawTracked, maxRealSeason);
+
+            const seasonOptions: Array<{ number: number; label: string }> =
+              seasonsInfo.length > 0
+                ? seasonsInfo.map((s) => ({
+                  number: s.number,
+                  label: s.episodes_count > 0 ? `Stagione ${s.number} (${s.episodes_count} ep.)` : `Stagione ${s.number}`,
+                }))
+                : Array.from({ length: maxRealSeason }, (_, idx) => ({
+                  number: idx + 1,
+                  label: `Stagione ${idx + 1}`,
+                }));
+
+            const knownEps = Math.max(0, item.known_episodes || 0);
+            const watchedEps = Math.max(0, item.watched_episodes ?? 0);
+            const unseenEps =
+              typeof item.unseen_episodes === 'number'
+                ? Math.max(0, item.unseen_episodes)
+                : Math.max(0, knownEps - watchedEps);
+            const isPinned = Boolean(item.pinned);
+            const isWatched = isWatchedBookmark(item);
+            const nextInfo = resolveNextEpisodeInfo(item);
+            const watchBtnLabel = isWatched
+              ? 'Riguarda'
+              : showEpTracker && nextInfo.episode
+                ? nextInfo.startPosSec > 3
+                  ? isTv
+                    ? `Continua S${nextInfo.season || trackedSeason} · E${nextInfo.episode} (${formatDuration(nextInfo.startPosSec)})`
+                    : `Continua Ep. ${nextInfo.episode} (${formatDuration(nextInfo.startPosSec)})`
+                  : unseenEps > 0 || watchedEps > 0
+                    ? isTv
+                      ? `Continua S${nextInfo.season || trackedSeason} · E${nextInfo.episode}`
+                      : `Continua Ep. ${nextInfo.episode}`
+                    : 'Guarda'
+                : nextInfo.startPosSec > 3
+                  ? `Riprendi (${formatDuration(nextInfo.startPosSec)})`
+                  : 'Guarda';
+
+            const pinnedList = filtered.filter((x) => Boolean(x.pinned));
+            const pinIdx = isPinned ? pinnedList.findIndex((x) => x.id === item.id) : -1;
+            const canMoveUp = isPinned && pinIdx > 0;
+            const canMoveDown = isPinned && pinIdx >= 0 && pinIdx < pinnedList.length - 1;
+
+            return (
+              <article key={item.id} className={`ft-card ${styles.row} ${isPinned ? styles.rowPinned : ''}`}>
+                <div className={styles.rowLeft}>
+                  {editingPinned && isPinned ? (
+                    <div className={styles.pinOrderControls}>
+                      <button
+                        type="button"
+                        className={styles.pinOrderBtn}
+                        disabled={!canMoveUp || reorderPinned.isPending}
+                        onClick={() => reorderPinned.mutate({ id: item.id, direction: 'up' })}
+                        title="Sposta in alto"
+                        aria-label={`Sposta ${item.title} in alto`}
+                      >
+                        <ChevronUp size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.pinOrderBtn}
+                        disabled={!canMoveDown || reorderPinned.isPending}
+                        onClick={() => reorderPinned.mutate({ id: item.id, direction: 'down' })}
+                        title="Sposta in basso"
+                        aria-label={`Sposta ${item.title} in basso`}
+                      >
+                        <ChevronDown size={15} />
+                      </button>
+                    </div>
+                  ) : null}
+                  {item.cover_url ? (
+                    <img className={coverClass} src={item.cover_url} alt={item.title} loading="lazy" />
+                  ) : (
+                    <div className={`${coverClass} ${styles.coverFallback}`}>{getSourceLabel(item.source)}</div>
+                  )}
+
+                  <div className={styles.info}>
+                    <div className={styles.titleRow}>
+                      <span className={styles.title} title={item.title}>
+                        {item.title}
+                      </span>
+                      {isPinned ? (
+                        <span className={styles.pinnedPill}>
+                          <Pin size={10} />
+                          Fissato
+                        </span>
+                      ) : null}
+                      {item.has_new_release && item.release_badge ? (
+                        <span className={styles.releaseBadge}>{item.release_badge}</span>
+                      ) : null}
+                      {item.track_releases ? (
+                        <span
+                          className={styles.trackingPill}
+                          title={
+                            item.series_status === 'completed'
+                              ? 'Serie conclusa — nessuna notifica automatica'
+                              : 'Controllo automatico nuove uscite attivo'
+                          }
+                        >
+                          <BellRing size={11} />
+                          {item.series_status === 'completed'
+                            ? 'Conclusa'
+                            : item.is_upcoming
+                              ? 'In uscita'
+                              : 'In corso'}
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className={styles.meta}>
+                      {getSourceLabel(item.source)}
+                      {progressText ? ` · ${progressText}` : ''}
+                      {isTv && seasonOptions.length > 1
+                        ? ` · Stagione ${trackedSeason} di ${seasonOptions.length}`
+                        : ''}
+                      {showEpTracker && knownEps > 0 ? ` · ${watchedEps}/${knownEps} ep.` : ''}
+                    </p>
+
+                    {showEpTracker ? (
+                      <div className={styles.epTrackerRow}>
+                        {isTv && seasonOptions.length > 1 ? (
+                          <select
+                            className={styles.seasonSelect}
+                            value={trackedSeason}
+                            aria-label={`Seleziona stagione per ${item.title}`}
+                            onChange={(e) => {
+                              const nextSeason = Number(e.target.value);
+                              if (Number.isFinite(nextSeason) && nextSeason >= 1) {
+                                updateWatched.mutate({ id: item.id, season: nextSeason });
+                              }
+                            }}
+                          >
+                            {seasonOptions.map((opt) => (
+                              <option key={opt.number} value={opt.number}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        ) : null}
+                        <span className={styles.epCounterLabel}>
+                          {isTv ? `Stagione ${trackedSeason} · ` : ''}
+                          <strong>
+                            {watchedEps}
+                            {knownEps > 0 ? `/${knownEps}` : ''}
+                          </strong>
+                          {knownEps > 0 ? ' ep.' : ' visti'}
+                        </span>
+                        <span className={unseenEps > 0 ? styles.epStatusNew : styles.epStatusZero}>
+                          {unseenEps > 0
+                            ? `+${unseenEps} da vedere`
+                            : item.series_status === 'ongoing' && knownEps > 0
+                              ? 'In attesa di nuovi episodi'
+                              : '0 nuovi'}
+                        </span>
+                        <div className={styles.epBtnGroup}>
+                          {watchedEps > 0 ? (
+                            <button
+                              type="button"
+                              className={styles.epStepBtn}
+                              onClick={() => updateWatched.mutate({ id: item.id, reset: true })}
+                              title="Reimposta gli episodi visti a 0"
+                            >
+                              Inizio
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            className={styles.epStepBtn}
+                            onClick={() => updateWatched.mutate({ id: item.id, delta: -1 })}
+                            disabled={watchedEps <= 0}
+                            title="Segna 1 episodio in meno (-1)"
+                          >
+                            -1
+                          </button>
+                          <button
+                            type="button"
+                            className={`${styles.epStepBtn} ${styles.epPlusBtn}`}
+                            onClick={() => updateWatched.mutate({ id: item.id, delta: 1 })}
+                            disabled={knownEps > 0 && watchedEps >= knownEps}
+                            title="Ho visto un episodio (+1)"
+                          >
+                            +1
+                          </button>
+                          {unseenEps > 1 ? (
+                            <button
+                              type="button"
+                              className={styles.epStepBtn}
+                              onClick={() => updateWatched.mutate({ id: item.id, markAll: true })}
+                              title="Segna tutti gli episodi usciti come visti"
+                            >
+                              Tutti visti
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className={styles.actions}>
+                  <button
+                    type="button"
+                    className={`${styles.pinBtn} ${isPinned ? styles.pinBtnActive : ''}`}
+                    onClick={() => togglePin.mutate({ id: item.id, pinned: !isPinned })}
+                    title={isPinned ? 'Rimuovi PIN' : 'Fissa in alto (PIN)'}
+                    aria-label={isPinned ? 'Rimuovi PIN' : 'Fissa in alto'}
+                  >
+                    {isPinned ? <PinOff size={15} /> : <Pin size={15} />}
+                  </button>
+                  {item.source === 'movies_tv' || item.source === 'anime' ? (
+                    <button
+                      type="button"
+                      className="sc-btn-secondary"
+                      onClick={() => handleToggleTracking(item)}
+                      title={item.track_releases ? 'Disattiva tracking nuove uscite' : 'Attiva tracking nuove uscite'}
+                    >
+                      {item.track_releases ? <BellRing size={14} /> : <Bell size={14} />}
+                      {item.track_releases ? 'Tracking' : 'Segui uscite'}
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="sc-btn-secondary"
+                    onClick={() => setWatchedState.mutate({ id: item.id, watchedState: isWatched ? 'in_progress' : 'watched' })}
+                    title={isWatched ? 'Riporta nei contenuti in corso' : 'Segna come Visto (sposta nella scheda Visti)'}
+                    aria-label={isWatched ? 'Riporta in corso' : 'Segna come Visto'}
+                    style={isWatched ? { height: 34, padding: '0 10px', fontSize: 12 } : { height: 34, minWidth: 34, padding: '0 9px', fontWeight: 700 }}
+                  >
+                    {isWatched ? <><RotateCcw size={13} />Riporta in corso</> : <><Check size={14} />V</>}
+                  </button>
+                  <button type="button" className="sc-btn-primary" onClick={() => handleWatch(item)}>
+                    <Play size={14} />
+                    {watchBtnLabel}
+                  </button>
+                  <button
+                    type="button"
+                    className="sc-btn-destructive"
+                    onClick={() => remove.mutate(item.id)}
+                  >
+                    <Trash2 size={14} />
+                    Rimuovi
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+
+===== FILE: src\modules\bookmarks\pages\bookmarks-list\bookmarks-list.module.css =====
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.headerRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.headerMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.subtitle {
+  font-size: 12px;
+  color: var(--tertiary-text-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tabBtn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--card-bg-color);
+  color: var(--secondary-text-color);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.tabBtn:hover {
+  border-color: var(--accent-fg);
+  color: var(--primary-text-color);
+}
+
+.tabBtnActive {
+  background-color: var(--primary-color);
+  border-color: var(--primary-color);
+  color: var(--primary-color-text);
+}
+
+.tabBtnActive:hover {
+  color: var(--primary-color-text);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.row {
+  padding: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  transition: border-color 150ms ease;
+}
+
+.rowPinned {
+  border-color: var(--accent-fg);
+}
+
+.rowLeft {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.cover2x3 {
+  width: 48px;
+  height: 64px;
+  border-radius: 4px;
+  object-fit: cover;
+  background-color: var(--search-bar-color);
+  flex-shrink: 0;
+}
+
+.cover16x9 {
+  width: 88px;
+  height: 50px;
+  border-radius: 4px;
+  object-fit: cover;
+  background-color: var(--search-bar-color);
+  flex-shrink: 0;
+}
+
+.coverFallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tertiary-text-color);
+  font-size: 11px;
+}
+
+.info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.titleRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--primary-text-color);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pinnedPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background-color: var(--side-nav-active-color);
+  border: 1px solid var(--accent-fg);
+  color: var(--accent-fg);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.releaseBadge {
+  padding: 2px 7px;
+  border-radius: 4px;
+  background-color: var(--success-color);
+  color: var(--primary-color-text);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.trackingPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--search-bar-color);
+  color: var(--accent-fg);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.meta {
+  font-size: 12px;
+  color: var(--tertiary-text-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.epTrackerRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.seasonSelect {
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--search-bar-color);
+  color: var(--primary-text-color);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.seasonSelect:hover,
+.seasonSelect:focus {
+  border-color: var(--accent-fg);
+  outline: none;
+}
+
+.epCounterLabel {
+  font-size: 12px;
+  color: var(--secondary-text-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.epStatusNew {
+  padding: 2px 7px;
+  border-radius: 4px;
+  background-color: rgba(46, 125, 50, 0.24);
+  border: 1px solid #2e7d32;
+  color: #81c784;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.epStatusZero {
+  padding: 2px 7px;
+  border-radius: 4px;
+  background-color: var(--search-bar-color);
+  border: 1px solid var(--border-subtle-color);
+  color: var(--tertiary-text-color);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.epBtnGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.epStepBtn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--search-bar-color);
+  color: var(--primary-text-color);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.epStepBtn:hover:not(:disabled) {
+  border-color: var(--accent-fg);
+}
+
+.epStepBtn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.epPlusBtn {
+  background-color: var(--primary-color);
+  border-color: var(--primary-color);
+  color: var(--primary-color-text);
+}
+
+.epPlusBtn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.pinBtn {
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle-color);
+  background-color: var(--search-bar-color);
+  color: var(--secondary-text-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.pinBtn:hover {
+  border-color: var(--accent-fg);
+  color: var(--primary-text-color);
+}
+
+.pinBtnActive {
+  background-color: var(--primary-color);
+  border-color: var(--primary-color);
+  color: var(--primary-color-text);
+}
+
+.errorBanner {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid #d32f2f;
+  background-color: rgba(211, 47, 47, 0.14);
+  color: var(--primary-text-color);
+  font-size: 13px;
+}
+
+.liveSection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.liveSectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.liveSectionTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--primary-text-color);
+  margin: 0;
+}
+
+.liveDotIcon {
+  color: #ef4444;
+}
+
+.liveCountPill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background-color: rgba(239, 68, 68, 0.18);
+  color: #f87171;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.liveGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 12px;
+}
+
+.liveCard {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.liveThumbBtn {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: none;
+  padding: 0;
+  background-color: var(--search-bar-color);
+  overflow: hidden;
+}
+
+.liveThumbImg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.liveThumbFallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tertiary-text-color);
+  font-size: 13px;
+}
+
+.liveBadge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background-color: #d32f2f;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.liveViewersBadge {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background-color: rgba(0, 0, 0, 0.78);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.liveCardBody {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.liveCardTop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.liveAvatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.liveMetaCol {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.liveNameBtn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--primary-text-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.liveNameBtn:hover {
+  color: var(--accent-fg);
+}
+
+.liveGame {
+  font-size: 11px;
+  color: var(--tertiary-text-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.unfavBtn {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle-color);
+  background: transparent;
+  color: #f59e0b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.unfavBtn:hover {
+  border-color: #d32f2f;
+  color: #ef4444;
+}
+
+.liveStreamTitle {
+  font-size: 12px;
+  color: var(--secondary-text-color);
+  margin: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.35;
+}
+
+.editPinnedBtn {
+  margin-left: 6px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(74, 222, 128, 0.45);
+  background: rgba(34, 197, 94, 0.14);
+  color: #4ade80;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.editPinnedBtn:hover {
+  background: rgba(34, 197, 94, 0.24);
+  border-color: rgba(74, 222, 128, 0.72);
+  color: #86efac;
+}
+
+.editPinnedBtnActive {
+  background: #22c55e;
+  border-color: #22c55e;
+  color: #052e16;
+}
+
+.editPinnedBtnActive:hover {
+  background: #4ade80;
+  border-color: #4ade80;
+  color: #052e16;
+}
+
+.pinOrderControls {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-right: 4px;
+}
+
+.pinOrderBtn {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid rgba(74, 222, 128, 0.35);
+  background: rgba(34, 197, 94, 0.12);
+  color: #4ade80;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+
+.pinOrderBtn:hover:not(:disabled) {
+  background: rgba(34, 197, 94, 0.28);
+  color: #bbf7d0;
+}
+
+.pinOrderBtn:disabled {
+  opacity: 0.28;
+  cursor: not-allowed;
+}
+
+
+
+===== FILE: src\modules\bookmarks\hooks\useBookmarks.ts =====
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { scenaClient } from '@/shared/api-client/scenaClient';
+import type { IBookmarkItem, IBookmarksResponse, ScenaSource } from '@/shared/types/scena.types';
+import { bookmarkKeys } from './bookmarkKeys';
+
+function sortBookmarks(items: IBookmarkItem[]): IBookmarkItem[] {
+  return [...items].sort((a, b) => {
+    const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+    if (pinDiff !== 0) return pinDiff;
+    const notifDiff = Number(Boolean(b.notify_new_release)) - Number(Boolean(a.notify_new_release));
+    if (notifDiff !== 0) return notifDiff;
+    const relDiff = Number(Boolean(b.has_new_release)) - Number(Boolean(a.has_new_release));
+    if (relDiff !== 0) return relDiff;
+    return (b.updated_at || b.created_at || 0) - (a.updated_at || a.created_at || 0);
+  });
+}
+
+export function useBookmarks(enabled = true) {
+  return useQuery({
+    queryKey: bookmarkKeys.list(),
+    queryFn: () => scenaClient.getBookmarks(),
+    enabled,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  });
+}
+
+export function useBookmarkMutations() {
+  const queryClient = useQueryClient();
+
+  const upsert = useMutation({
+    mutationFn: (payload: Partial<IBookmarkItem> & { source: ScenaSource; media_id: string }) =>
+      scenaClient.upsertBookmark(payload),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: bookmarkKeys.all });
+    },
+  });
+
+  const remove = useMutation({
+    mutationFn: (id: string) => scenaClient.deleteBookmark(id),
+    onMutate: async (id: string) => {
+      await queryClient.cancelQueries({ queryKey: bookmarkKeys.list() });
+      const prev = queryClient.getQueryData<IBookmarksResponse>(bookmarkKeys.list());
+      if (prev) {
+        const nextItems = prev.items.filter((it) => it.id !== id);
+        queryClient.setQueryData<IBookmarksResponse>(bookmarkKeys.list(), {
+          ...prev,
+          items: nextItems,
+          new_releases_count: nextItems.filter((it) => Boolean(it.notify_new_release)).length,
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _id, ctx) => {
+      if (ctx?.prev) {
+        queryClient.setQueryData<IBookmarksResponse>(bookmarkKeys.list(), ctx.prev);
+      }
+    },
+    onSuccess: (data) => {
+      if (data && Array.isArray(data.items)) {
+        queryClient.setQueryData<IBookmarksResponse>(bookmarkKeys.list(), data);
+      } else {
+        queryClient.invalidateQueries({ queryKey: bookmarkKeys.all });
+      }
+    },
+  });
+
+  const togglePin = useMutation({
+    mutationFn: (payload: { id: string; pinned?: boolean }) =>
+      scenaClient.toggleBookmarkPin(payload.id, payload.pinned),
+    onMutate: async (payload) => {
+      await queryClient.cancelQueries({ queryKey: bookmarkKeys.list() });
+      const prev = queryClient.getQueryData<IBookmarksResponse>(bookmarkKeys.list());
+      if (prev) {
+        const nextItems = sortBookmarks(
+          prev.items.map((it) =>
+            it.id === payload.id
+              ? { ...it, pinned: payload.pinned ?? !Boolean(it.pinned), updated_at: Math.floor(Date.now() / 1000) }
+              : it
+          )
+        );
+        queryClient.setQueryData<IBookmarksResponse>(bookmarkKeys.list(), {
+          ...prev,
+          items: nextItems,
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) {
+        queryClient.setQueryData<IBookmarksResponse>(bookmarkKeys.list(), ctx.prev);
+      }
+    },
+    onSuccess: (data) => {
+      if (data && Array.isArray(data.items)) {
+        queryClient.setQueryData<IBookmarksResponse>(bookmarkKeys.list(), data);
+      } else {
+        queryClient.invalidateQueries({ queryKey: bookmarkKeys.all });
+      }
+    },
+  });
+
+  const checkNow = useMutation({
+    mutationFn: () => scenaClient.checkBookmarksNow(),
+    onSuccess: (data) => {
+      queryClient.setQueryData<IBookmarksResponse>(bookmarkKeys.list(), data);
+    },
+  });
+
+  const markSeen = useMutation({
+    mutationFn: (id: string) => scenaClient.markBookmarkSeen(id),
+    onSuccess: (data) => {
+      if (data && Array.isArray(data.items)) {
+        queryClient.setQueryData<IBookmarksResponse>(bookmarkKeys.list(), data);
+      } else {
+        queryClient.invalidateQueries({ queryKey: bookmarkKeys.all });
+      }
+    },
+  });
+
+  const updateWatched = useMutation({
+    mutationFn: (payload: { id: string; delta?: number; markAll?: boolean; reset?: boolean; season?: number }) =>
+      scenaClient.updateBookmarkWatched(
+        payload.id,
+        payload.delta ?? 1,
+        Boolean(payload.markAll),
+        Boolean(payload.reset),
+        payload.season
+      ),
+    onMutate: async (payload) => {
+      await queryClient.cancelQueries({ queryKey: bookmarkKeys.list() });
+      const prev = queryClient.getQueryData<IBookmarksResponse>(bookmarkKeys.list());
+      if (prev) {
+        const nextItems = prev.items.map((it) => {
+          if (it.id !== payload.id) return it;
+          if (typeof payload.season === 'number') {
+            const seasonsInfo = Array.isArray(it.seasons_info) ? it.seasons_info : [];
+            const validNums = seasonsInfo.map((s) => s.number);
+            const maxAllowed =
+              validNums.length > 0
+                ? validNums[validNums.length - 1]
+                : Math.max(1, it.known_seasons || it.tracked_season || 1);
+            const clampedS = Math.max(1, Math.min(payload.season, maxAllowed));
+            const sInfo = seasonsInfo.find((s) => s.number === clampedS);
+            const known = sInfo ? Math.max(0, sInfo.episodes_count) : Math.max(0, it.known_episodes || 0);
+            const wbs = { ...(it.watched_by_season || {}) };
+            const rawW = wbs[String(clampedS)] ?? 0;
+            const nextW = known > 0 ? Math.min(known, rawW) : rawW;
+            const unseen = Math.max(0, known - nextW);
+            const ks = validNums.length > 0 ? validNums.length : Math.max(1, it.known_seasons || 1);
+            const epPart = unseen === 1 ? '+1 nuovo ep.' : `+${unseen} nuovi ep.`;
+            return {
+              ...it,
+              tracked_season: clampedS,
+              known_seasons: ks,
+              known_episodes: known,
+              watched_episodes: nextW,
+              unseen_episodes: unseen,
+              watched_by_season: { ...wbs, [String(clampedS)]: nextW },
+              has_new_release: unseen > 0,
+              notify_new_release: unseen > 0 ? Boolean(it.notify_new_release) : false,
+              release_badge: unseen === 0 ? '' : ks > 1 || clampedS > 1 ? `S${clampedS} · ${epPart}` : epPart,
+            };
+          }
+          const curS = Math.max(1, it.tracked_season || 1);
+          const known = Math.max(0, it.known_episodes || 0);
+          const curW = Math.max(0, it.watched_episodes ?? 0);
+          const nextW = payload.reset
+            ? 0
+            : payload.markAll
+              ? known
+              : Math.max(0, known > 0 ? Math.min(known, curW + (payload.delta ?? 1)) : curW + (payload.delta ?? 1));
+          const unseen = Math.max(0, known - nextW);
+          const ks = Math.max(it.known_seasons || 0, curS);
+          const epPart = unseen === 1 ? '+1 nuovo ep.' : `+${unseen} nuovi ep.`;
+          return {
+            ...it,
+            watched_episodes: nextW,
+            unseen_episodes: unseen,
+            watched_by_season: { ...(it.watched_by_season || {}), [String(curS)]: nextW },
+            has_new_release: unseen > 0,
+            notify_new_release: unseen > 0 ? Boolean(it.notify_new_release) : false,
+            release_badge: unseen === 0 ? '' : ks > 1 || curS > 1 ? `S${curS} · ${epPart}` : epPart,
+          };
+        });
+        queryClient.setQueryData<IBookmarksResponse>(bookmarkKeys.list(), {
+          ...prev,
+          items: nextItems,
+          new_releases_count: nextItems.filter((it) => Boolean(it.notify_new_release)).length,
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) {
+        queryClient.setQueryData<IBookmarksResponse>(bookmarkKeys.list(), ctx.prev);
+      }
+    },
+    onSuccess: (data) => {
+      if (data && Array.isArray(data.items)) {
+        queryClient.setQueryData<IBookmarksResponse>(bookmarkKeys.list(), data);
+      } else {
+        queryClient.invalidateQueries({ queryKey: bookmarkKeys.all });
+      }
+    },
+  });
+
+  const setWatchedState = useMutation({
+    mutationFn: (payload: { id: string; watchedState: 'in_progress' | 'watched' }) =>
+      scenaClient.setBookmarkWatchedState(payload.id, payload.watchedState),
+    onMutate: async (payload) => {
+      await queryClient.cancelQueries({ queryKey: bookmarkKeys.list() });
+      const prev = queryClient.getQueryData<IBookmarksResponse>(bookmarkKeys.list());
+      if (prev) {
+        const nowSec = Math.floor(Date.now() / 1000);
+        const nextItems = prev.items.map((it) =>
+          it.id === payload.id
+            ? {
+                ...it,
+                watched_state: payload.watchedState,
+                completed_at: payload.watchedState === 'watched' ? nowSec : null,
+                notify_new_release: payload.watchedState === 'watched' ? false : it.notify_new_release,
+                updated_at: nowSec,
+              }
+            : it
+        );
+        queryClient.setQueryData<IBookmarksResponse>(bookmarkKeys.list(), { ...prev, items: nextItems });
+      }
+      return { prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) queryClient.setQueryData<IBookmarksResponse>(bookmarkKeys.list(), ctx.prev);
+    },
+    onSuccess: (data) => {
+      if (data && Array.isArray(data.items)) queryClient.setQueryData<IBookmarksResponse>(bookmarkKeys.list(), data);
+      else queryClient.invalidateQueries({ queryKey: bookmarkKeys.all });
+    },
+  });
+
+  const reorderPinned = useMutation({
+    mutationFn: ({ id, direction }: { id: string; direction: 'up' | 'down' }) =>
+      scenaClient.reorderPinnedBookmark(id, direction),
+    onSuccess: (res) => {
+      queryClient.setQueryData(bookmarkKeys.list(), res);
+    },
+  });
+
+  return { upsert, remove, togglePin, reorderPinned, checkNow, markSeen, updateWatched, setWatchedState };
+}
+
+
+===== FILE: src\modules\bookmarks\stores\bookmarks.store.ts =====
+import { create } from 'zustand';
+
+export type BookmarkFilterTab = 'all' | 'anime' | 'movies' | 'tv' | 'sport' | 'twitch' | 'youtube' | 'watched';
+
+export interface IBookmarksUiState {
+  activeTab: BookmarkFilterTab;
+  setActiveTab: (tab: BookmarkFilterTab) => void;
+  reset: () => void;
+}
+
+export const useBookmarksUiStore = create<IBookmarksUiState>()((set) => ({
+  activeTab: 'all',
+  setActiveTab: (activeTab) => set({ activeTab }),
+  reset: () => set({ activeTab: 'all' }),
+}));
+
+
+===== FILE: src\shared\components\AppShell\AppShell.minimal.css =====
+/* Palette minimale 3 temi: Scuro (dark), Bianco (light), Nero OLED (black) */
+/* In tutti e 3 i temi --side-nav-color e leggermente piu scuro di --bg */
+:root,
+:root[data-scena-theme='dark'],
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #141418;
+  --topbar-bg: #141418;
+  --surface-1: #1b1b21;
+  --surface-2: #24242c;
+  --border: rgba(255, 255, 255, 0.08);
+  --text: #ececf1;
+  --text-2: #a8a8b3;
+  --text-3: #787885;
+  --accent: #8b5cf6;
+
+  --bg-color: #141418;
+  --side-nav-color: #0c0c0f;
+  --side-nav-hover-color: #202028;
+  --side-nav-active-color: #24242c;
+  --card-bg-color: #1b1b21;
+  --search-bar-color: #1b1b21;
+  --border-subtle-color: rgba(255, 255, 255, 0.08);
+  --primary-text-color: #ececf1;
+  --secondary-text-color: #a8a8b3;
+  --tertiary-text-color: #787885;
+  --primary-color: #8b5cf6;
+  --primary-color-text: #ffffff;
+  --accent-fg: #8b5cf6;
+  --purple-outline-hover: rgba(255, 255, 255, 0.16);
+}
+
+:root[data-scena-theme='light'],
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f5f6f8;
+  --topbar-bg: #f5f6f8;
+  --surface-1: #ffffff;
+  --surface-2: #e2e5ec;
+  --border: rgba(15, 23, 42, 0.14);
+  --text: #111318;
+  --text-2: #3b404d;
+  --text-3: #565d6d;
+  --accent: #6d28d9;
+
+  --bg-color: #f5f6f8;
+  --side-nav-color: #e4e7ef;
+  --side-nav-hover-color: #d6dae6;
+  --side-nav-active-color: #cfd4e2;
+  --card-bg-color: #ffffff;
+  --search-bar-color: #ffffff;
+  --border-subtle-color: rgba(15, 23, 42, 0.14);
+  --primary-text-color: #111318;
+  --secondary-text-color: #3b404d;
+  --tertiary-text-color: #565d6d;
+  --primary-color: #6d28d9;
+  --primary-color-text: #ffffff;
+  --accent-fg: #6d28d9;
+  --purple-outline-hover: rgba(15, 23, 42, 0.24);
+}
+
+:root[data-scena-theme='black'],
+:root[data-theme='black'] {
+  color-scheme: dark;
+  --bg: #030304;
+  --topbar-bg: #000000;
+  --surface-1: #111115;
+  --surface-2: #1a1a21;
+  --border: rgba(255, 255, 255, 0.09);
+  --text: #f4f4f8;
+  --text-2: #a3a9b6;
+  --text-3: #747b89;
+  --accent: #8b5cf6;
+
+  --bg-color: #030304;
+  --side-nav-color: #000000;
+  --side-nav-hover-color: #16161c;
+  --side-nav-active-color: #1c1c24;
+  --card-bg-color: #111115;
+  --search-bar-color: #111115;
+  --border-subtle-color: rgba(255, 255, 255, 0.09);
+  --primary-text-color: #f4f4f8;
+  --secondary-text-color: #a3a9b6;
+  --tertiary-text-color: #747b89;
+  --primary-color: #8b5cf6;
+  --primary-color-text: #ffffff;
+  --accent-fg: #8b5cf6;
+  --purple-outline-hover: rgba(255, 255, 255, 0.18);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background-color: var(--bg);
+  color: var(--text);
+}
+
+/* Layout fisso a 100vh: titlebar Windows + topbar sempre visibili, scrollbar solo sotto la topbar */
+.sc-min-shell {
+  height: 100vh !important;
+  max-height: 100vh !important;
+  overflow: hidden !important;
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+.sc-min-body-row {
+  flex: 1 1 0% !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+  display: flex !important;
+}
+
+.sc-min-content-area {
+  flex: 1 1 0% !important;
+  min-height: 0 !important;
+  height: 100% !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+}
+
+/* Sidebar fissa, leggermente piu scura e compatta per mostrare tutte le voci senza scroll */
+.sc-min-side-nav[data-sc-sidebar-open='true'] {
+  position: relative !important;
+  top: auto !important;
+  align-self: stretch !important;
+  width: 212px !important;
+  min-width: 212px !important;
+  max-width: 212px !important;
+  height: 100% !important;
+  max-height: 100% !important;
+  flex: 0 0 212px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: flex-start !important;
+  gap: 8px !important;
+  overflow: hidden !important;
+  padding-top: 6px !important;
+  padding-bottom: 10px !important;
+  background-color: var(--side-nav-color) !important;
+  border-right: 1px solid var(--border) !important;
+  opacity: 1 !important;
+  pointer-events: auto !important;
+  transition: width 160ms ease, min-width 160ms ease, opacity 140ms ease !important;
+}
+
+.sc-min-side-nav[data-sc-sidebar-open='false'] {
+  width: 0 !important;
+  min-width: 0 !important;
+  max-width: 0 !important;
+  height: 100% !important;
+  flex: 0 0 0px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border-right-width: 0 !important;
+  overflow: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: width 160ms ease, min-width 160ms ease, opacity 140ms ease !important;
+}
+
+.sc-min-side-nav ul {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 2px !important;
+  margin: 0 !important;
+  padding: 0 8px !important;
+  list-style: none !important;
+  overflow: visible !important;
+}
+
+.sc-min-side-nav li {
+  flex-shrink: 0 !important;
+  overflow: visible !important;
+}
+
+/* Barra superiore e titlebar Windows fisse, separate dalla stessa linea sottile */
+.sc-min-top-bar {
+  position: relative !important;
+  top: auto !important;
+  flex-shrink: 0 !important;
+  z-index: 50;
+  background-color: var(--topbar-bg) !important;
+  border-bottom: 1px solid var(--border) !important;
+}
+
+.sc-win-titlebar {
+  position: relative;
+  z-index: 60;
+  width: 100%;
+  height: 35px;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 144px 3px 12px;
+  background-color: var(--topbar-bg);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  user-select: none;
+  -webkit-app-region: drag;
+}
+
+.sc-win-titlebar::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background-color: var(--border);
+  pointer-events: none;
+  z-index: 100;
+}
+
+.sc-win-titlebar-icon {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  display: block;
+}
+
+.sc-win-titlebar-text {
+  line-height: 1;
+  letter-spacing: 0.01em;
+}
+
+@media (display-mode: fullscreen) {
+  .sc-win-titlebar {
+    display: none;
+  }
+}
+
+/* Contrasto garantito nel tema bianco su testi, pulsanti secondari, input e card */
+:root[data-scena-theme='light'] .sc-btn-secondary,
+:root[data-theme='light'] .sc-btn-secondary {
+  background-color: #ffffff;
+  color: #111318;
+  border-color: rgba(15, 23, 42, 0.18);
+}
+
+:root[data-scena-theme='light'] .sc-btn-secondary:hover,
+:root[data-theme='light'] .sc-btn-secondary:hover {
+  background-color: #e6e9f0;
+  color: #111318;
+}
+
+:root[data-scena-theme='light'] .sc-btn-primary,
+:root[data-theme='light'] .sc-btn-primary {
+  background-color: #6d28d9;
+  color: #ffffff;
+  border-color: #6d28d9;
+}
+
+:root[data-scena-theme='light'] .sc-btn-link,
+:root[data-theme='light'] .sc-btn-link {
+  color: #5b21b6;
+}
+
+:root[data-scena-theme='light'] input,
+:root[data-theme='light'] input,
+:root[data-scena-theme='light'] select,
+:root[data-theme='light'] select,
+:root[data-scena-theme='light'] textarea,
+:root[data-theme='light'] textarea {
+  color: #111318;
+}
+
+:root[data-scena-theme='light'] input::placeholder,
+:root[data-theme='light'] input::placeholder,
+:root[data-scena-theme='light'] textarea::placeholder,
+:root[data-theme='light'] textarea::placeholder {
+  color: #565d6d;
+  opacity: 1;
+}
+
+/* Sidebar minimal: voce attiva con --side-nav-active-color e barra 3px a sinistra */
+.sc-min-nav-item {
+  position: relative;
+  min-height: 30px !important;
+  height: 30px !important;
+  padding-top: 4px !important;
+  padding-bottom: 4px !important;
+  border-radius: 8px !important;
+  color: var(--text-2) !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  flex-shrink: 0 !important;
+  overflow: visible !important;
+  transition: background-color 140ms ease, color 140ms ease !important;
+}
+
+.sc-min-nav-item svg {
+  color: var(--text-2);
+  flex-shrink: 0;
+  transition: color 140ms ease;
+}
+
+.sc-min-nav-item:hover {
+  background-color: var(--side-nav-hover-color, var(--surface-2)) !important;
+  color: var(--text) !important;
+}
+
+.sc-min-nav-item:hover svg {
+  color: var(--text);
+}
+
+.sc-min-nav-item.sc-min-nav-active {
+  background-color: var(--side-nav-active-color, var(--surface-2)) !important;
+  color: var(--text) !important;
+  font-weight: 600;
+}
+
+.sc-min-nav-item.sc-min-nav-active svg {
+  color: var(--accent);
+}
+
+.sc-min-nav-item.sc-min-nav-active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background-color: var(--accent);
+}
+
+.sc-min-nav-bottom {
+  margin-top: auto;
+  padding-top: 4px !important;
+  flex-shrink: 0 !important;
+  overflow: visible !important;
+}
+
+.sc-min-nav-divider {
+  border: none !important;
+  height: 1px !important;
+  background-color: var(--border) !important;
+  margin: 0 8px 8px !important;
+}
+
+.sc-min-breadcrumb-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-2);
+}
+
+.sc-min-dl-btn {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 6px;
+  border-radius: 8px !important;
+}
+
+.sc-min-dl-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background-color: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Pallino verde affianco a Bookmark quando ci sono nuovi episodi da vedere */
+.sc-min-bm-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background-color: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.7);
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+
+

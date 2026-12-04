@@ -4,7 +4,7 @@
     "description":  "Video, Shorts, Live, Iscrizioni e Playlist stile FreeTube con WatchParty sincronizzato.",
     "icon":  "icon.png",
     "category":  "video",
-    "version":  "1.0.6",
+    "version":  "1.0.7",
     "min_core":  "0.1.0",
     "watchparty_protocol":  1,
     "ui_page":  "youtube",

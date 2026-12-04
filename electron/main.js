@@ -575,6 +575,79 @@ function findFfmpegBinary() {
   return '';
 }
 
+let ffmpegDownloadPromise = null;
+
+async function ensureFfmpegBinary(ctrl = null, onStatus = null) {
+  const existing = findFfmpegBinary();
+  if (existing) return existing;
+  if (process.platform !== 'win32') return '';
+  if (ffmpegDownloadPromise) {
+    if (onStatus) onStatus('Attendo completamento download FFmpeg…', 10);
+    return ffmpegDownloadPromise;
+  }
+
+  const rp = getRuntimePaths();
+  const binDir = path.join(rp.dataDir, 'bin');
+  const destPath = path.join(binDir, 'ffmpeg.exe');
+  const tmpZip = path.join(os.tmpdir(), `scena_ffmpeg_${Date.now()}.zip`);
+  const dlCtrl = ctrl || { canceled: false, abort: () => {} };
+
+  ffmpegDownloadPromise = (async () => {
+    try {
+      fs.mkdirSync(binDir, { recursive: true });
+      const urls = [
+        'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip',
+        'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip',
+      ];
+      let downloaded = false;
+      let lastErr = null;
+      for (const u of urls) {
+        try {
+          if (onStatus) onStatus('Scarico FFmpeg automaticamente (solo la prima volta)…', 6);
+          await downloadStreamToFile(u, tmpZip, dlCtrl, (rec, tot) => {
+            if (onStatus && tot > 0) {
+              const p = Math.round((rec / tot) * 100);
+              const barPct = Math.min(24, Math.max(6, 6 + Math.round((rec / tot) * 18)));
+              onStatus(`Scarico FFmpeg (${p}%)…`, barPct);
+            }
+          }, 0, '', true);
+          downloaded = true;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (dlCtrl.canceled || err?.message === 'DOWNLOAD_CANCELED') throw err;
+          try { if (fs.existsSync(tmpZip)) fs.unlinkSync(tmpZip); } catch (_) { }
+        }
+      }
+      if (!downloaded) {
+        throw lastErr || new Error('Impossibile scaricare FFmpeg automaticamente.');
+      }
+      if (onStatus) onStatus('Estrazione FFmpeg in corso…', 25);
+      const psCmd = [
+        "Add-Type -AssemblyName System.IO.Compression.FileSystem;",
+        `$z=[System.IO.Compression.ZipFile]::OpenRead('${tmpZip.replace(/'/g, "''")}');`,
+        "$e=$z.Entries | Where-Object { $_.Name -ieq 'ffmpeg.exe' } | Select-Object -First 1;",
+        "if(-not $e){ $z.Dispose(); exit 2 };",
+        `[System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, '${destPath.replace(/'/g, "''")}', $true);`,
+        "$z.Dispose();"
+      ].join(' ');
+      const exRes = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCmd], {
+        windowsHide: true,
+        timeout: 90000,
+      });
+      if (!exRes || exRes.status !== 0 || !fs.existsSync(destPath)) {
+        throw new Error('Estrazione di ffmpeg.exe non riuscita.');
+      }
+      return destPath;
+    } finally {
+      try { if (fs.existsSync(tmpZip)) fs.unlinkSync(tmpZip); } catch (_) { }
+      ffmpegDownloadPromise = null;
+    }
+  })();
+
+  return ffmpegDownloadPromise;
+}
+
 function sanitizeDownloadFilename(rawTitle, ext) {
   const base = String(rawTitle || 'youtube_video')
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
@@ -901,7 +974,8 @@ async function startYouTubeDownload(opts = {}) {
     return dlOpts || { ok: false, error_code: 'YOUTUBE_DOWNLOAD_UNAVAILABLE', message: 'Impossibile ottenere gli stream per il download.' };
   }
 
-  const ffmpegBin = findFfmpegBinary();
+  let ffmpegBin = findFfmpegBinary();
+  const canAutoFfmpeg = Boolean(ffmpegBin) || process.platform === 'win32';
   const safeTitle = String(opts.title || dlOpts.title || videoId).trim();
 
   let videoUrl = '';
@@ -918,11 +992,11 @@ async function startYouTubeDownload(opts = {}) {
     if (!audioUrl) {
       return { ok: false, error_code: 'NO_AUDIO_STREAM', message: 'Nessuna traccia audio scaricabile trovata per questo video.' };
     }
-    if (!ffmpegBin) {
+    if (!canAutoFfmpeg) {
       return {
         ok: false,
         error_code: 'FFMPEG_REQUIRED',
-        message: 'Per convertire in MP3 serve FFmpeg sul PC. Installalo con "winget install Gyan.FFmpeg" (oppure copia ffmpeg.exe in SCENA_Data/data/bin) e riprova.',
+        message: 'FFmpeg non disponibile su questa piattaforma.',
       };
     }
   } else {
@@ -931,13 +1005,13 @@ async function startYouTubeDownload(opts = {}) {
     const matchProg = progList.find((q) => q.label === requestedQuality);
     const matchAdap = adaptiveList.find((q) => q.label === requestedQuality);
 
-    if (matchAdap && audioUrl && ffmpegBin) {
+    if (matchAdap && audioUrl && canAutoFfmpeg) {
       videoUrl = matchAdap.url;
       needsMux = true;
     } else if (matchProg) {
       videoUrl = matchProg.url;
       needsMux = false;
-    } else if (ffmpegBin && adaptiveList.length > 0 && audioUrl) {
+    } else if (canAutoFfmpeg && adaptiveList.length > 0 && audioUrl) {
       videoUrl = adaptiveList[0].url;
       needsMux = true;
     } else if (progList.length > 0) {
@@ -946,10 +1020,8 @@ async function startYouTubeDownload(opts = {}) {
     } else {
       return {
         ok: false,
-        error_code: ffmpegBin ? 'NO_VIDEO_STREAM' : 'FFMPEG_REQUIRED',
-        message: ffmpegBin
-          ? 'Nessun flusso MP4 scaricabile disponibile per questo video.'
-          : 'Questo video offre solo flussi separati HD: installa FFmpeg ("winget install Gyan.FFmpeg") per unirli in MP4.',
+        error_code: 'NO_VIDEO_STREAM',
+        message: 'Nessun flusso MP4 scaricabile disponibile per questo video.',
       };
     }
   }
@@ -983,6 +1055,11 @@ async function startYouTubeDownload(opts = {}) {
 
   (async () => {
     try {
+      if (!ffmpegBin && (format === 'mp3' || needsMux)) {
+        ffmpegBin = await ensureFfmpegBinary(ctrl, (msg, pct) => {
+          emitYtDownloadProgress({ downloadId, videoId, format, status: 'downloading', progress: pct, message: msg, filePath: targetPath });
+        });
+      }
       emitYtDownloadProgress({
         downloadId, videoId, format, status: 'downloading', progress: 2,
         message: format === 'mp3' ? 'Download traccia audio…' : needsMux ? 'Download video HD…' : 'Download MP4…',
@@ -1545,10 +1622,36 @@ async function checkBookmarksAndNotify({ forceCheck = false } = {}) {
       : await backendJsonRequest('GET', '/api/v1/bookmarks', null, 15000);
     const items = Array.isArray(data?.items) ? data.items : [];
     const fresh = [];
+    const isEpisodicItem = (it) => {
+      const src = String(it?.source || '').toLowerCase();
+      const cat = String(it?.category || '').toLowerCase();
+      const extraType = String(it?.extra?.type || '').toLowerCase();
+      return (
+        src === 'anime' ||
+        cat === 'tv' ||
+        cat === 'anime' ||
+        extraType === 'tv' ||
+        (Array.isArray(it?.seasons_info) && it.seasons_info.length > 0) ||
+        Number(it?.known_seasons || 0) > 0
+      );
+    };
+
+    const isTvItem = (it) => {
+      if (String(it?.source || '').toLowerCase() !== 'movies_tv') return false;
+      return isEpisodicItem(it);
+    };
+
     for (const it of items) {
-      // Notifica per nuovi episodi rilevati dal backend
+      // Notifica solo nuovi episodi reali (mai 0/0 o titoli già segnati come Visti)
       if (!it || !it.notify_new_release) continue;
-      const key = `${it.id}:${it.tracked_season || 1}:${it.known_episodes || 0}:${it.release_badge || ''}`;
+      if (it.watched_state === 'watched') continue;
+      const episodic = isEpisodicItem(it);
+      const k = Math.max(0, Number(it.known_episodes || 0));
+      const w = Math.max(0, Number(it.watched_episodes || 0));
+      const unseen = typeof it.unseen_episodes === 'number' ? Math.max(0, it.unseen_episodes) : Math.max(0, k - w);
+      if (episodic && (k <= 0 || unseen <= 0)) continue;
+
+      const key = `${it.id}:${it.tracked_season || 1}:${k}:${unseen}`;
       if (!notifiedReleaseKeys.has(key)) {
         notifiedReleaseKeys.add(key);
         fresh.push(it);
@@ -1558,27 +1661,38 @@ async function checkBookmarksAndNotify({ forceCheck = false } = {}) {
 
     if (fresh.length === 1) {
       const it = fresh[0];
-      const sNum = Number(it.tracked_season || 1);
-      const w = Number(it.watched_episodes || 0);
-      const k = Number(it.known_episodes || 0);
+      const sNum = Math.max(1, Number(it.tracked_season || 1));
+      const w = Math.max(0, Number(it.watched_episodes || 0));
+      const k = Math.max(0, Number(it.known_episodes || 0));
+      const unseen = typeof it.unseen_episodes === 'number' ? Math.max(0, it.unseen_episodes) : Math.max(0, k - w);
+      const tv = isTvItem(it);
+      const epWord = k === 1 ? 'episodio' : 'episodi';
+      const newWord = unseen === 1 ? 'nuovo' : 'nuovi';
       const detail =
         k > 0
-          ? `Stagione ${sNum} · ${w}/${k} ep.${it.release_badge ? ` (${it.release_badge})` : ''}`
-          : it.release_badge || 'Nuovo episodio disponibile!';
+          ? tv
+            ? `Stagione ${sNum} · ${k} ${epWord} (${w}/${k} visti · +${unseen} ${newWord})`
+            : `${k} ${epWord} disponibili (${w}/${k} visti · +${unseen} ${newWord})`
+          : it.release_badge || 'Disponibile ora!';
       showNativeEpisodeNotification(`SCENA · ${it.title}`, detail, '#/bookmarks');
     } else {
       const lines = fresh.slice(0, 4).map((it) => {
-        const sNum = Number(it.tracked_season || 1);
-        const w = Number(it.watched_episodes || 0);
-        const k = Number(it.known_episodes || 0);
-        const progress = k > 0 ? `S${sNum} ${w}/${k}` : it.release_badge || 'Nuovo';
-        return `• ${it.title} (${progress})`;
+        const sNum = Math.max(1, Number(it.tracked_season || 1));
+        const w = Math.max(0, Number(it.watched_episodes || 0));
+        const k = Math.max(0, Number(it.known_episodes || 0));
+        const unseen = typeof it.unseen_episodes === 'number' ? Math.max(0, it.unseen_episodes) : Math.max(0, k - w);
+        const tv = isTvItem(it);
+        if (k > 0) {
+          const prefix = tv ? `S${sNum} · ` : '';
+          return `• ${it.title} — ${prefix}${k} ep. (${w}/${k} visti, +${unseen} nuovi)`;
+        }
+        return `• ${it.title} — ${it.release_badge || 'Disponibile ora'}`;
       });
       if (fresh.length > 4) {
         lines.push(`…e altri ${fresh.length - 4} titoli nei Bookmark`);
       }
       showNativeEpisodeNotification(
-        `SCENA · ${fresh.length} nuovi episodi in corso`,
+        `SCENA · Nuovi episodi disponibili (${fresh.length})`,
         lines.join('\n'),
         '#/bookmarks'
       );
@@ -1631,6 +1745,440 @@ function applyMainWindowTheme(rawTheme) {
     }
   }
   return t;
+}
+
+
+function extractYouTubeEmbedVideoId(rawUrl) {
+  const u = String(rawUrl || '');
+  const m = u.match(/youtube(?:-nocookie)?\.com\/embed\/([A-Za-z0-9_-]{11})/i);
+  return m ? m[1] : '';
+}
+
+async function injectYouTubeSkipAndTimeline(frame, videoId) {
+  if (!frame || frame.isDestroyed() || !videoId) return;
+  try {
+    let segs = [];
+    try {
+      const res = await backendJsonRequest(
+        'GET',
+        `/api/v1/skip-segments?source=youtube&media_id=${encodeURIComponent(videoId)}`,
+        null,
+        7000
+      );
+      if (Array.isArray(res?.segments)) segs = res.segments;
+    } catch (_) { }
+
+    let cfg = { introSkipEnabled: true, sponsorSkipEnabled: true, isWpGuest: false };
+    try {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        const hostCfg = await mainWindow.webContents.executeJavaScript(`(() => {
+          try {
+            const c = window.__scenaYtSkipConfig || {};
+            const rawIntro = window.localStorage.getItem('scena_player_intro_skip_v1');
+            const rawSponsor = window.localStorage.getItem('scena_player_sponsor_skip_v1');
+            return {
+              introSkipEnabled: typeof c.introSkipEnabled === 'boolean' ? c.introSkipEnabled : (rawIntro === null ? true : rawIntro === '1'),
+              sponsorSkipEnabled: typeof c.sponsorSkipEnabled === 'boolean' ? c.sponsorSkipEnabled : (rawSponsor === null ? true : rawSponsor === '1'),
+              isWpGuest: Boolean(c.isWpGuest),
+              segments: Array.isArray(c.segments) && c.videoId === ${JSON.stringify(videoId)} ? c.segments : null
+            };
+          } catch (_) { return { introSkipEnabled: true, sponsorSkipEnabled: true, isWpGuest: false, segments: null }; }
+        })()`, false);
+        if (hostCfg) {
+          cfg.introSkipEnabled = Boolean(hostCfg.introSkipEnabled);
+          cfg.sponsorSkipEnabled = Boolean(hostCfg.sponsorSkipEnabled);
+          cfg.isWpGuest = Boolean(hostCfg.isWpGuest);
+          if (Array.isArray(hostCfg.segments) && hostCfg.segments.length > 0 && segs.length === 0) {
+            segs = hostCfg.segments;
+          }
+        }
+      }
+    } catch (_) { }
+
+    const initPayload = JSON.stringify({
+      videoId,
+      segments: segs,
+      introSkipEnabled: cfg.introSkipEnabled,
+      sponsorSkipEnabled: cfg.sponsorSkipEnabled,
+      isWpGuest: cfg.isWpGuest,
+    });
+
+    const script = `(() => {
+      const INIT = ${initPayload};
+      const STATE = (window.__scenaSbState = window.__scenaSbState || {
+        videoId: '',
+        segments: [],
+        introSkipEnabled: true,
+        sponsorSkipEnabled: true,
+        isWpGuest: false,
+        skippedIds: new Set(),
+        bound: false,
+        act: Date.now(),
+        out: false,
+        mouse: null,
+        raf: 0,
+        rafAt: 0,
+        ah: false,
+        opPrev: 1,
+        dbg: null,
+        err: '',
+      });
+      if (typeof STATE.act !== 'number') { STATE.act = Date.now(); STATE.out = false; STATE.mouse = null; STATE.raf = 0; }
+      if (typeof STATE.rafAt !== 'number') { STATE.rafAt = 0; STATE.ah = false; STATE.opPrev = 1; STATE.dbg = null; STATE.err = ''; }
+
+      if (STATE.videoId !== INIT.videoId) {
+        STATE.videoId = INIT.videoId;
+        STATE.skippedIds = new Set();
+        STATE.segments = [];
+      }
+      if (Array.isArray(INIT.segments) && INIT.segments.length > 0) {
+        STATE.segments = INIT.segments;
+      } else if (!Array.isArray(STATE.segments)) {
+        STATE.segments = [];
+      }
+      STATE.introSkipEnabled = Boolean(INIT.introSkipEnabled);
+      STATE.sponsorSkipEnabled = Boolean(INIT.sponsorSkipEnabled);
+      STATE.isWpGuest = Boolean(INIT.isWpGuest);
+
+      function findScenaTrack() {
+        const host =
+          document.querySelector('.ytp-progress-bar') ||
+          document.querySelector('.ytp-progress-list') ||
+          document.querySelector('[class*="ytPlayerProgressBarHost"]') ||
+          document.querySelector('[class*="ProgressBarHost"]');
+        if (!host) return null;
+        const hr = host.getBoundingClientRect();
+        if (hr.width < 50) return null;
+        let best = null;
+        const stack = [host];
+        let guard = 0;
+        while (stack.length && guard++ < 500) {
+          const el = stack.pop();
+          if (el !== host && el.getBoundingClientRect) {
+            const r = el.getBoundingClientRect();
+            if (r.height >= 2 && r.height <= 14 && r.width >= hr.width * 0.9) {
+              if (!best || r.height < best.h) best = { x: r.left, y: r.top, w: r.width, h: r.height };
+            }
+          }
+          if (el.children) for (const k of Array.from(el.children)) stack.push(k);
+          if (el.shadowRoot) for (const k of Array.from(el.shadowRoot.children)) stack.push(k);
+        }
+        if (!best) {
+          const h = Math.min(Math.max(hr.height, 3), 5);
+          best = { x: hr.left, y: hr.bottom - h, w: hr.width, h: h };
+        }
+        best.host = host;
+        return best;
+      }
+
+      const TIP_LIFT = 44; // distanza in px del tooltip sopra la barra (aumenta se copre l'anteprima di YouTube)
+
+      function fmtTime(sec) {
+        sec = Math.max(0, Math.floor(Number(sec) || 0));
+        const h = Math.floor(sec / 3600);
+        const mi = Math.floor((sec % 3600) / 60);
+        const s = sec % 60;
+        const p = (n) => (n < 10 ? '0' + n : String(n));
+        return h > 0 ? h + ':' + p(mi) + ':' + p(s) : mi + ':' + p(s);
+      }
+
+      function hideTip() {
+        const tip = document.getElementById('scena-sb-tip');
+        if (tip) tip.style.display = 'none';
+      }
+
+      function updateTip(t, dur) {
+        const m = STATE.mouse;
+        let hit = null;
+        if (m && !STATE.out && m.y >= t.y - 10 && m.y <= t.y + t.h + 10 && m.x >= t.x && m.x <= t.x + t.w) {
+          for (const seg of STATE.segments) {
+            const sx = t.x + (Math.max(0, Number(seg.start || 0)) / dur) * t.w;
+            const ex = t.x + (Math.min(dur, Number(seg.end || 0)) / dur) * t.w;
+            const mid = (sx + ex) / 2;
+            if (m.x >= Math.min(sx, mid - 4) && m.x <= Math.max(ex, mid + 4)) { hit = seg; break; }
+          }
+        }
+        if (!hit) { hideTip(); return; }
+        let tip = document.getElementById('scena-sb-tip');
+        if (!tip) {
+          tip = document.createElement('div');
+          tip.id = 'scena-sb-tip';
+          (document.body || document.documentElement).appendChild(tip);
+        }
+        if (!tip.dataset.init) {
+          tip.dataset.init = '1';
+          tip.style.cssText =
+            'position:fixed;z-index:2147483647;pointer-events:none;white-space:nowrap;display:block;' +
+            'background:rgba(18,18,22,0.96);color:#fff;font:600 12px/1.3 system-ui,sans-serif;' +
+            'padding:5px 9px;border-radius:6px;box-shadow:0 2px 8px rgba(0,0,0,0.5);';
+        }
+        tip.style.display = 'block';
+        tip.style.borderLeft = '3px solid ' + (hit.color || '#00d400');
+        // Scrive il testo solo se cambia: una scrittura a ogni render farebbe scattare il
+        // MutationObserver in loop infinito e bloccherebbe l'iframe.
+        const txt = (hit.label || 'Segmento') + '  ' + fmtTime(hit.start) + ' - ' + fmtTime(hit.end);
+        if (tip.textContent !== txt) tip.textContent = txt;
+        const w = tip.offsetWidth;
+        const left = Math.min(Math.max(m.x - w / 2, 4), Math.max(4, window.innerWidth - w - 4));
+        tip.style.left = left + 'px';
+        tip.style.top = Math.max(4, t.y - TIP_LIFT) + 'px';
+      }
+
+      function scheduleRender() {
+        if (STATE.raf && (Date.now() - STATE.rafAt) < 500) return;
+        STATE.rafAt = Date.now();
+        STATE.raf = requestAnimationFrame(() => { STATE.raf = 0; renderTimelineOverlay(); });
+      }
+
+      function renderTimelineOverlay() {
+        try { renderTimelineOverlayInner(); STATE.err = ''; } catch (e) { STATE.err = String((e && e.message) || e); }
+      }
+
+      function renderTimelineOverlayInner() {
+        const v = document.querySelector('video');
+        if (!v) return;
+        const dur = Number(v.duration || 0);
+        if (!Number.isFinite(dur) || dur <= 0) return;
+
+        let wrap = document.getElementById('scena-sb-overlay');
+        if (!wrap) {
+          wrap = document.createElement('div');
+          wrap.id = 'scena-sb-overlay';
+          wrap.style.cssText =
+            'position:fixed;left:0;top:0;width:0;height:4px;pointer-events:none;z-index:2147483647;overflow:visible;display:none;';
+          (document.body || document.documentElement).appendChild(wrap);
+        }
+
+        const sig = STATE.videoId + '|' + Math.round(dur) + '|' + STATE.segments.map((s) => s.id + ':' + s.start + '-' + s.end).join(',');
+        if (wrap.dataset.sig !== sig) {
+          wrap.dataset.sig = sig;
+          while (wrap.firstChild) wrap.removeChild(wrap.firstChild);
+          for (const seg of STATE.segments) {
+            const s = Math.max(0, Number(seg.start || 0));
+            const e = Math.min(dur, Number(seg.end || 0));
+            if (e <= s + 0.2) continue;
+            const leftPct = (s / dur) * 100;
+            const widthPct = Math.max(0.4, ((e - s) / dur) * 100);
+            const mark = document.createElement('div');
+            mark.style.cssText =
+              'position:absolute;top:0;bottom:0;pointer-events:none;border-radius:2px;' +
+              'left:' + leftPct.toFixed(4) + '%;' +
+              'width:' + Math.min(100 - leftPct, widthPct).toFixed(4) + '%;' +
+              'background:' + (seg.color || '#00d400') + ';';
+            wrap.appendChild(mark);
+          }
+        }
+
+        let t = findScenaTrack();
+        if (t) {
+          STATE.lt = { x: t.x, y: t.y, w: t.w, h: t.h, iw: window.innerWidth, ih: window.innerHeight };
+        } else if (STATE.lt && STATE.lt.iw === window.innerWidth && STATE.lt.ih === window.innerHeight) {
+          // Barra non presente nel DOM (controlli nascosti): usa l'ultima posizione nota, stessa dimensione finestra
+          t = { x: STATE.lt.x, y: STATE.lt.y, w: STATE.lt.w, h: STATE.lt.h, host: null };
+        }
+        if (!t) { wrap.style.display = 'none'; hideTip(); return; }
+
+        // Visibilita': segue la UI di YouTube (si nasconde quando i controlli spariscono)
+        let op = 1;
+        for (let n = t.host || null; n && n !== document.documentElement; n = n.parentElement) {
+          op *= parseFloat(window.getComputedStyle(n).opacity || '1');
+        }
+        const player = document.querySelector('.html5-video-player') || document.querySelector('#movie_player');
+        const autohidden = Boolean(player && player.classList && player.classList.contains('ytp-autohide'));
+        // Segnali propri di YouTube: se i suoi controlli ricompaiono (autohide tolto o opacita' risale)
+        // conta come attivita', anche se l'iframe non riceve gli eventi del mouse.
+        if (STATE.ah && !autohidden) { STATE.act = Date.now(); STATE.out = false; }
+        if (STATE.opPrev < 0.05 && op >= 0.05) { STATE.act = Date.now(); STATE.out = false; }
+        STATE.ah = autohidden;
+        STATE.opPrev = op;
+        const m = STATE.mouse;
+        const overControls = Boolean(m && !STATE.out && m.y >= t.y - 20 && m.y <= t.y + 56);
+        const recent = (Date.now() - STATE.act) < 2600;
+        // Niente piu' vincoli su autohide/opacita' di YouTube: se restavano "bloccati" dopo l'uscita
+        // del mouse l'overlay non tornava mai. Conta solo l'attivita' reale (o la pausa).
+        const shown = Boolean(v.paused || recent || overControls);
+        STATE.dbg = { shown: shown, op: op, autohidden: autohidden, paused: Boolean(v.paused), recent: recent, overControls: overControls, out: STATE.out, ageMs: Date.now() - STATE.act, t: Date.now() };
+        if (!shown) { wrap.style.display = 'none'; hideTip(); return; }
+
+        wrap.style.display = 'block';
+        wrap.style.opacity = '1';
+        wrap.style.left = t.x + 'px';
+        wrap.style.top = t.y + 'px';
+        wrap.style.width = t.w + 'px';
+        wrap.style.height = t.h + 'px';
+        updateTip(t, dur);
+      }
+
+      function checkAutoSkip() {
+        if (STATE.isWpGuest || !STATE.segments.length) return;
+        const v = document.querySelector('video');
+        if (!v || v.readyState < 1) return;
+        const cur = Number(v.currentTime || 0);
+        for (const seg of STATE.segments) {
+          if (!seg || seg.verified === false) continue;
+          const cat = String(seg.category || '').toLowerCase();
+          const isIntro = cat === 'intro' || cat === 'recap' || cat === 'preview';
+          const isSponsor = cat === 'sponsor' || cat === 'selfpromo' || cat === 'interaction' || cat === 'music_offtopic';
+          const enabled = (isIntro && STATE.introSkipEnabled) || (isSponsor && STATE.sponsorSkipEnabled);
+          if (!enabled) continue;
+          if (cur >= Number(seg.start || 0) && cur < Number(seg.end || 0) - 0.35) {
+            if (STATE.skippedIds.has(seg.id)) continue;
+            STATE.skippedIds.add(seg.id);
+            try {
+              v.currentTime = Number(seg.end || cur);
+              window.parent.postMessage({
+                scenaYtSkip: true,
+                id: seg.id,
+                label: seg.label || 'Segmento',
+                fromSec: Number(seg.start || 0),
+                toSec: Number(seg.end || 0),
+              }, '*');
+            } catch (_) {}
+            break;
+          }
+        }
+      }
+
+      if (!STATE.bound) {
+        STATE.bound = true;
+        const onAct = (ev) => {
+          STATE.out = false;
+          STATE.act = Date.now();
+          if (ev && typeof ev.clientX === 'number') STATE.mouse = { x: ev.clientX, y: ev.clientY };
+          scheduleRender();
+        };
+        for (const n of ['mousemove', 'pointermove', 'mouseover', 'pointerover', 'mousedown', 'touchstart', 'keydown', 'wheel']) {
+          window.addEventListener(n, onAct, true);
+          document.addEventListener(n, onAct, true);
+        }
+        document.addEventListener('mouseout', (ev) => {
+          if (ev.relatedTarget) return;
+          const x = Number(ev.clientX);
+          const y = Number(ev.clientY);
+          const outside = !(x > 0 && y > 0 && x < window.innerWidth - 1 && y < window.innerHeight - 1);
+          if (outside) { STATE.out = true; STATE.act = 0; scheduleRender(); }
+        }, true);
+
+        window.addEventListener('message', (ev) => {
+          const d = ev && ev.data;
+          if (!d || typeof d !== 'object' || !d.scenaYtSkipConfig) return;
+          if (typeof d.introSkipEnabled === 'boolean') STATE.introSkipEnabled = d.introSkipEnabled;
+          if (typeof d.sponsorSkipEnabled === 'boolean') STATE.sponsorSkipEnabled = d.sponsorSkipEnabled;
+          if (typeof d.isWpGuest === 'boolean') STATE.isWpGuest = d.isWpGuest;
+          if (Array.isArray(d.segments)) {
+            const sameVid = !d.videoId || d.videoId === STATE.videoId;
+            if (d.segments.length > 0 || !sameVid || !STATE.segments.length) STATE.segments = d.segments;
+          }
+          renderTimelineOverlay();
+          checkAutoSkip();
+        });
+
+        const attachVideo = () => {
+          const v = document.querySelector('video');
+          if (!v || v.dataset.scenaSbBound) return;
+          v.dataset.scenaSbBound = '1';
+          v.addEventListener('loadedmetadata', renderTimelineOverlay);
+          v.addEventListener('durationchange', renderTimelineOverlay);
+          v.addEventListener('play', renderTimelineOverlay);
+          v.addEventListener('timeupdate', checkAutoSkip);
+        };
+        attachVideo();
+        const mo = new MutationObserver((muts) => {
+          // Ignora le modifiche fatte da noi (overlay e tooltip), altrimenti si innesca un loop.
+          let external = false;
+          for (const mu of muts) {
+            const tg = mu.target;
+            const own = tg && tg.nodeType === 1 && (tg.id === 'scena-sb-overlay' || tg.id === 'scena-sb-tip' || (tg.closest && tg.closest('#scena-sb-overlay,#scena-sb-tip')));
+            if (!own) { external = true; break; }
+          }
+          if (!external) return;
+          attachVideo();
+          scheduleRender();
+        });
+        mo.observe(document.documentElement || document.body, { childList: true, subtree: true });
+        setInterval(() => {
+          attachVideo();
+          renderTimelineOverlay();
+        }, 300);
+      }
+
+      // Posizione del cursore inviata dal processo principale di Electron: non dipende dagli eventi
+      // del mouse dentro l'iframe (che con il player reale possono non arrivare dopo un'uscita).
+      window.__scenaSbFeed = (x, y, inside) => {
+        if (inside) {
+          STATE.out = false;
+          STATE.act = Date.now();
+          STATE.mouse = { x: Number(x), y: Number(y) };
+        } else {
+          STATE.out = true;
+          STATE.act = 0;
+        }
+        scheduleRender();
+      };
+
+      renderTimelineOverlay();
+      checkAutoSkip();
+    })();`;
+
+    if (!frame.isDestroyed()) {
+      await frame.executeJavaScript(script, false);
+    }
+  } catch (_) { }
+}
+
+let ytCursorTimer = null;
+let ytCursorBusy = false;
+const ytCursorLast = { x: -99999, y: -99999, inside: false, rect: null, rectAt: 0 };
+
+async function pollYouTubeCursor() {
+  if (ytCursorBusy) return;
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMinimized() || !mainWindow.isVisible()) return;
+  const wc = mainWindow.webContents;
+  const frames = Array.isArray(wc.mainFrame && wc.mainFrame.framesInSubtree) ? wc.mainFrame.framesInSubtree : [];
+  const ytFrames = frames.filter((f) => f && !f.isDestroyed() && /youtube(?:-nocookie)?\.com\/embed\//i.test(String(f.url || '')));
+  if (!ytFrames.length) { ytCursorLast.inside = false; return; }
+  const pt = screen.getCursorScreenPoint();
+  const cb = mainWindow.getContentBounds();
+  const zoom = wc.getZoomFactor() || 1;
+  const x = (pt.x - cb.x) / zoom;
+  const y = (pt.y - cb.y) / zoom;
+  const moved = Math.abs(x - ytCursorLast.x) >= 1 || Math.abs(y - ytCursorLast.y) >= 1;
+  if (!moved) return;
+  ytCursorBusy = true;
+  try {
+    ytCursorLast.x = x;
+    ytCursorLast.y = y;
+    const now = Date.now();
+    if (!ytCursorLast.rect || now - ytCursorLast.rectAt > 700) {
+      ytCursorLast.rect = await wc.executeJavaScript(`(() => {
+        const f = Array.from(document.querySelectorAll('iframe')).find((e) => /youtube/i.test(e.src || ''));
+        if (!f) return null;
+        const r = f.getBoundingClientRect();
+        return { l: r.left, t: r.top, w: r.width, h: r.height };
+      })()`, false);
+      ytCursorLast.rectAt = now;
+    }
+    const r = ytCursorLast.rect;
+    const inside = Boolean(r && x >= r.l && x <= r.l + r.w && y >= r.t && y <= r.t + r.h);
+    if (inside || ytCursorLast.inside) {
+      const lx = Math.round(r ? x - r.l : 0);
+      const ly = Math.round(r ? y - r.t : 0);
+      for (const f of ytFrames) {
+        if (f.isDestroyed()) continue;
+        f.executeJavaScript(`window.__scenaSbFeed && window.__scenaSbFeed(${lx}, ${ly}, ${inside ? 'true' : 'false'})`, false).catch(() => { });
+      }
+    }
+    ytCursorLast.inside = inside;
+  } catch (_) {
+    ytCursorLast.rect = null;
+  } finally {
+    ytCursorBusy = false;
+  }
+}
+
+function startYouTubeCursorFeed() {
+  if (ytCursorTimer) return;
+  ytCursorTimer = setInterval(() => { pollYouTubeCursor().catch(() => { }); }, 100);
 }
 
 function createMainWindow(forceShow = false) {
@@ -1690,6 +2238,38 @@ function createMainWindow(forceShow = false) {
   if (iconPath && typeof mainWindow.setIcon === 'function') {
     try { mainWindow.setIcon(iconPath); } catch (_) { }
   }
+
+  const scanAndInjectYouTubeFrames = () => {
+    try {
+      const allFrames = Array.isArray(mainWindow?.webContents?.mainFrame?.framesInSubtree)
+        ? mainWindow.webContents.mainFrame.framesInSubtree
+        : [];
+      for (const f of allFrames) {
+        if (!f || f.isDestroyed() || f === mainWindow.webContents.mainFrame) continue;
+        const vid = extractYouTubeEmbedVideoId(f.url);
+        if (vid) {
+          injectYouTubeSkipAndTimeline(f, vid).catch(() => { });
+        }
+      }
+    } catch (_) { }
+  };
+
+  startYouTubeCursorFeed();
+
+  mainWindow.webContents.on('did-frame-finish-load', (_event, isMainFrame) => {
+    if (isMainFrame) return;
+    setTimeout(scanAndInjectYouTubeFrames, 350);
+    setTimeout(scanAndInjectYouTubeFrames, 1600);
+    setTimeout(scanAndInjectYouTubeFrames, 3500);
+  });
+
+  mainWindow.webContents.on('did-frame-navigate', (_event, url, _httpCode, _httpText, isMainFrame) => {
+    if (isMainFrame) return;
+    if (extractYouTubeEmbedVideoId(url)) {
+      setTimeout(scanAndInjectYouTubeFrames, 500);
+      setTimeout(scanAndInjectYouTubeFrames, 2000);
+    }
+  });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://') || url.startsWith('http://')) {
@@ -1786,7 +2366,7 @@ function registerIpc() {
   );
   ipcMain.handle('scena:yt-download-options', async (_ev, videoId) => {
     const res = await callYouTubeModule('getDownloadOptions', videoId);
-    if (res && res.ok) return { ...res, has_ffmpeg: Boolean(findFfmpegBinary()) };
+    if (res && res.ok) return { ...res, has_ffmpeg: Boolean(findFfmpegBinary()) || process.platform === 'win32' };
     return res;
   });
   ipcMain.handle('scena:yt-download-start', async (_ev, opts) => startYouTubeDownload(opts || {}));
@@ -2085,6 +2665,11 @@ if (gotTheLock) {
           setTimeout(() => {
             checkBookmarksAndNotify({ forceCheck: true }).catch(() => { });
           }, 5000);
+          if (process.platform === 'win32' && !findFfmpegBinary()) {
+            setTimeout(() => {
+              ensureFfmpegBinary().catch(() => { });
+            }, 12000);
+          }
           releaseNotifyTimer = setInterval(() => {
             checkBookmarksAndNotify({ forceCheck: false }).catch(() => { });
           }, 3 * 60 * 1000);

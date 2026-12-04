@@ -33,6 +33,27 @@ _SB_CATEGORY_META: Dict[str, Tuple[str, str]] = {
     "music_offtopic": ("Sezione non musicale", "#fb923c"),
 }
 
+_YT_ID_RE = re.compile(r"(?:v=|youtu\.be/|/shorts/|/embed/|/live/)([A-Za-z0-9_-]{11})")
+_YT_RAW_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+def _extract_youtube_id(raw_id: str) -> str:
+    s = str(raw_id or "").strip()
+    if not s:
+        return ""
+    if s.startswith("youtube:"):
+        s = s.split(":", 1)[1].strip()
+    if _YT_RAW_ID_RE.match(s):
+        return s
+    m = _YT_ID_RE.search(s)
+    if m:
+        return m.group(1)
+    if "?" in s:
+        head = s.split("?", 1)[0].strip()
+        if _YT_RAW_ID_RE.match(head):
+            return head
+    return s
+
 
 def _clean_media_title(raw_title: str) -> str:
     t = str(raw_title or "").strip()
@@ -63,50 +84,73 @@ def _cache_set(cache: Dict[str, Tuple[float, Any]], key: str, val: Any) -> None:
         cache[key] = (time.monotonic(), val)
 
 
-def _fetch_sponsorblock(video_id: str) -> Dict[str, Any]:
-    vid = str(video_id or "").strip()
+def _parse_sponsorblock_segments(raw_segments: Any) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    if not isinstance(raw_segments, list):
+        return out
+    for idx, seg in enumerate(raw_segments):
+        if not isinstance(seg, dict):
+            continue
+        action_type = str(seg.get("actionType") or "skip").lower()
+        if action_type not in ("skip", "mute"):
+            continue
+        arr = seg.get("segment")
+        if not isinstance(arr, list) or len(arr) < 2:
+            continue
+        start = float(arr[0] or 0)
+        end = float(arr[1] or 0)
+        if end <= start + 0.5:
+            continue
+        cat = str(seg.get("category") or "sponsor").lower()
+        label, color = _SB_CATEGORY_META.get(cat, ("Sponsor", "#00d400"))
+        out.append({
+            "id": str(seg.get("UUID") or f"sb_{idx}_{int(start)}"),
+            "category": cat,
+            "label": label,
+            "color": color,
+            "start": round(start, 2),
+            "end": round(end, 2),
+            "verified": True,
+            "provider": "sponsorblock",
+        })
+    out.sort(key=lambda s: s["start"])
+    return out
+
+
+def _fetch_sponsorblock(video_id: str) -> Tuple[Dict[str, Any], bool]:
+    vid = _extract_youtube_id(video_id)
     if not vid:
-        return {"ok": True, "provider": "sponsorblock", "segments": []}
+        return {"ok": True, "provider": "sponsorblock", "segments": []}, True
     prefix = hashlib.sha256(vid.encode("utf-8")).hexdigest()[:4]
     cats = json.dumps(["sponsor", "selfpromo", "interaction", "intro", "outro", "preview", "music_offtopic"])
-    url = f"https://sponsor.ajay.app/api/skipSegments/{prefix}?categories={urllib.parse.quote(cats)}"
+    q_cats = urllib.parse.quote(cats)
+    hash_url = f"https://sponsor.ajay.app/api/skipSegments/{prefix}?categories={q_cats}"
+    direct_url = f"https://sponsor.ajay.app/api/skipSegments?videoID={urllib.parse.quote(vid)}&categories={q_cats}"
+
     try:
-        r = requests.get(url, headers=_HTTP_HEADERS, timeout=4.5)
-        if r.status_code == 404 or r.status_code != 200:
-            return {"ok": True, "provider": "sponsorblock", "segments": []}
-        rows = r.json()
-        if not isinstance(rows, list):
-            return {"ok": True, "provider": "sponsorblock", "segments": []}
-        match = next((row for row in rows if isinstance(row, dict) and str(row.get("videoID") or "") == vid), None)
-        if not match:
-            return {"ok": True, "provider": "sponsorblock", "segments": []}
-        out: List[Dict[str, Any]] = []
-        for idx, seg in enumerate(match.get("segments") or []):
-            if not isinstance(seg, dict):
-                continue
-            arr = seg.get("segment")
-            if not isinstance(arr, list) or len(arr) < 2:
-                continue
-            start = float(arr[0] or 0)
-            end = float(arr[1] or 0)
-            if end <= start + 0.5:
-                continue
-            cat = str(seg.get("category") or "sponsor").lower()
-            label, color = _SB_CATEGORY_META.get(cat, ("Sponsor", "#00d400"))
-            out.append({
-                "id": str(seg.get("UUID") or f"sb_{idx}_{int(start)}"),
-                "category": cat,
-                "label": label,
-                "color": color,
-                "start": round(start, 2),
-                "end": round(end, 2),
-                "verified": True,
-                "provider": "sponsorblock",
-            })
-        out.sort(key=lambda s: s["start"])
-        return {"ok": True, "provider": "sponsorblock", "segments": out}
+        r = requests.get(hash_url, headers=_HTTP_HEADERS, timeout=6.0)
+        if r.status_code == 200:
+            rows = r.json()
+            if isinstance(rows, list):
+                match = next((row for row in rows if isinstance(row, dict) and str(row.get("videoID") or "") == vid), None)
+                if match:
+                    return {"ok": True, "provider": "sponsorblock", "segments": _parse_sponsorblock_segments(match.get("segments"))}, True
+                return {"ok": True, "provider": "sponsorblock", "segments": []}, True
+        elif r.status_code == 404:
+            return {"ok": True, "provider": "sponsorblock", "segments": []}, True
     except Exception:
-        return {"ok": True, "provider": "sponsorblock", "segments": []}
+        pass
+
+    try:
+        r2 = requests.get(direct_url, headers=_HTTP_HEADERS, timeout=6.0)
+        if r2.status_code == 200:
+            return {"ok": True, "provider": "sponsorblock", "segments": _parse_sponsorblock_segments(r2.json())}, True
+        if r2.status_code == 404:
+            return {"ok": True, "provider": "sponsorblock", "segments": []}, True
+    except Exception:
+        pass
+
+    return {"ok": True, "provider": "sponsorblock", "segments": []}, False
 
 
 def _resolve_mal_id_anilist(title: str) -> int:
@@ -123,66 +167,79 @@ def _resolve_mal_id_anilist(title: str) -> int:
             "https://graphql.anilist.co",
             json={"query": gql, "variables": {"search": clean}},
             headers=_HTTP_HEADERS,
-            timeout=4.0,
+            timeout=5.5,
         )
         if r.status_code == 200:
             data = r.json()
             mal_id = int(((data.get("data") or {}).get("Media") or {}).get("idMal") or 0)
-            if mal_id > 0:
-                _cache_set(_MAL_CACHE, ck, mal_id)
-                return mal_id
+            _cache_set(_MAL_CACHE, ck, mal_id)
+            return mal_id
     except Exception:
-        pass
-    _cache_set(_MAL_CACHE, ck, 0)
+        return 0
     return 0
 
 
-def _fetch_aniskip(title: str, episode: int, duration: float = 0.0) -> Dict[str, Any]:
+def _fetch_aniskip(title: str, episode: int, duration: float = 0.0) -> Tuple[Dict[str, Any], bool]:
     if episode < 1:
-        return {"ok": True, "provider": "aniskip", "segments": []}
+        return {"ok": True, "provider": "aniskip", "segments": []}, True
     mal_id = _resolve_mal_id_anilist(title)
     if mal_id <= 0:
-        return {"ok": True, "provider": "aniskip", "segments": []}
-    qs = f"types=op&types=ed&types=recap&episodeLength={int(max(0, duration))}"
-    url = f"https://api.aniskip.com/v2/skip-times/{mal_id}/{int(episode)}?{qs}"
-    try:
-        r = requests.get(url, headers=_HTTP_HEADERS, timeout=4.5)
-        if r.status_code != 200:
-            return {"ok": True, "provider": "aniskip", "mal_id": mal_id, "segments": []}
-        body = r.json()
-        results = body.get("results") if isinstance(body, dict) else None
-        if not isinstance(results, list):
-            return {"ok": True, "provider": "aniskip", "mal_id": mal_id, "segments": []}
-        out: List[Dict[str, Any]] = []
-        type_map = {
-            "op": ("intro", "Intro", "#22c55e"),
-            "ed": ("outro", "Sigla finale", "#3b82f6"),
-            "recap": ("recap", "Riepilogo", "#38bdf8"),
-        }
-        for idx, item in enumerate(results):
-            if not isinstance(item, dict):
+        return {"ok": True, "provider": "aniskip", "segments": []}, False
+
+    lengths = [int(max(0, duration))]
+    if lengths[0] > 0:
+        lengths.append(0)
+
+    type_map = {
+        "op": ("intro", "Intro", "#22c55e"),
+        "ed": ("outro", "Sigla finale", "#3b82f6"),
+        "recap": ("recap", "Riepilogo", "#38bdf8"),
+    }
+
+    had_ok_response = False
+    for ep_len in lengths:
+        qs = f"types=op&types=ed&types=recap&episodeLength={ep_len}"
+        url = f"https://api.aniskip.com/v2/skip-times/{mal_id}/{int(episode)}?{qs}"
+        try:
+            r = requests.get(url, headers=_HTTP_HEADERS, timeout=5.5)
+            if r.status_code == 404:
+                had_ok_response = True
                 continue
-            iv = item.get("interval") or {}
-            start = float(iv.get("startTime") or 0)
-            end = float(iv.get("endTime") or 0)
-            if end <= start + 2.0:
+            if r.status_code != 200:
                 continue
-            raw_t = str(item.get("skipType") or "op").lower()
-            cat, label, color = type_map.get(raw_t, ("intro", "Intro", "#22c55e"))
-            out.append({
-                "id": str(item.get("skipId") or f"aniskip_{raw_t}_{idx}"),
-                "category": cat,
-                "label": label,
-                "color": color,
-                "start": round(start, 2),
-                "end": round(end, 2),
-                "verified": True,
-                "provider": "aniskip",
-            })
-        out.sort(key=lambda s: s["start"])
-        return {"ok": True, "provider": "aniskip", "mal_id": mal_id, "segments": out}
-    except Exception:
-        return {"ok": True, "provider": "aniskip", "mal_id": mal_id, "segments": []}
+            had_ok_response = True
+            body = r.json()
+            results = body.get("results") if isinstance(body, dict) else None
+            if not isinstance(results, list) or not results:
+                continue
+            out: List[Dict[str, Any]] = []
+            for idx, item in enumerate(results):
+                if not isinstance(item, dict):
+                    continue
+                iv = item.get("interval") or {}
+                start = float(iv.get("startTime") or 0)
+                end = float(iv.get("endTime") or 0)
+                if end <= start + 2.0:
+                    continue
+                raw_t = str(item.get("skipType") or "op").lower()
+                cat, label, color = type_map.get(raw_t, ("intro", "Intro", "#22c55e"))
+                out.append({
+                    "id": str(item.get("skipId") or f"aniskip_{raw_t}_{idx}"),
+                    "category": cat,
+                    "label": label,
+                    "color": color,
+                    "start": round(start, 2),
+                    "end": round(end, 2),
+                    "verified": True,
+                    "provider": "aniskip",
+                })
+            if out:
+                out.sort(key=lambda s: s["start"])
+                return {"ok": True, "provider": "aniskip", "mal_id": mal_id, "segments": out}, True
+        except Exception:
+            continue
+
+    return {"ok": True, "provider": "aniskip", "mal_id": mal_id, "segments": []}, had_ok_response
 
 
 def _resolve_imdb_id(title: str, is_tv: bool = True) -> str:
@@ -195,13 +252,12 @@ def _resolve_imdb_id(title: str, is_tv: bool = True) -> str:
         return str(cached)
 
     imdb_id = ""
-    # 1) TVMaze per Serie TV (veloce, pubblico, restituisce externals.imdb esatto)
     if is_tv:
         try:
             r = requests.get(
                 f"https://api.tvmaze.com/singlesearch/shows?q={urllib.parse.quote(clean)}",
                 headers=_HTTP_HEADERS,
-                timeout=3.5,
+                timeout=4.5,
             )
             if r.status_code == 200:
                 js = r.json()
@@ -211,14 +267,13 @@ def _resolve_imdb_id(title: str, is_tv: bool = True) -> str:
         except Exception:
             pass
 
-    # 2) IMDb public suggestion endpoint (funziona per Film e Serie TV)
     if not imdb_id:
         try:
             q_slug = urllib.parse.quote(clean.lower())
             r = requests.get(
                 f"https://v3.sg.media-imdb.com/suggestion/x/{q_slug}.json",
                 headers=_HTTP_HEADERS,
-                timeout=3.5,
+                timeout=4.5,
             )
             if r.status_code == 200:
                 items = (r.json() or {}).get("d") or []
@@ -242,24 +297,27 @@ def _resolve_imdb_id(title: str, is_tv: bool = True) -> str:
         except Exception:
             pass
 
-    _cache_set(_IMDB_CACHE, ck, imdb_id)
+    if imdb_id:
+        _cache_set(_IMDB_CACHE, ck, imdb_id)
     return imdb_id
 
 
-def _fetch_tv_movie_intro(title: str, season: Optional[int], episode: Optional[int]) -> Dict[str, Any]:
+def _fetch_tv_movie_intro(title: str, season: Optional[int], episode: Optional[int]) -> Tuple[Dict[str, Any], bool]:
     is_tv = bool(season and episode and season >= 1 and episode >= 1)
     imdb_id = _resolve_imdb_id(title, is_tv=is_tv)
     if not imdb_id:
-        return {"ok": True, "provider": "none", "segments": []}
+        return {"ok": True, "provider": "none", "segments": []}, False
 
     out: List[Dict[str, Any]] = []
     provider = "none"
+    had_ok_response = False
 
-    # 1) IntroDB (serie TV)
     if is_tv:
         try:
             url = f"https://api.introdb.app/intro?imdb_id={urllib.parse.quote(imdb_id)}&season={int(season)}&episode={int(episode)}"
-            r = requests.get(url, headers=_HTTP_HEADERS, timeout=4.0)
+            r = requests.get(url, headers=_HTTP_HEADERS, timeout=5.0)
+            if r.status_code in (200, 404):
+                had_ok_response = True
             if r.status_code == 200:
                 js = r.json()
                 if isinstance(js, dict):
@@ -280,7 +338,6 @@ def _fetch_tv_movie_intro(title: str, season: Optional[int], episode: Optional[i
         except Exception:
             pass
 
-    # 2) TheIntroDB fallback (supporta intro, recap, credits per TV e Film)
     if not out:
         try:
             params = {"imdb_id": imdb_id}
@@ -288,7 +345,9 @@ def _fetch_tv_movie_intro(title: str, season: Optional[int], episode: Optional[i
                 params["season"] = str(int(season))
                 params["episode"] = str(int(episode))
             url = f"https://api.theintrodb.org/v1/media?{urllib.parse.urlencode(params)}"
-            r = requests.get(url, headers=_HTTP_HEADERS, timeout=4.0)
+            r = requests.get(url, headers=_HTTP_HEADERS, timeout=5.0)
+            if r.status_code in (200, 404):
+                had_ok_response = True
             if r.status_code == 200:
                 js = r.json()
                 if isinstance(js, dict):
@@ -323,7 +382,7 @@ def _fetch_tv_movie_intro(title: str, season: Optional[int], episode: Optional[i
             pass
 
     out.sort(key=lambda s: s["start"])
-    return {"ok": True, "provider": provider, "imdb_id": imdb_id, "segments": out}
+    return {"ok": True, "provider": provider, "imdb_id": imdb_id, "segments": out}, had_ok_response
 
 
 def get_skip_segments(
@@ -342,14 +401,16 @@ def get_skip_segments(
     if cached is not None:
         return cached
 
+    cacheable = True
     if src == "youtube":
-        res = _fetch_sponsorblock(mid)
+        res, cacheable = _fetch_sponsorblock(mid)
     elif src == "anime":
-        res = _fetch_aniskip(clean_title or mid, int(episode or 1), duration=duration)
+        res, cacheable = _fetch_aniskip(clean_title or mid, int(episode or 1), duration=duration)
     elif src == "movies_tv":
-        res = _fetch_tv_movie_intro(clean_title or mid, season=season, episode=episode)
+        res, cacheable = _fetch_tv_movie_intro(clean_title or mid, season=season, episode=episode)
     else:
         res = {"ok": True, "provider": "none", "segments": []}
 
-    _cache_set(_SEG_CACHE, ck, res)
+    if cacheable:
+        _cache_set(_SEG_CACHE, ck, res)
     return res

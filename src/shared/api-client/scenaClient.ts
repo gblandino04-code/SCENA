@@ -804,6 +804,10 @@ class ScenaApiClient {
     });
   }
 
+  public reorderPinnedBookmark(id: string, direction: 'up' | 'down'): Promise<IBookmarksResponse> {
+    return this.request('POST', '/api/v1/bookmarks/reorder', { id, direction });
+  }
+
   public checkBookmarksNow(): Promise<IBookmarksResponse> {
     return this.request('POST', '/api/v1/bookmarks/check', {});
   }

@@ -246,6 +246,13 @@ export function PlayerPage() {
   const [ytAuthModalReason, setYtAuthModalReason] = useState<string | undefined>(undefined);
   const [showCastModal, setShowCastModal] = useState(false);
   const [castSession, setCastSession] = useState<ICastSession | null>(null);
+  const castSessionRef = useRef<ICastSession | null>(null);
+  const lastCastMediaKeyRef = useRef<string>('');
+  const lastCastSyncAtRef = useRef<number>(0);
+
+  useEffect(() => {
+    castSessionRef.current = castSession;
+  }, [castSession]);
   const [showTwitchVodsDrawer, setShowTwitchVodsDrawer] = useState(false);
   const [liveLatencySec, setLiveLatencySec] = useState<number | null>(null);
   const [hudVisible, setHudVisible] = useState(true);
@@ -997,6 +1004,37 @@ export function PlayerPage() {
     audioUrl,
   ]);
 
+  // Se una sessione Cast è attiva (es. ospite WatchParty in TV) e il leader cambia contenuto, aggiorna automaticamente la TV
+  useEffect(() => {
+    const sess = castSessionRef.current;
+    if (!sess?.active || !castMediaPayload) return;
+    const mediaKey = `${castMediaPayload.source}|${castMediaPayload.playback_url || ''}|${castMediaPayload.embed_url || ''}|${castMediaPayload.title || ''}`;
+    if (!mediaKey || lastCastMediaKeyRef.current === mediaKey) return;
+    const prevKey = lastCastMediaKeyRef.current;
+    lastCastMediaKeyRef.current = mediaKey;
+    if (!prevKey) return;
+
+    const sessAny = sess as unknown as Record<string, unknown>;
+    const devicePayload = {
+      id: String(sessAny.device_id || sessAny.id || sess.device_name || 'cast-device'),
+      name: String(sess.device_name || 'TV'),
+      kind: String(sessAny.device_kind || sessAny.kind || 'chromecast'),
+      ip: String(sessAny.device_ip || sessAny.ip || ''),
+      port: Number(sessAny.device_port || sessAny.port || 8009),
+    };
+    const apiAny = scenaClient as unknown as {
+      startCast?: (dev: Record<string, unknown>, media: ICastMediaPayload) => Promise<{ session?: ICastSession }>;
+    };
+    if (typeof apiAny.startCast === 'function') {
+      apiAny
+        .startCast(devicePayload, castMediaPayload)
+        .then((res) => {
+          if (res?.session) setCastSession(res.session);
+        })
+        .catch(() => { });
+    }
+  }, [castMediaPayload]);
+
   // Montaggio media su HTML5 <video> + hls.js (+ <audio> per YouTube split adaptive)
   useEffect(() => {
     const videoEl = videoRef.current;
@@ -1669,6 +1707,28 @@ export function PlayerPage() {
         const isExplicitSeek = ev === 'seek' || ev === 'pause' || ev === 'media';
         suppressSyncRef.current = true;
 
+        // Sincronizza play / pause / seek verso la TV in Cast se l'ospite sta trasmettendo
+        if (castSessionRef.current?.active) {
+          const nowMs = Date.now();
+          const castAction = shouldPause ? 'pause' : ev === 'seek' || ev === 'media' ? 'seek' : 'play';
+          if (isExplicitSeek || ev === 'play' || nowMs - lastCastSyncAtRef.current > 2500) {
+            lastCastSyncAtRef.current = nowMs;
+            const base =
+              typeof window !== 'undefined' && (window as unknown as { __scenaApiBase?: string }).__scenaApiBase
+                ? String((window as unknown as { __scenaApiBase?: string }).__scenaApiBase)
+                : '';
+            const controlUrl = `${base}/api/v1/cast/control`;
+            fetch(controlUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action: castAction,
+                position_sec: !isLiveNow ? targetSec : undefined,
+              }),
+            }).catch(() => { });
+          }
+        }
+
         if (useYouTubeIframe) {
           const driftThreshold = isExplicitSeek ? 0.45 : 0.9;
           sendYtBridgeCommand({
@@ -2332,8 +2392,8 @@ export function PlayerPage() {
   ]);
 
   const activeSkipSegment = useMemo(() => {
-    if (skipSegments.length === 0 || currentTime <= 0) return null;
-    return skipSegments.find((s) => currentTime >= s.start && currentTime < s.end - 0.8) || null;
+    if (skipSegments.length === 0 || currentTime < 0) return null;
+    return skipSegments.find((s) => currentTime >= s.start && currentTime < s.end - 0.35) || null;
   }, [skipSegments, currentTime]);
 
   const hasVerifiedIntroSeg = useMemo(
@@ -2344,6 +2404,7 @@ export function PlayerPage() {
   // Auto-skip intelligente (solo su segmenti verificati da SponsorBlock / AniSkip / IntroDB; disattivato per guest WP)
   useEffect(() => {
     if (!activeSkipSegment || !activeSkipSegment.verified || isWpGuest || resumePromptSec !== null) return;
+    if (useYouTubeIframe && !ytReadyRef.current) return;
     const isIntroCat = ['intro', 'recap', 'preview'].includes(activeSkipSegment.category);
     const isSponsorCat = ['sponsor', 'selfpromo', 'interaction', 'music_offtopic'].includes(activeSkipSegment.category);
     const shouldAuto =
@@ -2364,6 +2425,42 @@ export function PlayerPage() {
       setSkipUndoToast(null);
     }, 5200);
   }, [activeSkipSegment, isWpGuest, resumePromptSec, target?.source, sponsorSkipEnabled, introSkipEnabled, seekPlayerTo]);
+
+  // Sincronizza configurazione e segmenti Skip verso l'iframe YouTube (timeline nativa + auto-skip diretto)
+  useEffect(() => {
+    if (!useYouTubeIframe || target?.source !== 'youtube') return;
+    const payload = {
+      scenaYtSkipConfig: true,
+      videoId: target.mediaId,
+      segments: skipSegments,
+      introSkipEnabled,
+      sponsorSkipEnabled,
+      isWpGuest,
+    };
+    try {
+      (window as unknown as { __scenaYtSkipConfig?: unknown }).__scenaYtSkipConfig = payload;
+      ytIframeRef.current?.contentWindow?.postMessage(payload, '*');
+    } catch { }
+  }, [useYouTubeIframe, target?.source, target?.mediaId, skipSegments, introSkipEnabled, sponsorSkipEnabled, isWpGuest]);
+
+  // Ascolta gli eventi di skip eseguiti direttamente dentro l'iframe YouTube per mostrare il toast Annulla
+  useEffect(() => {
+    if (!useYouTubeIframe) return;
+    const onYtSkipMsg = (ev: MessageEvent) => {
+      const d = ev?.data;
+      if (!d || typeof d !== 'object' || !d.scenaYtSkip) return;
+      if (d.id) skippedSegIdsRef.current.add(String(d.id));
+      const fromSec = Number(d.fromSec || 0);
+      const label = String(d.label || 'Segmento');
+      setSkipUndoToast({ label: `${label} saltato`, fromSec });
+      if (skipUndoTimerRef.current !== null) window.clearTimeout(skipUndoTimerRef.current);
+      skipUndoTimerRef.current = window.setTimeout(() => {
+        setSkipUndoToast(null);
+      }, 5200);
+    };
+    window.addEventListener('message', onYtSkipMsg);
+    return () => window.removeEventListener('message', onYtSkipMsg);
+  }, [useYouTubeIframe]);
 
   useEffect(() => {
     return () => {
@@ -3545,37 +3642,6 @@ export function PlayerPage() {
                       </>
                     )}
                   </div>
-                ) : target.source === 'youtube' && skipSegments.length > 0 && (duration > 0 || Number(streamQuery.data?.durationSec || 0) > 0) ? (
-                  <div className={styles.sponsorTimelineRow} title="Segmenti SponsorBlock rilevati (verde = Sponsor)">
-                    <span className={styles.sponsorTimelineBadge}>SponsorBlock</span>
-                    <div className={styles.sponsorTimelineTrack}>
-                      {(() => {
-                        const totDur = duration > 0 ? duration : Number(streamQuery.data?.durationSec || 0);
-                        const progPct = totDur > 0 ? Math.max(0, Math.min(100, (currentTime / totDur) * 100)) : 0;
-                        return (
-                          <>
-                            <div className={styles.sponsorTimelineFill} style={{ width: `${progPct}%` }} />
-                            {skipSegments.map((seg) => {
-                              const leftPct = Math.max(0, Math.min(100, (seg.start / totDur) * 100));
-                              const widthPct = Math.max(0.8, Math.min(100 - leftPct, ((seg.end - seg.start) / totDur) * 100));
-                              return (
-                                <button
-                                  key={seg.id}
-                                  type="button"
-                                  className={styles.sponsorTimelineSeg}
-                                  style={{ left: `${leftPct}%`, width: `${widthPct}%`, backgroundColor: seg.color }}
-                                  title={`${seg.label}: ${formatDuration(seg.start)} – ${formatDuration(seg.end)} (clicca per saltare alla fine)`}
-                                  onClick={() => {
-                                    if (!isWpGuest) seekPlayerTo(seg.end);
-                                  }}
-                                />
-                              );
-                            })}
-                          </>
-                        );
-                      })()}
-                    </div>
-                  </div>
                 ) : null}
 
                 <div className={styles.controlsRow}>
@@ -3784,22 +3850,20 @@ export function PlayerPage() {
                           : 'Salva'}
                     </button>
 
-                    {!isWpGuest ? (
-                      <button
-                        type="button"
-                        className={`${styles.ctrlBtn} ${castSession?.active ? styles.ctrlBtnActive : ''}`}
-                        onClick={() => setShowCastModal(true)}
-                        disabled={!effectiveUrl && !youtubeEmbedSrc}
-                        title={
-                          castSession?.active
-                            ? `In trasmissione su ${castSession.device_name}`
-                            : 'Trasmetti su Chromecast, Smart TV, Firestick, Kodi o rete locale'
-                        }
-                      >
-                        <Cast size={14} />
-                        {castSession?.active ? 'In trasmissione' : 'Trasmetti'}
-                      </button>
-                    ) : null}
+                    <button
+                      type="button"
+                      className={`${styles.ctrlBtn} ${castSession?.active ? styles.ctrlBtnActive : ''}`}
+                      onClick={() => setShowCastModal(true)}
+                      disabled={!effectiveUrl && !youtubeEmbedSrc}
+                      title={
+                        castSession?.active
+                          ? `In trasmissione su ${castSession.device_name}`
+                          : 'Trasmetti su Chromecast, Smart TV, Firestick, Kodi o rete locale'
+                      }
+                    >
+                      <Cast size={14} />
+                      {castSession?.active ? 'In trasmissione' : 'Trasmetti'}
+                    </button>
 
                     <button
                       type="button"

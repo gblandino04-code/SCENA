@@ -60,7 +60,8 @@ export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeA
         const res = await scenaClient.pollYouTubeDeviceAuth();
         if (res.status === 'authorized') {
           window.clearInterval(timer);
-          await queryClient.invalidateQueries({ queryKey: youtubeKeys.all });
+          await queryClient.resetQueries({ queryKey: youtubeKeys.all });
+      await queryClient.invalidateQueries({ queryKey: youtubeKeys.all });
           onSuccess?.();
           onClose();
         } else if (res.status === 'expired') {
@@ -119,6 +120,7 @@ export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeA
     setManualError('');
     try {
       await scenaClient.loginYouTubeWithToken(raw);
+      await queryClient.resetQueries({ queryKey: youtubeKeys.all });
       await queryClient.invalidateQueries({ queryKey: youtubeKeys.all });
       setManualAuthInput('');
       onSuccess?.();
