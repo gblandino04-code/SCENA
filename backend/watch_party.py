@@ -6,8 +6,10 @@ estendendolo a tutte e 5 le sorgenti SCENA (`youtube`, `twitch`, `sport`, `anime
 
 from __future__ import annotations
 
+import base64
 import collections
 import hashlib
+import secrets
 import hmac
 import json
 import os
@@ -335,6 +337,56 @@ def parse_scena_invite(raw_invite: str) -> Tuple[str, Optional[bytes], str]:
     return fmt, pk, broker_hint
 
 
+
+_SHORT_CODE_TTL_SEC = 600.0  # 10 minuti
+_RE_SHORT_CODE = re.compile(r"^\d{6}$")
+
+
+def generate_short_code() -> str:
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def normalize_short_code(raw: str) -> str:
+    digits = re.sub(r"[\s\-]+", "", str(raw or "").strip())
+    return digits if _RE_SHORT_CODE.match(digits) else ""
+
+
+def build_rendezvous_topic(short_code: str) -> str:
+    h = hashlib.sha256(f"scena-wp-rv-v1:{short_code}".encode("utf-8")).hexdigest()[:32]
+    return f"scena/wp/rv1/{h}"
+
+
+def _x25519_generate() -> Tuple[Any, bytes]:
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+    sk = X25519PrivateKey.generate()
+    return sk, sk.public_key().public_bytes_raw()
+
+
+def _x25519_derive_aes_key(sk: Any, peer_pk_bytes: bytes, short_code: str, kid: str) -> bytes:
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+    shared = sk.exchange(X25519PublicKey.from_public_bytes(peer_pk_bytes))
+    return hashlib.sha256(
+        b"scena-wp-rv-aes-v1:" + shared + b":" + short_code.encode("utf-8") + b":" + kid.encode("utf-8")
+    ).digest()
+
+
+def _rv_encrypt_invite(aes_key: bytes, invite_token: str, kid: str) -> Tuple[str, str]:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    nonce = os.urandom(12)
+    pt = json.dumps({"invite": invite_token}, separators=(",", ":")).encode("utf-8")
+    ct = AESGCM(aes_key).encrypt(nonce, pt, kid.encode("utf-8"))
+    return base64.b64encode(nonce).decode("ascii"), base64.b64encode(ct).decode("ascii")
+
+
+def _rv_decrypt_invite(aes_key: bytes, nonce_b64: str, ct_b64: str, kid: str) -> str:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    nonce = base64.b64decode(nonce_b64)
+    ct = base64.b64decode(ct_b64)
+    pt = AESGCM(aes_key).decrypt(nonce, ct, kid.encode("utf-8"))
+    obj = json.loads(pt.decode("utf-8"))
+    return str(obj.get("invite") or "").strip()
+
+
 class ScenaWatchPartySession:
     """Sessione WatchParty globale cross-app (Leader o Peer) con multi-broker failover automatico."""
 
@@ -362,6 +414,12 @@ class ScenaWatchPartySession:
         self.is_leader: bool = False
         self.room_code: str = ""
         self.invite_token: str = ""
+        self.short_code: str = ""
+        self.short_code_expires_at: float = 0.0
+        self.room_mode: str = "open"
+        self._rendezvous_topic: str = ""
+        self._pending_knocks: Dict[str, Dict[str, Any]] = {}
+        self._rv_rate: Dict[str, collections.deque] = {}
         self.topic: str = ""
         self._enc_key: bytes = b""
         self._mac_key: bytes = b""
@@ -414,7 +472,12 @@ class ScenaWatchPartySession:
         self._brokers = ([custom] if custom else []) + list(DEFAULT_BROKERS)
         return custom
 
-    def create_room(self, nickname: str = "Leader", wait_connected: float = 10.0) -> Dict[str, Any]:
+    def create_room(
+        self,
+        nickname: str = "Leader",
+        wait_connected: float = 10.0,
+        room_mode: str = "open",
+    ) -> Dict[str, Any]:
         self.leave()
         custom = self._refresh_brokers()
         code = generate_random_room_code()
@@ -422,6 +485,12 @@ class ScenaWatchPartySession:
         clean, topic, enc_key, mac_key = derive_scena_room_crypto(code)
         self.nickname = str(nickname or "Leader")[:32]
         self.is_leader = True
+        self.room_mode = "private" if str(room_mode or "").strip().lower() == "private" else "open"
+        self.short_code = generate_short_code()
+        self.short_code_expires_at = time.time() + _SHORT_CODE_TTL_SEC
+        self._rendezvous_topic = build_rendezvous_topic(self.short_code)
+        self._pending_knocks = {}
+        self._rv_rate = {}
         self.room_code = "SCN-" + "-".join(clean[i : i + 4] for i in range(0, len(clean), 4))
         self.locked_broker = "custom" if custom else ""
         self.invite_token = build_scena_invite(self.room_code, pk, broker_name=self.locked_broker)
@@ -440,7 +509,137 @@ class ScenaWatchPartySession:
             raise RuntimeError(f"Impossibile creare la stanza sul broker: {err}")
         return st
 
+    def _join_via_short_code(self, short_code: str, nickname: str, wait_connected: float = 10.0) -> Dict[str, Any]:
+        """Handshake X25519 ECDH sul topic di rendezvous per ottenere invite_token (room_key 256-bit) cifrato."""
+        self.leave()
+        self._refresh_brokers()
+        rv_topic = build_rendezvous_topic(short_code)
+        kid = uuid.uuid4().hex[:12]
+        peer_sk, peer_pk = _x25519_generate()
+        peer_pk_b64 = base64.b64encode(peer_pk).decode("ascii")
+        clean_nick = _sanitize_text(nickname or "Peer", 32) or "Peer"
+        knock_payload = json.dumps(
+            {"t": "knock", "kid": kid, "nick": clean_nick, "pk": peer_pk_b64},
+            separators=(",", ":"),
+        ).encode("utf-8")
+
+        self.status = "waiting_approval"
+        self.last_error = ""
+        self._emit({"event": "waiting_approval", "short_code": short_code})
+
+        errors: List[str] = []
+        leader_found_on_broker = False
+        for profile in self._target_brokers():
+            b_name = str(profile.get("name") or profile.get("host"))
+            host = str(profile["host"])
+            username = str(profile.get("username") or "")
+            password = str(profile.get("password") or "")
+            for mode, port, path in profile.get("endpoints") or ():
+                st = None
+                try:
+                    st = self._open_broker_endpoint(host, mode, int(port), str(path))
+                    rv_cid = f"scn_rv_{uuid.uuid4().hex[:10]}"
+                    st.sendall(_mqtt_build_connect_auth(rv_cid, keepalive=30, username=username, password=password))
+                    b0, payload = _tw_wp._mqtt_recv_packet(st)
+                    pkt_type = (b0 >> 4) & 0x0F
+                    if pkt_type != 2 or len(payload) < 2 or payload[1] != 0:
+                        raise RuntimeError(f"CONNACK rifiutato ({pkt_type})")
+                    st.sendall(_tw_wp._mqtt_build_subscribe(1, [rv_topic], qos=0))
+                    st.settimeout(1.2)
+                    try:
+                        for _ in range(3):
+                            sb0, _ = _tw_wp._mqtt_recv_packet(st)
+                            if ((sb0 >> 4) & 0x0F) == 9:
+                                break
+                    except (socket.timeout, TimeoutError):
+                        pass
+
+                    st.sendall(_tw_wp._mqtt_build_publish(rv_topic, knock_payload, retain=False))
+                    # 4s iniziali per scoprire se il Leader è su questo broker; se risponde 'pending' estende a 60s
+                    deadline = time.monotonic() + 4.5
+                    last_ping = time.monotonic()
+                    st.settimeout(0.45)
+                    while time.monotonic() < deadline:
+                        if (time.monotonic() - last_ping) >= 10.0:
+                            last_ping = time.monotonic()
+                            st.sendall(b"\xc0\x00")
+                        try:
+                            rb0, rpayload = _tw_wp._mqtt_recv_packet(st)
+                        except (socket.timeout, TimeoutError):
+                            continue
+                        if ((rb0 >> 4) & 0x0F) != 3 or len(rpayload) < 2:
+                            continue
+                        tlen = (rpayload[0] << 8) | rpayload[1]
+                        off = 2 + tlen + (2 if ((rb0 >> 1) & 0x03) > 0 else 0)
+                        if off > len(rpayload):
+                            continue
+                        try:
+                            msg = json.loads(rpayload[off:].decode("utf-8"))
+                        except Exception:
+                            continue
+                        if not isinstance(msg, dict) or str(msg.get("kid") or "") != kid:
+                            continue
+                        mtype = str(msg.get("t") or "")
+                        if mtype == "pending":
+                            leader_found_on_broker = True
+                            deadline = max(deadline, time.monotonic() + 60.0)
+                            self._emit({"event": "waiting_approval", "short_code": short_code, "pending": True})
+                            continue
+                        if mtype == "reject":
+                            leader_found_on_broker = True
+                            raise RuntimeError("Il Leader ha rifiutato la richiesta di ingresso.")
+                        if mtype == "accept":
+                            leader_found_on_broker = True
+                            lpk_bytes = base64.b64decode(str(msg.get("lpk") or ""))
+                            aes_key = _x25519_derive_aes_key(peer_sk, lpk_bytes, short_code, kid)
+                            invite_tok = _rv_decrypt_invite(
+                                aes_key,
+                                str(msg.get("n") or ""),
+                                str(msg.get("ct") or ""),
+                                kid,
+                            )
+                            if not invite_tok:
+                                raise RuntimeError("Risposta di approvazione non valida dal Leader.")
+                            try:
+                                st.close()
+                            except Exception:
+                                pass
+                            return self.join_room(invite_tok, nickname=clean_nick, wait_connected=wait_connected)
+                    if leader_found_on_broker:
+                        raise RuntimeError("Il Leader non ha approvato la richiesta in tempo.")
+                    errors.append(f"{b_name}: nessuna stanza su questo broker")
+                    if st is not None:
+                        try:
+                            st.close()
+                        except Exception:
+                            pass
+                    break  # passa al broker successivo
+                except RuntimeError as exc:
+                    if st is not None:
+                        try:
+                            st.close()
+                        except Exception:
+                            pass
+                    if leader_found_on_broker:
+                        self.status = "disconnected"
+                        self.last_error = str(exc)
+                        raise
+                    errors.append(f"{b_name}: {exc}")
+                except Exception as exc:
+                    if st is not None:
+                        try:
+                            st.close()
+                        except Exception:
+                            pass
+                    errors.append(f"{b_name}: {exc}")
+        self.status = "disconnected"
+        self.last_error = "Stanza non trovata o codice a 6 cifre scaduto."
+        raise RuntimeError(self.last_error)
+
     def join_room(self, invite_or_code: str, nickname: str = "Peer", wait_connected: float = 10.0) -> Dict[str, Any]:
+        short_c = normalize_short_code(invite_or_code)
+        if short_c:
+            return self._join_via_short_code(short_c, nickname=nickname, wait_connected=wait_connected)
         self.leave()
         custom = self._refresh_brokers()
         fmt_code, leader_pk, broker_hint = parse_scena_invite(invite_or_code)
@@ -528,6 +727,10 @@ class ScenaWatchPartySession:
         self._connected = False
         self._stop_ev.set()
         self.status = "disconnected"
+        self.short_code = ""
+        self.short_code_expires_at = 0.0
+        self._rendezvous_topic = ""
+        self._pending_knocks = {}
         self.room_code = ""
         self.invite_token = ""
         self.topic = ""
@@ -637,6 +840,8 @@ class ScenaWatchPartySession:
                     if pkt_type != 2 or len(payload) < 2 or payload[1] != 0:
                         raise RuntimeError(f"CONNACK rifiutato ({pkt_type}, {payload!r})")
                     st.sendall(_tw_wp._mqtt_build_subscribe(1, [self.topic], qos=0))
+                    if self.is_leader and self._rendezvous_topic:
+                        st.sendall(_tw_wp._mqtt_build_subscribe(2, [self._rendezvous_topic], qos=0))
                     # Attendi brevemente SUBACK per evitare che il primo messaggio si perda
                     st.settimeout(1.2)
                     try:
@@ -647,9 +852,13 @@ class ScenaWatchPartySession:
                                 break
                             if spkt == 3 and len(spayload) >= 2:
                                 tlen = (spayload[0] << 8) | spayload[1]
+                                pub_t = spayload[2 : 2 + tlen].decode("utf-8", errors="ignore")
                                 off = 2 + tlen + (2 if ((sb0 >> 1) & 0x03) > 0 else 0)
                                 if off <= len(spayload):
-                                    self._handle_incoming_payload(spayload[off:])
+                                    if self.is_leader and self._rendezvous_topic and pub_t == self._rendezvous_topic:
+                                        self._handle_rendezvous_payload(spayload[off:])
+                                    else:
+                                        self._handle_incoming_payload(spayload[off:])
                     except (socket.timeout, TimeoutError):
                         pass
                     st.settimeout(0.35)
@@ -1037,12 +1246,16 @@ class ScenaWatchPartySession:
                     if pkt_type == 3:  # PUBLISH
                         if len(payload) >= 2:
                             tlen = (payload[0] << 8) | payload[1]
+                            pub_topic = payload[2 : 2 + tlen].decode("utf-8", errors="ignore")
                             off = 2 + tlen
                             qos = (flags >> 1) & 0x03
                             if qos > 0:
                                 off += 2
                             if off <= len(payload):
-                                self._handle_incoming_payload(payload[off:])
+                                if self.is_leader and self._rendezvous_topic and pub_topic == self._rendezvous_topic:
+                                    self._handle_rendezvous_payload(payload[off:])
+                                else:
+                                    self._handle_incoming_payload(payload[off:])
             except Exception as exc:
                 self._connected = False
                 self._close_stream()
@@ -1057,10 +1270,124 @@ class ScenaWatchPartySession:
                 self._stop_ev.wait(timeout=backoff)
                 backoff = min(backoff * 2.0, 30.0)
 
+    def _send_knock_approval(self, kid: str, peer_pk_bytes: bytes) -> bool:
+        if not self.is_leader or not self._rendezvous_topic or not self.invite_token:
+            return False
+        try:
+            l_sk, l_pk = _x25519_generate()
+            aes_key = _x25519_derive_aes_key(l_sk, peer_pk_bytes, self.short_code, kid)
+            nonce_b64, ct_b64 = _rv_encrypt_invite(aes_key, self.invite_token, kid)
+            resp = json.dumps(
+                {
+                    "t": "accept",
+                    "kid": kid,
+                    "lpk": base64.b64encode(l_pk).decode("ascii"),
+                    "n": nonce_b64,
+                    "ct": ct_b64,
+                },
+                separators=(",", ":"),
+            ).encode("utf-8")
+            frame = _tw_wp._mqtt_build_publish(self._rendezvous_topic, resp, retain=False)
+            self._send_q.put_nowait(frame)
+            return True
+        except Exception:
+            return False
+
+    def _handle_rendezvous_payload(self, raw_bytes: bytes) -> None:
+        if not self.is_leader or not self.short_code:
+            return
+        if time.time() > self.short_code_expires_at:
+            return
+        if not _allow_rate(self._rv_rate, "rv", limit=10, window=60.0):
+            return
+        try:
+            msg = json.loads(raw_bytes.decode("utf-8"))
+        except Exception:
+            return
+        if not isinstance(msg, dict) or str(msg.get("t") or "") != "knock":
+            return
+        kid = _sanitize_text(msg.get("kid"), 24)
+        nick = _sanitize_text(msg.get("nick"), 32) or "Ospite"
+        pk_b64 = str(msg.get("pk") or "").strip()
+        if not kid or not pk_b64:
+            return
+        try:
+            pk_bytes = base64.b64decode(pk_b64)
+            if len(pk_bytes) != 32:
+                return
+        except Exception:
+            return
+
+        if self.room_mode == "open":
+            self._send_knock_approval(kid, pk_bytes)
+            return
+
+        with self._lock:
+            if len(self._pending_knocks) >= 20 and kid not in self._pending_knocks:
+                return
+            self._pending_knocks[kid] = {
+                "id": kid,
+                "nick": nick,
+                "pk_b64": pk_b64,
+                "ts": time.time(),
+            }
+        # Invia subito 'pending' al Peer così estende il timeout a 60s in attesa di approvazione
+        try:
+            pend = json.dumps({"t": "pending", "kid": kid}, separators=(",", ":")).encode("utf-8")
+            self._send_q.put_nowait(_tw_wp._mqtt_build_publish(self._rendezvous_topic, pend, retain=False))
+        except Exception:
+            pass
+        self._emit({"event": "knock", "nick": nick, "knock_id": kid})
+
+    def approve_knock(self, knock_id: str) -> Dict[str, Any]:
+        kid = str(knock_id or "").strip()
+        with self._lock:
+            item = self._pending_knocks.pop(kid, None)
+        if item and item.get("pk_b64"):
+            try:
+                pk_bytes = base64.b64decode(str(item["pk_b64"]))
+                self._send_knock_approval(kid, pk_bytes)
+            except Exception:
+                pass
+        self._emit({"event": "knock_resolved", "knock_id": kid, "approved": True})
+        return self.get_state()
+
+    def reject_knock(self, knock_id: str) -> Dict[str, Any]:
+        kid = str(knock_id or "").strip()
+        with self._lock:
+            self._pending_knocks.pop(kid, None)
+        if self.is_leader and self._rendezvous_topic and kid:
+            try:
+                resp = json.dumps({"t": "reject", "kid": kid}, separators=(",", ":")).encode("utf-8")
+                self._send_q.put_nowait(_tw_wp._mqtt_build_publish(self._rendezvous_topic, resp, retain=False))
+            except Exception:
+                pass
+        self._emit({"event": "knock_resolved", "knock_id": kid, "approved": False})
+        return self.get_state()
+
+    def regenerate_short_code(self) -> Dict[str, Any]:
+        if not self.is_leader or not self._connected:
+            return self.get_state()
+        self.short_code = generate_short_code()
+        self.short_code_expires_at = time.time() + _SHORT_CODE_TTL_SEC
+        self._rendezvous_topic = build_rendezvous_topic(self.short_code)
+        with self._lock:
+            self._pending_knocks.clear()
+        try:
+            self._send_q.put_nowait(_tw_wp._mqtt_build_subscribe(2, [self._rendezvous_topic], qos=0))
+        except Exception:
+            pass
+        self._emit({"event": "short_code_updated", "short_code": self.short_code})
+        return self.get_state()
+
     def get_state(self) -> Dict[str, Any]:
         self.prune_stale_peers()
         with self._lock:
             chats = list(self.chat_messages)
+            knocks = [
+                {"id": k["id"], "nick": k["nick"], "ts": k["ts"]}
+                for k in self._pending_knocks.values()
+            ]
         return {
             "ok": True,
             "status": self.status,
@@ -1068,6 +1395,10 @@ class ScenaWatchPartySession:
             "is_leader": self.is_leader,
             "room_code": self.room_code,
             "invite_token": self.invite_token,
+            "short_code": self.short_code,
+            "short_code_expires_at": int(self.short_code_expires_at) if self.short_code_expires_at else 0,
+            "room_mode": self.room_mode,
+            "pending_knocks": knocks,
             "topic": self.topic,
             "broker": self.active_broker,
             "transport": self.active_transport,

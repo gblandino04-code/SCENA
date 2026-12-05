@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+﻿const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('scena', {
   getBackendInfo: () => ipcRenderer.invoke('scena:get-backend-info'),
@@ -69,6 +69,7 @@ contextBridge.exposeInMainWorld('scena', {
   openPath: (filePath) => ipcRenderer.invoke('scena:open-path', filePath),
   setNativeTheme: (theme) => ipcRenderer.invoke('scena:set-theme', theme),
   notifyRendererReady: () => ipcRenderer.invoke('scena:renderer-ready'),
+  getNativeWindowHandle: () => ipcRenderer.invoke('scena:get-native-window-handle'),
   setWindowFullscreen: (fsFlag) => ipcRenderer.invoke('scena:set-window-fullscreen', Boolean(fsFlag)),
   consumeDeepLink: () => ipcRenderer.invoke('scena:consume-deep-link'),
   onDeepLink: (callback) => {
@@ -85,7 +86,7 @@ contextBridge.exposeInMainWorld('scena', {
   isPortable: () => ipcRenderer.invoke('scena:is-portable'),
   getStartupNotify: () => ipcRenderer.invoke('scena:get-startup-notify'),
   setStartupNotify: (enabled) => ipcRenderer.invoke('scena:set-startup-notify', Boolean(enabled)),
-  testEpisodeNotification: () => ipcRenderer.invoke('scena:test-episode-notification'),
+  testEpisodeNotification: (opts) => ipcRenderer.invoke('scena:test-episode-notification', opts),
   checkCoreUpdate: () => ipcRenderer.invoke('scena:check-core-update'),
   downloadCoreUpdate: () => ipcRenderer.invoke('scena:download-core-update'),
   installCoreUpdate: () => ipcRenderer.invoke('scena:install-core-update'),
@@ -100,3 +101,4 @@ contextBridge.exposeInMainWorld('scenaSpike', {
   getConfig: () => ipcRenderer.invoke('spike:get-config'),
   reportResult: (payload) => ipcRenderer.send('spike:result', payload),
 });
+

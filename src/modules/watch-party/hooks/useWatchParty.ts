@@ -66,8 +66,53 @@ export function useWatchPartyActions() {
     queryClient.setQueryData<IWatchPartyState>(watchPartyKeys.state(), state);
   };
 
+  const wpPost = async (apiPath: string, body: Record<string, unknown>): Promise<IWatchPartyState> => {
+    const info = await window.scena?.getBackendInfo?.();
+    if (!info || !info.ok) {
+      throw new Error(info?.message || 'Backend locale SCENA non pronto.');
+    }
+    const baseUrl = String(info.baseUrl || '').replace(/\/+$/, '');
+    const token = String(info.token || '');
+    const resp = await fetch(`${baseUrl}${apiPath}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { 'X-Scena-Token': token } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    const data = await resp.json();
+    if (!resp.ok || data?.ok === false) {
+      throw new Error(data?.error || data?.message || `Errore richiesta WatchParty (${resp.status})`);
+    }
+    return data as IWatchPartyState;
+  };
+
   const createRoom = useMutation({
-    mutationFn: (nickname: string) => scenaClient.createWatchPartyRoom(nickname),
+    mutationFn: (arg: string | { nickname: string; roomMode?: 'open' | 'private' }) => {
+      if (typeof arg === 'string') {
+        return scenaClient.createWatchPartyRoom(arg);
+      }
+      return wpPost('/api/v1/watchparty/create', {
+        nickname: arg.nickname,
+        room_mode: arg.roomMode || 'open',
+      });
+    },
+    onSuccess: updateCache,
+  });
+
+  const approveKnock = useMutation({
+    mutationFn: (knockId: string) => wpPost('/api/v1/watchparty/knock/approve', { knock_id: knockId }),
+    onSuccess: updateCache,
+  });
+
+  const rejectKnock = useMutation({
+    mutationFn: (knockId: string) => wpPost('/api/v1/watchparty/knock/reject', { knock_id: knockId }),
+    onSuccess: updateCache,
+  });
+
+  const regenerateShortCode = useMutation({
+    mutationFn: () => wpPost('/api/v1/watchparty/short-code/regenerate', {}),
     onSuccess: updateCache,
   });
 
@@ -150,5 +195,8 @@ export function useWatchPartyActions() {
     sendMedia,
     sendControl,
     sendChat,
+    approveKnock,
+    rejectKnock,
+    regenerateShortCode,
   };
 }

@@ -20,10 +20,14 @@ import {
   Copy,
   CornerDownRight,
   Download,
+  BadgeCheck,
   ExternalLink,
   FastForward,
   Film,
   FolderOpen,
+  Gamepad2,
+  RectangleHorizontal,
+  Star,
   Music,
   Maximize,
   Maximize2,
@@ -51,7 +55,7 @@ import {
 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { bookmarkKeys, useBookmarkMutations, useBookmarks } from '@/modules/bookmarks';
-import { TwitchChatPanel, TwixySettingsModal } from '@/modules/twitch';
+import { TwitchChatPanel, TwixySettingsModal, useTwitchFavorites, useTwitchFollowed, useTwitchMutations } from '@/modules/twitch';
 import {
   YouTubeAuthModal,
   useYouTubeComments,
@@ -155,6 +159,10 @@ export function PlayerPage() {
   );
 
   const playerExitBehavior = useAppShellStore((s) => s.playerExitBehavior);
+  const rawSidebarExpanded = useAppShellStore((s) => s.sidebarExpanded);
+  const sidebarExpanded = rawSidebarExpanded !== false;
+  const toggleSidebar = useAppShellStore((s) => s.toggleSidebar);
+  const theaterMode = !sidebarExpanded;
 
   const volume = usePlayerUiStore((s) => s.volume);
   const muted = usePlayerUiStore((s) => s.muted);
@@ -196,6 +204,8 @@ export function PlayerPage() {
 
   const isMiniMode = !isPlayerRoute && Boolean(target);
 
+  const playerFrameRef = useRef<HTMLDivElement | null>(null);
+  const twixyDeckRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const ytIframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -241,6 +251,25 @@ export function PlayerPage() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [isPip, setIsPip] = useState(false);
   const [showTwitchChat, setShowTwitchChat] = useState(true);
+  const [twitchSidebarTab, setTwitchSidebarTab] = useState<'chat' | 'party'>('chat');
+  const [wpNickDraft, setWpNickDraft] = useState('');
+  const [wpInviteDraft, setWpInviteDraft] = useState('');
+  const [wpInviteCopied, setWpInviteCopied] = useState(false);
+  const [gamingMode, setGamingMode] = useState(false);
+  const [liveUptimeSec, setLiveUptimeSec] = useState<number | null>(null);
+  const [twixyTurboLevel, setTwixyTurboLevel] = useState<0 | 1 | 2>(1);
+  const [twixySettingsLoaded, setTwixySettingsLoaded] = useState(false);
+  const [mpvEmbeddedActive, setMpvEmbeddedActive] = useState(false);
+  const [mpvNotice, setMpvNotice] = useState('');
+  const mpvEmbeddedActiveRef = useRef(false);
+  const mpvPlayingRef = useRef(true);
+  const volumeRef = useRef(volume);
+  const mutedRef = useRef(muted);
+  const mpvVolTimerRef = useRef<number | null>(null);
+  const mpvLastVolSentAtRef = useRef<number>(0);
+  mpvEmbeddedActiveRef.current = mpvEmbeddedActive;
+  volumeRef.current = volume;
+  mutedRef.current = muted;
   const [showTwixySettings, setShowTwixySettings] = useState(false);
   const [showYtAuthModal, setShowYtAuthModal] = useState(false);
   const [ytAuthModalReason, setYtAuthModalReason] = useState<string | undefined>(undefined);
@@ -339,7 +368,7 @@ export function PlayerPage() {
 
   const { data: wpState } = useWatchPartyState();
   const isWpGuest = Boolean(wpState?.connected && !wpState.is_leader);
-  const { sendMedia, sendControl, sendChat } = useWatchPartyActions();
+  const { createRoom, joinRoom, leaveRoom, sendMedia, sendControl, sendChat } = useWatchPartyActions();
   const sendMediaRef = useRef(sendMedia);
   const sendControlRef = useRef(sendControl);
   sendMediaRef.current = sendMedia;
@@ -363,6 +392,9 @@ export function PlayerPage() {
     target?.source === 'twitch' ? target.mediaId : '',
     target?.source === 'twitch' && !isMiniMode && ((isTwitchOffline && showTwitchVodsFallback) || showTwitchVodsDrawer)
   );
+  const twitchFavsQuery = useTwitchFavorites(target?.source === 'twitch' && !isMiniMode);
+  const twitchFollowedQuery = useTwitchFollowed(target?.source === 'twitch' && !isMiniMode);
+  const { toggleFavorite: toggleTwitchFavorite } = useTwitchMutations();
 
   useEffect(() => {
     setLocalYtRating(null);
@@ -875,6 +907,25 @@ export function PlayerPage() {
 
   const handleTogglePip = useCallback(
     async (forceEnter = false) => {
+      if (mpvEmbeddedActiveRef.current && target?.source === 'twitch' && !target?.vodId) {
+        try {
+          if (isPip && forceEnter) return;
+          const nextPip = forceEnter ? true : !isPip;
+          const frameRect = playerFrameRef.current?.getBoundingClientRect();
+          const aspect = frameRect && frameRect.width > 10 && frameRect.height > 10
+            ? Number((frameRect.width / frameRect.height).toFixed(4))
+            : 16 / 9;
+          const res = await scenaClient.setTwitchMpvPip({
+            enabled: nextPip,
+            width: 448,
+            height: Math.round(448 / aspect),
+            title: `${streamQuery.data?.twitchDisplayName || target.mediaId} — SCENA PiP`,
+          });
+          setIsPip(Boolean(res?.pip));
+        } catch { }
+        return;
+      }
+
       const videoEl = videoRef.current;
       if (useYouTubeIframe && target?.source === 'youtube') {
         try {
@@ -905,7 +956,7 @@ export function PlayerPage() {
         }
       } catch { }
     },
-    [isPip, streamQuery.data?.title, target, useYouTubeIframe, youtubeEmbedSrc]
+    [isPip, streamQuery.data?.title, streamQuery.data?.twitchDisplayName, target, useYouTubeIframe, youtubeEmbedSrc]
   );
 
   // Tasto esplicito "Chiudi": salva istantaneamente il progresso, ferma tutto e chiude SENZA aprire PiP o mini-player
@@ -926,6 +977,7 @@ export function PlayerPage() {
       document.exitPictureInPicture().catch(() => { });
     }
     window.scena?.youtube?.closePipWindow?.({ silent: true }).catch(() => { });
+    scenaClient.stopTwitchMpv().catch(() => { });
     setIsPip(false);
     closePlayback();
     if (isPlayerRoute) {
@@ -963,6 +1015,10 @@ export function PlayerPage() {
       }
       if (isPip && useYouTubeIframe) {
         window.scena?.youtube?.closePipWindow?.({ silent: true }).catch(() => { });
+        setIsPip(false);
+      }
+      if (isPip && mpvEmbeddedActiveRef.current) {
+        scenaClient.setTwitchMpvPip({ enabled: false }).catch(() => { });
         setIsPip(false);
       }
     }
@@ -1039,7 +1095,8 @@ export function PlayerPage() {
   useEffect(() => {
     const videoEl = videoRef.current;
     const audioEl = audioRef.current;
-    if (!videoEl || !effectiveUrl || useYouTubeIframe) return;
+    const isTwitchLiveMpvOnly = Boolean(target?.source === 'twitch' && !target?.vodId);
+    if (!videoEl || !effectiveUrl || useYouTubeIframe || isTwitchLiveMpvOnly) return;
 
     setPlaybackError(null);
     setHlsLevels([]);
@@ -1094,21 +1151,21 @@ export function PlayerPage() {
           ? {
             enableWorker: true,
             lowLatencyMode: false,
-            liveSyncDuration: 4.0,
-            liveMaxLatencyDuration: 9.0,
+            liveSyncDuration: twixyTurboLevel >= 2 ? 1.6 : twixyTurboLevel === 1 ? 2.4 : 5.5,
+            liveMaxLatencyDuration: twixyTurboLevel >= 2 ? 3.8 : twixyTurboLevel === 1 ? 5.5 : 12.0,
             liveDurationInfinity: true,
-            maxLiveSyncPlaybackRate: 1.0,
-            backBufferLength: 20,
-            maxBufferLength: 16,
-            maxMaxBufferLength: 30,
-            maxBufferHole: 0.6,
-            highBufferWatchdogPeriod: 3,
-            nudgeOffset: 0.2,
+            maxLiveSyncPlaybackRate: twixyTurboLevel >= 2 ? 1.15 : twixyTurboLevel === 1 ? 1.10 : 1.0,
+            backBufferLength: twixyTurboLevel >= 2 ? 8 : 12,
+            maxBufferLength: twixyTurboLevel >= 2 ? 6 : twixyTurboLevel === 1 ? 10 : 24,
+            maxMaxBufferLength: twixyTurboLevel >= 2 ? 16 : 24,
+            maxBufferHole: 0.5,
+            highBufferWatchdogPeriod: 2,
+            nudgeOffset: 0.15,
             nudgeMaxRetry: 10,
             fragLoadingMaxRetry: 6,
             levelLoadingMaxRetry: 6,
             capLevelToPlayerSize: false,
-            abrEwmaDefaultEstimate: 20_000_000,
+            abrEwmaDefaultEstimate: 25_000_000,
           }
           : isLiveStream
             ? {
@@ -1273,6 +1330,8 @@ export function PlayerPage() {
     target?.vodId,
     selectedSportStreamIndex,
     twitchBackupUrl,
+    twixyTurboLevel,
+    isMiniMode,
     useYouTubeIframe,
   ]);
 
@@ -1301,6 +1360,40 @@ export function PlayerPage() {
       } catch { }
     }
   }, [volume, muted, streamType, audioUrl, useYouTubeIframe]);
+
+  // Volume & Mute MPV sincronizzati direttamente (indipendenti da <video>, con throttle 35ms per drag fluido)
+  useEffect(() => {
+    if (!mpvEmbeddedActive) return;
+    scenaClient.sendTwitchMpvCommand('mute', muted).catch(() => { });
+  }, [mpvEmbeddedActive, muted]);
+
+  useEffect(() => {
+    if (!mpvEmbeddedActive) return;
+    const pct = Math.max(0, Math.min(100, Math.round(volume * 100)));
+    const now = performance.now();
+    const sendNow = () => {
+      mpvLastVolSentAtRef.current = performance.now();
+      scenaClient.sendTwitchMpvCommand('volume', pct).catch(() => { });
+    };
+    if (mpvVolTimerRef.current !== null) {
+      window.clearTimeout(mpvVolTimerRef.current);
+      mpvVolTimerRef.current = null;
+    }
+    if (now - mpvLastVolSentAtRef.current >= 35) {
+      sendNow();
+    } else {
+      mpvVolTimerRef.current = window.setTimeout(() => {
+        mpvVolTimerRef.current = null;
+        sendNow();
+      }, 35);
+    }
+    return () => {
+      if (mpvVolTimerRef.current !== null) {
+        window.clearTimeout(mpvVolTimerRef.current);
+        mpvVolTimerRef.current = null;
+      }
+    };
+  }, [mpvEmbeddedActive, volume]);
 
   // Eventi video + sincronizzazione audio split + controllo WatchParty Leader
   useEffect(() => {
@@ -1497,7 +1590,12 @@ export function PlayerPage() {
     const curPosSec = useYouTubeIframe
       ? ytTimeRef.current || target.startPosSec || 0
       : (videoEl && videoEl.currentTime > 0 ? videoEl.currentTime : target.startPosSec) || 0;
-    const curPaused = useYouTubeIframe ? ytPausedRef.current : Boolean(videoEl ? videoEl.paused : false);
+    const isTwitchLiveTarget = target.source === 'twitch' && !target.vodId;
+    const curPaused = isTwitchLiveTarget
+      ? !mpvPlayingRef.current
+      : useYouTubeIframe
+        ? ytPausedRef.current
+        : Boolean(videoEl ? videoEl.paused : false);
     sendMediaRef.current.mutate({
       source: target.source,
       media_id: target.mediaId,
@@ -1661,6 +1759,14 @@ export function PlayerPage() {
     return subscribeWatchPartyRemoteEvent((msg) => {
       const ev = msg.event?.event;
       if (ev !== 'join' && ev !== 'req_sync') return;
+      if (mpvEmbeddedActiveRef.current) {
+        sendControlRef.current.mutate({
+          action: 'sync',
+          pos_ms: 0,
+          paused: !mpvPlayingRef.current,
+        });
+        return;
+      }
       if (useYouTubeIframe) {
         sendControlRef.current.mutate({
           action: 'sync',
@@ -1727,6 +1833,24 @@ export function PlayerPage() {
               }),
             }).catch(() => { });
           }
+        }
+
+        if (mpvEmbeddedActiveRef.current || (target?.source === 'twitch' && !target?.vodId)) {
+          const wasPaused = !mpvPlayingRef.current;
+          mpvPlayingRef.current = !shouldPause;
+          setIsPlaying(!shouldPause);
+          if (shouldPause) {
+            scenaClient.sendTwitchMpvCommand('pause', true).catch(() => { });
+          } else if (wasPaused && (ev === 'play' || ev === 'sync')) {
+            scenaClient.sendTwitchMpvCommand('pause', false).catch(() => { });
+            scenaClient.sendTwitchMpvCommand('reload').catch(() => { });
+          } else {
+            scenaClient.sendTwitchMpvCommand('pause', false).catch(() => { });
+          }
+          window.setTimeout(() => {
+            suppressSyncRef.current = false;
+          }, 400);
+          return;
         }
 
         if (useYouTubeIframe) {
@@ -1879,6 +2003,16 @@ export function PlayerPage() {
   }, []);
 
   const snapToLiveEdge = useCallback((forceReload = false) => {
+    if (mpvEmbeddedActive) {
+      mpvPlayingRef.current = true;
+      scenaClient.sendTwitchMpvCommand('pause', false).catch(() => { });
+      scenaClient.sendTwitchMpvCommand('reload').catch(() => { });
+      setIsPlaying(true);
+      if (wpState?.connected && wpState.is_leader) {
+        sendControlRef.current.mutate({ action: 'play', pos_ms: 0, paused: false });
+      }
+      return;
+    }
     const videoEl = videoRef.current;
     const hls = hlsRef.current;
     if (!videoEl) return;
@@ -1895,11 +2029,28 @@ export function PlayerPage() {
       videoEl.currentTime = Math.max(0, videoEl.seekable.end(videoEl.seekable.length - 1) - 0.35);
     }
     videoEl.play().catch(() => { });
-  }, []);
+  }, [mpvEmbeddedActive, wpState?.connected, wpState?.is_leader]);
 
   const handleTogglePlay = useCallback(() => {
     if (isWpGuest) return;
     bumpHud();
+    if (mpvEmbeddedActive) {
+      const nextPaused = isPlaying;
+      mpvPlayingRef.current = !nextPaused;
+      setIsPlaying(!nextPaused);
+      scenaClient.sendTwitchMpvCommand('pause', nextPaused).catch(() => { });
+      if (!nextPaused) {
+        scenaClient.sendTwitchMpvCommand('reload').catch(() => { });
+      }
+      if (wpState?.connected && wpState.is_leader) {
+        sendControlRef.current.mutate({
+          action: nextPaused ? 'pause' : 'play',
+          pos_ms: 0,
+          paused: nextPaused,
+        });
+      }
+      return;
+    }
     if (useYouTubeIframe) {
       const nextPaused = !ytPausedRef.current;
       ytPausedRef.current = nextPaused;
@@ -1923,7 +2074,7 @@ export function PlayerPage() {
       }
       videoEl.pause();
     }
-  }, [bumpHud, isWpGuest, snapToLiveEdge, streamQuery.data?.isLive, useYouTubeIframe, sendYtBridgeCommand]);
+  }, [bumpHud, isPlaying, isWpGuest, mpvEmbeddedActive, snapToLiveEdge, streamQuery.data?.isLive, useYouTubeIframe, sendYtBridgeCommand, wpState?.connected, wpState?.is_leader]);
 
   const handleSeekRelative = useCallback(
     (deltaSec: number) => {
@@ -2406,11 +2557,12 @@ export function PlayerPage() {
     if (!activeSkipSegment || !activeSkipSegment.verified || isWpGuest || resumePromptSec !== null) return;
     if (useYouTubeIframe && !ytReadyRef.current) return;
     const isIntroCat = ['intro', 'recap', 'preview'].includes(activeSkipSegment.category);
+    const isAnimeOutro = target?.source === 'anime' && activeSkipSegment.category === 'outro';
     const isSponsorCat = ['sponsor', 'selfpromo', 'interaction', 'music_offtopic'].includes(activeSkipSegment.category);
     const shouldAuto =
       target?.source === 'youtube'
         ? (isIntroCat && introSkipEnabled) || (isSponsorCat && sponsorSkipEnabled)
-        : isIntroCat && introSkipEnabled;
+        : (isIntroCat || isAnimeOutro) && introSkipEnabled;
     if (!shouldAuto) return;
     if (skippedSegIdsRef.current.has(activeSkipSegment.id)) return;
 
@@ -2502,6 +2654,254 @@ export function PlayerPage() {
       setWpUnreadCount((c) => c + (msgs.length - prevCount));
     }
   }, [wpState?.chat_messages, showWpChat]);
+
+  const isTwitchLiveEarly = target?.source === 'twitch' && !target?.vodId;
+  const twitchLoginLower = target?.source === 'twitch' ? target.mediaId.trim().toLowerCase() : '';
+
+  const isTwitchFav = useMemo(() => {
+    if (!twitchLoginLower) return false;
+    const favs = twitchFavsQuery.data?.favorites || [];
+    return favs.some((f) => String(f).trim().toLowerCase() === twitchLoginLower);
+  }, [twitchFavsQuery.data?.favorites, twitchLoginLower]);
+
+  const isTwitchFollowed = useMemo(() => {
+    if (!twitchLoginLower) return false;
+    const streams = twitchFollowedQuery.data?.streams || [];
+    return streams.some((s) => String(s.login || '').trim().toLowerCase() === twitchLoginLower);
+  }, [twitchFollowedQuery.data?.streams, twitchLoginLower]);
+
+  useEffect(() => {
+    const startedIso = streamQuery.data?.twitchStartedAt;
+    if (!isTwitchLiveEarly || !startedIso) {
+      setLiveUptimeSec(null);
+      return;
+    }
+    const startMs = Date.parse(startedIso);
+    if (!Number.isFinite(startMs)) {
+      setLiveUptimeSec(null);
+      return;
+    }
+    const tick = () => {
+      setLiveUptimeSec(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [isTwitchLiveEarly, streamQuery.data?.twitchStartedAt]);
+
+  const formattedTwitchUptime = useMemo(() => {
+    const total = liveUptimeSec !== null ? liveUptimeSec : Math.max(0, Math.floor(currentTime));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }, [liveUptimeSec, currentTime]);
+
+  useEffect(() => {
+    if (target?.source !== 'twitch') {
+      setTwixySettingsLoaded(true);
+      return;
+    }
+    let alive = true;
+    scenaClient
+      .getTwixySettings()
+      .then((res) => {
+        if (!alive) return;
+        if (res?.settings) {
+          const lvl = Number(res.settings.turbo_level ?? 1);
+          setTwixyTurboLevel(lvl === 2 ? 2 : lvl === 0 ? 0 : 1);
+        }
+        setTwixySettingsLoaded(true);
+      })
+      .catch(() => {
+        if (alive) setTwixySettingsLoaded(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [target?.source, showTwixySettings]);
+
+  const mpvOverlayBlocked = Boolean(
+    !isPip && (
+      showTwixySettings ||
+      showCastModal ||
+      clipStudioOpen ||
+      clipResult ||
+      clipError ||
+      diagOpen ||
+      resumePromptSec !== null ||
+      (isMiniMode && playerExitBehavior === 'system_pip')
+    )
+  );
+
+  // Ferma MPV solo all'unmount reale del player (non durante uno switch Turbo/qualità!)
+  useEffect(() => {
+    return () => {
+      scenaClient.stopTwitchMpv().catch(() => { });
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isTwitchLiveEarly || !target?.mediaId) {
+      setMpvEmbeddedActive(false);
+      setMpvNotice('');
+      setIsPip(false);
+      scenaClient.stopTwitchMpv().catch(() => { });
+      return;
+    }
+    const liveStreamUrl = streamQuery.data?.playbackUrl || '';
+    if (!twixySettingsLoaded || !liveStreamUrl) {
+      return;
+    }
+    let alive = true;
+    setMpvNotice((prev) => (prev && prev.startsWith('MPV ·') ? `MPV · T${twixyTurboLevel}…` : 'Avvio MPV…'));
+
+    const waitForFrameRect = (): Promise<DOMRect | null> =>
+      new Promise((resolve) => {
+        let attempts = 0;
+        const check = () => {
+          if (!alive) {
+            resolve(null);
+            return;
+          }
+          const r = playerFrameRef.current?.getBoundingClientRect();
+          if (r && r.width > 40 && r.height > 40) {
+            resolve(r);
+            return;
+          }
+          attempts += 1;
+          if (attempts >= 20) {
+            resolve(r || null);
+            return;
+          }
+          window.requestAnimationFrame(check);
+        };
+        window.requestAnimationFrame(check);
+      });
+
+    const startEmbedded = async () => {
+      try {
+        const [handleRes, rect] = await Promise.all([
+          window.scena?.getNativeWindowHandle?.(),
+          waitForFrameRect(),
+        ]);
+        if (!alive) return;
+        const dpr = window.devicePixelRatio || handleRes?.dpr || 1;
+        const miniTopReserve = isMiniMode ? 34 : 0;
+        const x = rect && rect.width > 40 ? Math.round(rect.left * dpr) : 0;
+        const y = rect && rect.height > 40 ? Math.round((rect.top + miniTopReserve) * dpr) : 0;
+        const width = rect && rect.width > 40 ? Math.round(rect.width * dpr) : 854;
+        const height = rect && rect.height > 40 ? Math.max(1, Math.round(Math.max(0, rect.height - miniTopReserve) * dpr)) : 480;
+        const res = await scenaClient.launchTwitchMpv({
+          channel: target.mediaId,
+          quality: preferredTwitchQuality || streamQuery.data?.activeQualityValue || '',
+          stream_url: liveStreamUrl,
+          display_name: streamQuery.data?.twitchDisplayName || target.mediaId,
+          parent_hwnd: handleRes?.ok ? handleRes.hwnd : 0,
+          x,
+          y,
+          width,
+          height,
+          volume: Math.round(volumeRef.current * 100),
+          muted: mutedRef.current,
+          paused: Boolean(target?.startPaused),
+        });
+        if (!alive || (res as { cancelled?: boolean })?.cancelled) {
+          return;
+        }
+        const initialPlaying = !Boolean(target?.startPaused);
+        mpvPlayingRef.current = initialPlaying;
+        setMpvEmbeddedActive(Boolean(res.embedded));
+        setIsPlaying(initialPlaying);
+        setMpvNotice(res.embedded ? `MPV · T${res.turbo_level}` : `MPV Esterno · T${res.turbo_level}`);
+      } catch (err) {
+        if (!alive) return;
+        setMpvEmbeddedActive(false);
+        const msg = err instanceof Error ? err.message : 'MPV non disponibile.';
+        setMpvNotice(msg);
+        setPlaybackError(msg);
+      }
+    };
+
+    void startEmbedded();
+    return () => {
+      alive = false;
+    };
+  }, [
+    twixySettingsLoaded,
+    isTwitchLiveEarly,
+    target?.mediaId,
+    target?.startPaused,
+    streamQuery.data?.playbackUrl,
+    streamQuery.data?.activeQualityValue,
+    streamQuery.data?.twitchDisplayName,
+    preferredTwitchQuality,
+    twixyTurboLevel,
+  ]);
+
+  // Sincronizza al pixel posizione/dimensione e visibilità della finestra figlia MPV con .playerFrame
+  useEffect(() => {
+    if (!mpvEmbeddedActive) return;
+    let rafId = 0;
+    let lastSig = '';
+
+    const pushBounds = () => {
+      if (isPip) {
+        scenaClient
+          .setTwitchMpvBounds({ x: 0, y: 0, width: 1, height: 1, visible: false })
+          .then((r) => {
+            if (r && r.pip === false) setIsPip(false);
+          })
+          .catch(() => { });
+        return;
+      }
+      const el = playerFrameRef.current;
+      if (!el || mpvOverlayBlocked) {
+        if (lastSig !== 'HIDE') {
+          lastSig = 'HIDE';
+          scenaClient.setTwitchMpvBounds({ x: 0, y: 0, width: 1, height: 1, visible: false }).catch(() => { });
+        }
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const topReservePx = isMiniMode ? 34 : 0;
+      let bottomReservePx = 0;
+      if (isFullscreen && hudVisible) {
+        const deckRect = twixyDeckRef.current?.getBoundingClientRect();
+        bottomReservePx = deckRect && deckRect.height > 20 ? Math.ceil(deckRect.height) : 96;
+      }
+      const x = Math.round(rect.left * dpr);
+      const y = Math.round((rect.top + topReservePx) * dpr);
+      const width = Math.round(rect.width * dpr);
+      const height = Math.max(1, Math.round(Math.max(0, rect.height - topReservePx - bottomReservePx) * dpr));
+      const visible = width > 40 && height > 40 && rect.bottom > 0 && rect.top < window.innerHeight;
+      const sig = visible ? `${x},${y},${width},${height},1` : 'HIDE';
+      if (sig === lastSig) return;
+      lastSig = sig;
+      scenaClient.setTwitchMpvBounds({ x, y, width, height, visible }).catch(() => { });
+    };
+
+    const schedule = () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(pushBounds);
+    };
+
+    pushBounds();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null;
+    if (ro && playerFrameRef.current) ro.observe(playerFrameRef.current);
+    window.addEventListener('resize', schedule);
+    window.addEventListener('scroll', schedule, true);
+    const intervalId = window.setInterval(pushBounds, 400);
+
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (ro) ro.disconnect();
+      window.removeEventListener('resize', schedule);
+      window.removeEventListener('scroll', schedule, true);
+      window.clearInterval(intervalId);
+    };
+  }, [mpvEmbeddedActive, mpvOverlayBlocked, isPip, isMiniMode, miniPlayerPos, isFullscreen, hudVisible, sidebarExpanded, showTwitchChat, theaterMode]);
 
   // Se non siamo su /player e non c'è nessun video attivo in background, non montare nulla
   if (!isPlayerRoute && !target) {
@@ -2928,6 +3328,29 @@ export function PlayerPage() {
 
   const isTwitchLive = target.source === 'twitch' && !target.vodId;
   const isTwitchVod = target.source === 'twitch' && Boolean(target.vodId);
+
+  const handleOpenLatestTwitchVod = async () => {
+    if (target.source !== 'twitch') return;
+    try {
+      const cached = twitchVodsQuery.data?.vods;
+      const vods = cached && cached.length > 0 ? cached : (await scenaClient.getTwitchVods(target.mediaId)).vods;
+      if (vods && vods.length > 0) {
+        const latest = vods[0];
+        navigate(
+          buildPlayerUrl({
+            source: 'twitch',
+            mediaId: target.mediaId,
+            vodId: latest.id,
+            title: latest.title || `${target.mediaId} · VOD`,
+            subtitle: `${target.mediaId} · VOD Twitch`,
+            coverUrl: latest.thumbnail_url || target.coverUrl,
+          })
+        );
+        return;
+      }
+    } catch { }
+    handleToggleTwitchVods();
+  };
   const hidePlayerCursor =
     !isMiniMode &&
     !hudVisible &&
@@ -2981,7 +3404,7 @@ export function PlayerPage() {
     ? isMiniHiddenForSystemPip
       ? styles.miniPlayerHiddenHost
       : styles.miniPlayerShell
-    : styles.page;
+    : `${styles.page} ${theaterMode ? styles.pageTheater : ''} ${gamingMode ? styles.pageGaming : ''}`;
 
   const miniInlineStyle =
     isMiniMode && !isMiniHiddenForSystemPip
@@ -3032,6 +3455,7 @@ export function PlayerPage() {
         >
           <div className={styles.playerColumn}>
             <div
+              ref={playerFrameRef}
               className={`${styles.playerFrame} ${hidePlayerCursor ? styles.playerCursorHidden : ''}`}
               onMouseMove={!isMiniMode ? bumpHud : undefined}
               onMouseEnter={!isMiniMode ? bumpHud : undefined}
@@ -3073,6 +3497,7 @@ export function PlayerPage() {
               ) : (
                 <>
                   <video
+                    key={currentTargetIdentityKey || 'scena-video'}
                     ref={videoRef}
                     className={styles.video}
                     playsInline
@@ -3086,7 +3511,7 @@ export function PlayerPage() {
               {/* Overlay Mini-Player trascinabile (visibile fuori da /player su tutti i moduli) */}
               {isMiniMode && !isMiniHiddenForSystemPip ? (
                 <div
-                  className={`${styles.miniPlayerOverlay} ${!isPlaying ? styles.miniPlayerOverlayVisible : ''}`}
+                  className={`${styles.miniPlayerOverlay} ${!isPlaying || mpvEmbeddedActive || isPip ? styles.miniPlayerOverlayVisible : ''}`}
                   onPointerDown={handleMiniDragStart}
                   title="Trascina per spostare il mini-player"
                 >
@@ -3101,7 +3526,22 @@ export function PlayerPage() {
                       <button
                         type="button"
                         className={styles.miniCircleBtn}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={() => void handleTogglePip()}
+                        title={isPip ? 'Esci dal Picture-in-Picture' : 'Apri in Picture-in-Picture'}
+                        aria-label={isPip ? 'Esci dal Picture-in-Picture' : 'Apri in Picture-in-Picture'}
+                      >
+                        <PictureInPicture2 size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.miniCircleBtn}
+                        onPointerDown={(e) => e.stopPropagation()}
                         onClick={() => {
+                          if (isPip && mpvEmbeddedActiveRef.current) {
+                            scenaClient.setTwitchMpvPip({ enabled: false }).catch(() => { });
+                            setIsPip(false);
+                          }
                           if (activePlayerUrl) navigate(activePlayerUrl);
                           else navigate(buildPlayerUrl(target));
                         }}
@@ -3497,7 +3937,7 @@ export function PlayerPage() {
                   (['sponsor', 'selfpromo', 'interaction', 'music_offtopic'].includes(activeSkipSegment.category) && !sponsorSkipEnabled)
                 )) ||
                 ((target.source === 'anime' || target.source === 'movies_tv') && !introSkipEnabled) ||
-                activeSkipSegment.category === 'outro'
+                (activeSkipSegment.category === 'outro' && !(target.source === 'anime' && introSkipEnabled && activeSkipSegment.verified))
               ) ? (
                 <button
                   type="button"
@@ -3569,7 +4009,280 @@ export function PlayerPage() {
               ) : null}
             </div>
 
-            {!isMiniMode ? (
+            {!isMiniMode && isTwitchLive ? (
+              <div
+                ref={twixyDeckRef}
+                className={`${styles.twixyDeck} ${hideFsControls ? styles.controlsBarHidden : ''}`}
+                onMouseEnter={() => {
+                  hudHoveringControlsRef.current = true;
+                  setHudVisible(true);
+                }}
+                onMouseLeave={() => {
+                  hudHoveringControlsRef.current = false;
+                  bumpHud();
+                }}
+              >
+                {/* RIGA 1: LIVE · Pausa · Apri VOD · Timeline · Tempo · Volume */}
+                <div className={styles.twixyRow1}>
+                  <button
+                    type="button"
+                    className={styles.twixyLivePill}
+                    onClick={() => {
+                      if (!isWpGuest) snapToLiveEdge(true);
+                    }}
+                    disabled={isWpGuest}
+                    title={
+                      isWpGuest
+                        ? 'Diretta sincronizzata con l’host del Watch Party'
+                        : 'In diretta — clicca per riagganciare il live edge'
+                    }
+                  >
+                    LIVE
+                  </button>
+
+                  {!isWpGuest ? (
+                    <>
+                      <button
+                        type="button"
+                        className={styles.twixyIconBtn}
+                        onClick={handleTogglePlay}
+                        title={isPlaying ? 'Pausa (Spazio)' : 'Riprendi (Spazio)'}
+                        aria-label={isPlaying ? 'Pausa' : 'Riprendi'}
+                      >
+                        {isPlaying ? <Pause size={14} /> : <Play size={14} />}
+                      </button>
+
+                      <button
+                        type="button"
+                        className={styles.twixyTextBtn}
+                        onClick={() => void handleOpenLatestTwitchVod()}
+                        title="Apri il VOD di questa live dall'inizio"
+                      >
+                        Apri VOD
+                      </button>
+                    </>
+                  ) : (
+                    <span className={styles.twixyGuestTag}>Host Sync</span>
+                  )}
+
+                  <div className={styles.twixySeekWrap}>
+                    <input
+                      type="range"
+                      className={styles.twixySeekRange}
+                      min={0}
+                      max={duration > 0 ? duration : 100}
+                      step={1}
+                      value={duration > 0 ? Math.min(currentTime, duration) : 100}
+                      disabled={isWpGuest || duration <= 0}
+                      onChange={(e) => {
+                        if (!isWpGuest && duration > 0) handleSeekChange(Number(e.target.value));
+                      }}
+                      aria-label="Timeline diretta"
+                    />
+                  </div>
+
+                  {mpvNotice ? (
+                    <button
+                      type="button"
+                      className={styles.twixyGuestTag}
+                      onClick={() => void snapToLiveEdge(true)}
+                      title="MPV Hardware integrato attivo — clicca per riagganciare il live edge"
+                    >
+                      {mpvNotice}
+                    </button>
+                  ) : null}
+
+                  <span className={styles.twixyTimeText} title="Durata live">
+                    {formattedTwitchUptime}
+                  </span>
+
+                  <div className={styles.twixyVolWrap}>
+                    <button
+                      type="button"
+                      className={styles.twixyVolBtn}
+                      onClick={() => setMuted(!muted)}
+                      title={muted ? 'Riattiva audio (M)' : 'Disattiva audio (M)'}
+                      aria-label={muted ? 'Riattiva audio' : 'Disattiva audio'}
+                    >
+                      {muted || volume === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                      <span className={styles.twixyVolPct}>{Math.round((muted ? 0 : volume) * 100)}%</span>
+                    </button>
+                    <input
+                      type="range"
+                      className={styles.twixyVolRange}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={muted ? 0 : volume}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setVolume(v);
+                        if (v > 0 && muted) setMuted(false);
+                      }}
+                      aria-label="Volume"
+                    />
+                  </div>
+                </div>
+
+                {/* RIGA 2: Chat · Teatro · Cast · PiP · Clip · Watch Party  |  Condividi · Preferito/Bookmark · Gaming · Qualità · Impostazioni · Fullscreen · Chiudi */}
+                <div className={styles.twixyRow2}>
+                  <div className={styles.twixyGroupLeft}>
+                    <button
+                      type="button"
+                      className={`${styles.twixyIconBtn} ${showTwitchChat ? styles.twixyBtnActive : ''}`}
+                      onClick={() => setShowTwitchChat((v) => !v)}
+                      title="Mostra / Nascondi Chat"
+                      aria-label="Mostra o nascondi chat"
+                    >
+                      <MessageSquare size={15} />
+                    </button>
+
+                    <button
+                      type="button"
+                      className={`${styles.twixyIconBtn} ${theaterMode ? styles.twixyBtnActive : ''}`}
+                      onClick={toggleSidebar}
+                      title={theaterMode ? 'Esci da Modalità Teatro (mostra barra laterale)' : 'Modalità Teatro (nascondi barra laterale)'}
+                      aria-label={theaterMode ? 'Esci da Modalità Teatro' : 'Modalità Teatro'}
+                    >
+                      <RectangleHorizontal size={15} />
+                    </button>
+
+                    <button
+                      type="button"
+                      className={`${styles.twixyIconBtn} ${castSession?.active ? styles.twixyBtnActive : ''}`}
+                      onClick={() => setShowCastModal(true)}
+                      disabled={!effectiveUrl}
+                      title={castSession?.active ? `In trasmissione su ${castSession.device_name}` : 'Trasmetti su TV / Chromecast / Firestick'}
+                      aria-label="Trasmetti su TV"
+                    >
+                      <Cast size={15} />
+                    </button>
+
+                    <button
+                      type="button"
+                      className={`${styles.twixyIconBtn} ${isPip ? styles.twixyBtnActive : ''}`}
+                      onClick={() => void handleTogglePip(false)}
+                      title="Picture-in-Picture (PiP)"
+                      aria-label="Picture-in-Picture"
+                    >
+                      <PictureInPicture2 size={15} />
+                    </button>
+
+                    {!isWpGuest ? (
+                      <button
+                        type="button"
+                        className={`${styles.twixyTextBtn} ${clipStudioOpen ? styles.twixyBtnActive : ''}`}
+                        onClick={handleToggleClipStudio}
+                        disabled={clipCreating}
+                        title="Crea Clip (ultimi 15s-120s in MP4)"
+                      >
+                        <Scissors size={14} />
+                        <span>{clipCreating ? 'Esporto…' : 'Clip'}</span>
+                      </button>
+                    ) : null}
+
+                    <button
+                      type="button"
+                      className={`${styles.twixyTextBtn} ${wpState?.connected || (showTwitchChat && twitchSidebarTab === 'party') ? styles.twixyBtnAccent : ''}`}
+                      onClick={() => {
+                        if (showTwitchChat && twitchSidebarTab === 'party') {
+                          setTwitchSidebarTab('chat');
+                        } else {
+                          setShowTwitchChat(true);
+                          setTwitchSidebarTab('party');
+                        }
+                      }}
+                      title="Watch Party — Apri pannello stanza e chat privata"
+                    >
+                      <Users size={14} />
+                      <span>{wpState?.connected ? `Watch Party (${wpState.peers.length})` : 'Watch Party'}</span>
+                    </button>
+                  </div>
+
+                  <div className={styles.twixyGroupRight}>
+                    {originalContentShareUrl ? (
+                      <button
+                        type="button"
+                        className={`${styles.twixyIconBtn} ${shareCopied ? styles.twixyBtnActive : ''}`}
+                        onClick={() => void handleShareOriginalLink()}
+                        title={shareCopied ? 'Link copiato!' : 'Condividi Live'}
+                        aria-label="Condividi Live"
+                      >
+                        {shareCopied ? <Check size={15} /> : <Share2 size={15} />}
+                      </button>
+                    ) : null}
+
+                    <button
+                      type="button"
+                      className={`${styles.twixyIconBtn} ${isBookmarked ? styles.twixyBtnActive : ''}`}
+                      onClick={handleToggleBookmark}
+                      title={isBookmarked ? 'Rimuovi dai Bookmark' : 'Salva nei Bookmark'}
+                      aria-label={isBookmarked ? 'Rimuovi dai Bookmark' : 'Salva nei Bookmark'}
+                    >
+                      <Bookmark size={15} fill={isBookmarked ? 'currentColor' : 'none'} />
+                    </button>
+
+                    <button
+                      type="button"
+                      className={`${styles.twixyTextBtn} ${gamingMode ? styles.twixyBtnAccent : ''}`}
+                      onClick={() => setGamingMode((v) => !v)}
+                      title={gamingMode ? 'Modalità Gaming attiva (riduce animazioni e carico UI)' : 'Attiva Modalità Gaming'}
+                    >
+                      <Gamepad2 size={15} />
+                      <span>Gaming</span>
+                    </button>
+
+                    {(streamQuery.data?.explicitQualities.length || 0) > 0 ? (
+                      <select
+                        className={styles.twixyQualitySelect}
+                        aria-label="Qualità stream"
+                        title="Qualità stream"
+                        value={streamQuery.data?.activeQualityValue || ''}
+                        onChange={(e) => setPreferredTwitchQuality(e.target.value)}
+                      >
+                        {streamQuery.data?.explicitQualities.map((q) => (
+                          <option key={q.label} value={q.value}>
+                            {q.label}
+                          </option>
+                        ))}
+                      </select>
+                    ) : null}
+
+                    <button
+                      type="button"
+                      className={styles.twixyIconBtn}
+                      onClick={() => setShowTwixySettings(true)}
+                      title="Impostazioni Twixy (Proxy Ad-Free, Qualità, Chat)"
+                      aria-label="Impostazioni Twixy"
+                    >
+                      <Settings size={14} />
+                    </button>
+
+                    <button
+                      type="button"
+                      className={styles.twixyIconBtn}
+                      onClick={handleToggleFullscreen}
+                      title={isFullscreen ? 'Esci da schermo intero (F)' : 'Schermo Intero (F)'}
+                      aria-label={isFullscreen ? 'Esci da schermo intero' : 'Schermo intero'}
+                    >
+                      {isFullscreen ? <Minimize size={15} /> : <Maximize size={15} />}
+                    </button>
+
+                    {!isWpGuest ? (
+                      <button
+                        type="button"
+                        className={styles.twixyCloseBtn}
+                        onClick={handleClosePlayback}
+                        title="Chiudi player"
+                        aria-label="Chiudi player"
+                      >
+                        <X size={14} />
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+            ) : !isMiniMode ? (
               <div
                 className={`${styles.controlsBar} ${hideFsControls ? styles.controlsBarHidden : ''}`}
                 onMouseEnter={() => {
@@ -4042,13 +4755,327 @@ export function PlayerPage() {
                 </div>
               </div>
             ) : null}
+
+            {!isMiniMode && !isFullscreen && isTwitchLive ? (
+              <section className={styles.twixyInfoBar} aria-label="Informazioni streamer">
+                <div className={styles.twixyInfoLeft}>
+                  <div className={styles.twixyAvatarRing}>
+                    {streamQuery.data?.twitchAvatarUrl || target.coverUrl ? (
+                      <img
+                        className={styles.twixyAvatarImg}
+                        src={streamQuery.data?.twitchAvatarUrl || target.coverUrl}
+                        alt={streamQuery.data?.twitchDisplayName || target.mediaId}
+                      />
+                    ) : (
+                      <div className={styles.twixyAvatarFallback}>
+                        {(streamQuery.data?.twitchDisplayName || target.mediaId).slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className={styles.twixyInfoMeta}>
+                    <div className={styles.twixyNameRow}>
+                      <span className={styles.twixyDisplayName}>
+                        {streamQuery.data?.twitchDisplayName || target.mediaId}
+                      </span>
+                      {streamQuery.data?.twitchIsVerified ? (
+                        <BadgeCheck size={15} className={styles.twixyVerifiedIcon} aria-label="Verificato" />
+                      ) : null}
+                    </div>
+
+                    <div
+                      className={styles.twixySubRow}
+                      title={streamQuery.data?.title || target.title}
+                    >
+                      {streamQuery.data?.twitchGame ? (
+                        <>
+                          <span className={styles.twixyCategory}>{streamQuery.data.twitchGame}</span>
+                          <span className={styles.twixySubDot}>·</span>
+                        </>
+                      ) : null}
+                      <span className={styles.twixyStreamTitle}>
+                        {streamQuery.data?.title || target.title}
+                      </span>
+                    </div>
+
+                    {(streamQuery.data?.twitchTags?.length || 0) > 0 ? (
+                      <div className={styles.twixyTagsRow}>
+                        {streamQuery.data?.twitchTags?.map((tag) => (
+                          <span key={tag} className={styles.twixyTagPill}>
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className={styles.twixyInfoActions}>
+                  <button
+                    type="button"
+                    className={`${styles.twixyInfoBtn} ${showTwitchVodsDrawer ? styles.twixyInfoBtnActive : ''}`}
+                    onClick={handleToggleTwitchVods}
+                    title="Sfoglia l'archivio VOD di questo canale"
+                  >
+                    Archivio VOD
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`${styles.twixyInfoBtn} ${isTwitchFav ? styles.twixyInfoBtnFav : ''}`}
+                    onClick={() => toggleTwitchFavorite.mutate(target.mediaId)}
+                    title={isTwitchFav ? 'Rimuovi dai Preferiti' : 'Aggiungi ai Preferiti'}
+                  >
+                    <Star size={13} fill={isTwitchFav ? 'currentColor' : 'none'} />
+                    <span>{isTwitchFav ? 'Preferito' : 'Preferiti'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`${styles.twixyInfoBtn} ${isTwitchFollowed ? styles.twixyInfoBtnFollowed : styles.twixyInfoBtnFollow}`}
+                    onClick={() => {
+                      const url = `https://www.twitch.tv/${encodeURIComponent(target.mediaId)}`;
+                      if (window.scena?.openExternal) window.scena.openExternal(url);
+                      else window.open(url, '_blank', 'noopener,noreferrer');
+                    }}
+                    title={isTwitchFollowed ? 'Segui già questo canale su Twitch' : 'Segui questo canale su Twitch'}
+                  >
+                    {isTwitchFollowed ? (
+                      <>
+                        <span>Seguito</span>
+                        <Check size={13} />
+                      </>
+                    ) : (
+                      <span>Segui</span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`${styles.twixyInfoBtn} ${shareCopied ? styles.twixyInfoBtnActive : ''}`}
+                    onClick={() => void handleShareOriginalLink()}
+                    title="Copia link del canale Twitch"
+                  >
+                    {shareCopied ? 'Copiato ✓' : 'Condividi'}
+                  </button>
+                </div>
+              </section>
+            ) : null}
           </div>
 
           {!isMiniMode && isTwitchLive && showTwitchChat ? (
-            <TwitchChatPanel channel={target.mediaId} onOpenSettings={() => setShowTwixySettings(true)} />
+            <aside className={styles.twixySidebar} aria-label="Chat Twitch e Watch Party">
+              <div className={styles.twixySideTabBar} role="tablist" aria-label="Pannello laterale Twitch">
+                <span
+                  className={`${styles.twixySideTabSlider} ${twitchSidebarTab === 'party' ? styles.twixySideTabSliderParty : ''}`}
+                  aria-hidden="true"
+                />
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={twitchSidebarTab === 'chat'}
+                  className={`${styles.twixySideTabBtn} ${twitchSidebarTab === 'chat' ? styles.twixySideTabBtnActive : ''}`}
+                  onClick={() => setTwitchSidebarTab('chat')}
+                >
+                  <MessageSquare size={13} />
+                  <span>Chat Twitch</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={twitchSidebarTab === 'party'}
+                  className={`${styles.twixySideTabBtn} ${twitchSidebarTab === 'party' ? styles.twixySideTabBtnActive : ''}`}
+                  onClick={() => setTwitchSidebarTab('party')}
+                >
+                  <Users size={13} />
+                  <span>Watch Party</span>
+                  {wpState?.connected ? (
+                    <span className={styles.twixySideTabBadge}>{wpState.peers.length}</span>
+                  ) : null}
+                </button>
+              </div>
+
+              <div className={styles.twixySideTabBody}>
+                {twitchSidebarTab === 'chat' ? (
+                  <TwitchChatPanel
+                    channel={target.mediaId}
+                    onOpenSettings={() => setShowTwixySettings(true)}
+                    embedded
+                  />
+                ) : (
+                  <div className={styles.twixyWpWrap}>
+                    {wpState?.connected ? (
+                      <>
+                        <div className={styles.twixyWpCard}>
+                          <div className={styles.twixyWpCardTop}>
+                            <div className={styles.twixyWpStatusRow}>
+                              <span className={styles.twixyWpLiveDot} />
+                              <strong className={styles.twixyWpRoomTitle}>
+                                Stanza {wpState.room_code || 'attiva'}
+                              </strong>
+                              <span className={styles.wpChatPeerPill}>{wpState.peers.length}</span>
+                            </div>
+                            <span className={styles.twixyWpRoleTag}>
+                              {wpState.is_leader ? 'Host' : 'Ospite'}
+                            </span>
+                          </div>
+                          <div className={styles.twixyWpBtnRow}>
+                            <button
+                              type="button"
+                              className={styles.twixyWpActionBtn}
+                              onClick={async () => {
+                                const code = wpState.invite_token || wpState.room_code || '';
+                                if (!code) return;
+                                try {
+                                  if (window.scena?.copyText) await window.scena.copyText(code);
+                                  else await navigator.clipboard.writeText(code);
+                                  setWpInviteCopied(true);
+                                  window.setTimeout(() => setWpInviteCopied(false), 1800);
+                                } catch { }
+                              }}
+                              title="Copia codice invito stanza"
+                            >
+                              {wpInviteCopied ? <Check size={13} /> : <Copy size={13} />}
+                              <span>{wpInviteCopied ? 'Copiato' : 'Copia invito'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className={styles.twixyWpActionBtn}
+                              onClick={() => navigate('/watch-party')}
+                              title="Apri gestione completa Watch Party"
+                            >
+                              <ExternalLink size={13} />
+                              <span>Gestisci</span>
+                            </button>
+                            <button
+                              type="button"
+                              className={`${styles.twixyWpActionBtn} ${styles.twixyWpLeaveBtn}`}
+                              onClick={() => leaveRoom.mutate()}
+                              disabled={leaveRoom.isPending}
+                              title="Esci dalla stanza Watch Party"
+                            >
+                              <X size={13} />
+                              <span>Esci</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className={styles.twixyWpChatCard}>
+                          <div className={styles.twixyWpChatHeader}>
+                            <span>Chat stanza</span>
+                          </div>
+                          <div ref={wpChatListRef} className={styles.wpChatMessages}>
+                            {(wpState.chat_messages || []).length === 0 ? (
+                              <p className={styles.sourceMeta}>
+                                Nessun messaggio nella stanza. Scrivi qui per parlare con gli amici!
+                              </p>
+                            ) : (
+                              (wpState.chat_messages || []).map((m) => (
+                                <div
+                                  key={m.id}
+                                  className={`${styles.wpChatMsg} ${m.is_self ? styles.wpChatMsgSelf : ''}`}
+                                >
+                                  <div className={styles.wpChatMsgMeta}>
+                                    <strong style={{ color: m.is_leader ? 'var(--accent-fg)' : 'var(--primary-text-color)' }}>
+                                      {m.nick}
+                                    </strong>
+                                    {m.is_leader ? <span className={styles.wpChatLeaderTag}>Leader</span> : null}
+                                  </div>
+                                  <span className={styles.wpChatMsgText}>{m.text}</span>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                          <form className={styles.wpChatForm} onSubmit={handleSendWpChat}>
+                            <input
+                              type="text"
+                              className={styles.wpChatInput}
+                              value={wpChatDraft}
+                              onChange={(e) => setWpChatDraft(e.target.value)}
+                              placeholder="Scrivi nella stanza…"
+                              maxLength={500}
+                            />
+                            <button
+                              type="submit"
+                              className="sc-btn-primary"
+                              style={{ height: 32, padding: '0 10px' }}
+                              disabled={!wpChatDraft.trim()}
+                              aria-label="Invia messaggio"
+                            >
+                              <Send size={13} />
+                            </button>
+                          </form>
+                        </div>
+                      </>
+                    ) : (
+                      <div className={styles.twixyWpEmpty}>
+                        <div className={styles.twixyWpCard}>
+                          <strong className={styles.twixyWpRoomTitle}>Guarda insieme in Watch Party</strong>
+                          <p className={styles.twixyWpSub}>
+                            Crea una stanza per sincronizzare questa live con gli amici o inserisci un codice invito.
+                          </p>
+                          <input
+                            type="text"
+                            className={styles.wpChatInput}
+                            value={wpNickDraft}
+                            onChange={(e) => setWpNickDraft(e.target.value)}
+                            placeholder="Il tuo nickname (opzionale)"
+                            maxLength={24}
+                          />
+                          <button
+                            type="button"
+                            className="sc-btn-primary"
+                            style={{ width: '100%', justifyContent: 'center', height: 34, fontSize: 12.5 }}
+                            disabled={createRoom.isPending}
+                            onClick={() => createRoom.mutate(wpNickDraft.trim() || 'Ospite')}
+                          >
+                            <Users size={14} />
+                            <span>{createRoom.isPending ? 'Creazione…' : 'Crea stanza'}</span>
+                          </button>
+                        </div>
+
+                        <div className={styles.twixyWpCard}>
+                          <strong className={styles.twixyWpRoomTitle}>Hai già un invito?</strong>
+                          <input
+                            type="text"
+                            className={styles.wpChatInput}
+                            value={wpInviteDraft}
+                            onChange={(e) => setWpInviteDraft(e.target.value)}
+                            placeholder="Incolla codice o link invito…"
+                          />
+                          <button
+                            type="button"
+                            className="sc-btn-secondary"
+                            style={{ width: '100%', justifyContent: 'center', height: 32, fontSize: 12 }}
+                            disabled={joinRoom.isPending || !wpInviteDraft.trim()}
+                            onClick={() =>
+                              joinRoom.mutate({
+                                invite: wpInviteDraft.trim(),
+                                nickname: wpNickDraft.trim() || 'Ospite',
+                              })
+                            }
+                          >
+                            <span>{joinRoom.isPending ? 'Connessione…' : 'Entra nella stanza'}</span>
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          className="sc-btn-link"
+                          style={{ fontSize: 12, alignSelf: 'center' }}
+                          onClick={() => navigate('/watch-party')}
+                        >
+                          Apri pagina completa Watch Party →
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </aside>
           ) : null}
 
-          {!isMiniMode && wpState?.connected && showWpChat ? (
+          {!isMiniMode && (!isTwitchLive || !showTwitchChat) && wpState?.connected && showWpChat ? (
             <aside className={`ft-card ${styles.wpChatPanel}`} aria-label="Chat WatchParty">
               <div className={styles.wpChatHeader}>
                 <div className={styles.wpChatHeaderLeft}>
@@ -4217,7 +5244,7 @@ export function PlayerPage() {
         </section>
       ) : null}
 
-      {!isMiniMode ? (
+      {!isMiniMode && !isTwitchLive ? (
         <section className={`ft-card ${styles.metaCard}`}>
           <div className={styles.metaTop}>
             <div className={styles.metaTextCol}>

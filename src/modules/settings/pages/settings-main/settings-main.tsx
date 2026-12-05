@@ -1,71 +1,104 @@
 import { type FormEvent, useEffect, useState } from 'react';
-import { Bell, Download, FolderOpen, RefreshCw, RotateCcw, Save, Trash2 } from 'lucide-react';
+import {
+  Bell,
+  Download,
+  Globe,
+  Palette,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Users,
+} from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useWatchPartyState } from '@/modules/watch-party';
-import { useWatchHistory, useWatchHistoryMutations, watchHistoryKeys } from '@/shared/hooks/useWatchHistory';
-import { useAppShellStore } from '@/shared/store/appShell.store';
+import { useBookmarks } from '@/modules/bookmarks';
+import { useWatchPartyUiStore } from '@/modules/watch-party';
+import { scenaClient } from '@/shared/api-client/scenaClient';
+import { applyThemeToDocument, useAppShellStore } from '@/shared/store/appShell.store';
 import type { ICoreUpdateStatus, PlayerExitBehavior, ScenaTheme } from '@/shared/types/scena.types';
 import { useSettings, useSettingsMutations } from '../../hooks/useSettings';
-import { useSettingsUiStore } from '../../stores/settings.store';
 import styles from './settings-main.module.css';
 
-const HISTORY_APPS: Array<{ id: string; label: string; desc: string }> = [
-  { id: 'youtube', label: 'YouTube', desc: 'Cronologia video guardati su YouTube' },
-  { id: 'twitch', label: 'Twitch', desc: 'Cronologia dirette Live e VOD guardati' },
-  { id: 'anime', label: 'Anime', desc: 'Cronologia episodio per episodio' },
-  { id: 'movies_tv', label: 'Film & Serie TV', desc: 'Cronologia film ed episodi di serie TV' },
-  { id: 'sport', label: 'Sport', desc: 'Cronologia dirette sportive guardate' },
+type SettingsSectionId =
+  | 'appearance'
+  | 'notifications'
+  | 'history_downloads'
+  | 'watchparty_store'
+  | 'sources'
+  | 'system';
+
+const SETTINGS_NAV: Array<{
+  id: SettingsSectionId;
+  label: string;
+  desc: string;
+  icon: typeof Palette;
+}> = [
+  { id: 'appearance', label: 'Aspetto & Player', desc: 'Tema, uscita video e scorciatoie', icon: Palette },
+  { id: 'notifications', label: 'Notifiche', desc: 'Nuovi episodi, background e anteprima', icon: Bell },
+  { id: 'history_downloads', label: 'Cronologia & Download', desc: 'Cache visualizzazioni e cartella', icon: Download },
+  { id: 'watchparty_store', label: 'WatchParty & Store', desc: 'Nickname, broker TLS e catalogo', icon: Users },
+  { id: 'sources', label: 'Sorgenti & Dominio', desc: 'StreamingCommunity e stato moduli', icon: Globe },
+  { id: 'system', label: 'Sistema & Update', desc: 'Versione Core SCENA e aggiornamenti', icon: ShieldCheck },
 ];
 
-function formatCacheBytes(bytes: number): string {
-  if (!bytes || bytes <= 0) return '0 B';
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${bytes} B`;
-}
-
-const THEMES: Array<{ value: ScenaTheme; label: string; desc: string }> = [
-  { value: 'light', label: 'Chiaro', desc: 'Soft Paper Gray (FreeTube Light)' },
-  { value: 'dark', label: 'Scuro', desc: 'Charcoal Matte (FreeTube Dark)' },
-  { value: 'black', label: 'Nero', desc: 'True OLED Black' },
+const HISTORY_SOURCES: Array<{ id: string; label: string }> = [
+  { id: 'movies_tv', label: 'Film & Serie TV' },
+  { id: 'anime', label: 'Anime' },
+  { id: 'youtube', label: 'YouTube' },
+  { id: 'twitch', label: 'Twitch' },
+  { id: 'sport', label: 'Sport' },
 ];
 
-const EXIT_BEHAVIORS: Array<{ value: PlayerExitBehavior; label: string; desc: string }> = [
-  { value: 'mini_player', label: 'Mini-player', desc: 'Riduce il video in basso a destra (trascinabile)' },
-  { value: 'system_pip', label: 'PiP di sistema', desc: 'Apre il Picture-in-Picture del sistema operativo' },
-  { value: 'stop', label: 'Ferma', desc: 'Interrompe e chiude subito la riproduzione' },
+const THEME_OPTIONS: Array<{ id: ScenaTheme; label: string; desc: string }> = [
+  { id: 'dark', label: 'Scuro (SCENA)', desc: 'Tema predefinito con contrasto morbido' },
+  { id: 'black', label: 'Nero OLED', desc: 'Sfondo nero assoluto per schermi OLED' },
+  { id: 'light', label: 'Chiaro', desc: 'Interfaccia chiara ad alta leggibilità' },
 ];
 
-const SOURCE_LABELS: Record<string, string> = {
-  youtube: 'YouTube (FreeTube)',
-  twitch: 'Twitch (Twixy)',
-  sport: 'Sport (VAZN)',
-  anime: 'Anime (AnimeUnion)',
-  movies_tv: 'Film & Serie TV (StreamingCommunity)',
-};
+const EXIT_BEHAVIOR_OPTIONS: Array<{ id: PlayerExitBehavior; label: string; desc: string }> = [
+  {
+    id: 'mini_player',
+    label: 'Mini-player in-app (consigliato)',
+    desc: 'Quando cambi sezione il video resta attivo in basso a destra dentro SCENA',
+  },
+  {
+    id: 'system_pip',
+    label: 'Picture-in-Picture di sistema',
+    desc: 'Apre automaticamente la finestra video sempre in primo piano sopra le altre app',
+  },
+  {
+    id: 'stop',
+    label: 'Chiudi riproduzione',
+    desc: 'Ferma il video e salva subito il punto esatto appena esci dal player',
+  },
+];
+
+const PREVIEW_MULTI_SAMPLES = [
+  { title: 'Solo Leveling', tv: false, s: 2, w: 8, k: 9, u: 1 },
+  { title: 'Severance', tv: true, s: 2, w: 6, k: 8, u: 2 },
+  { title: 'One Piece', tv: false, s: 1, w: 1120, k: 1121, u: 1 },
+  { title: 'The Last of Us', tv: true, s: 2, w: 3, k: 4, u: 1 },
+  { title: 'Dandadan', tv: false, s: 1, w: 10, k: 11, u: 1 },
+];
 
 export function SettingsPage() {
+  const queryClient = useQueryClient();
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>('appearance');
+  const [previewMode, setPreviewMode] = useState<'single' | 'multi'>('multi');
   const theme = useAppShellStore((s) => s.theme);
   const setTheme = useAppShellStore((s) => s.setTheme);
   const playerExitBehavior = useAppShellStore((s) => s.playerExitBehavior);
   const setPlayerExitBehavior = useAppShellStore((s) => s.setPlayerExitBehavior);
-
-  const overrideDraft = useSettingsUiStore((s) => s.overrideDraft);
-  const statusMessage = useSettingsUiStore((s) => s.statusMessage);
-  const setOverrideDraft = useSettingsUiStore((s) => s.setOverrideDraft);
-  const setStatusMessage = useSettingsUiStore((s) => s.setStatusMessage);
-
-  const queryClient = useQueryClient();
-  const { data } = useSettings();
-  const { data: wpState } = useWatchPartyState();
-  const { data: historyData } = useWatchHistory('');
-  const { clear: clearHistory } = useWatchHistoryMutations();
+  const { data: settingsData } = useSettings();
+  const { data: bookmarksData } = useBookmarks(true);
+  const sources = settingsData?.sources || {};
   const { updateSettings, refreshDomainFromTelegram } = useSettingsMutations();
   const [brokerHost, setBrokerHost] = useState('');
   const [brokerPort, setBrokerPort] = useState('8883');
   const [brokerUser, setBrokerUser] = useState('');
   const [brokerPass, setBrokerPass] = useState('');
   const [brokerNotice, setBrokerNotice] = useState('');
+  const [wpNickname, setWpNickname] = useState('');
+  const [wpNickNotice, setWpNickNotice] = useState('');
   const [wpLinkBase, setWpLinkBase] = useState('');
   const [catalogUrl, setCatalogUrl] = useState('');
   const [linksNotice, setLinksNotice] = useState('');
@@ -80,20 +113,8 @@ export function SettingsPage() {
   const [startupNotifyMsg, setStartupNotifyMsg] = useState('');
   const [defaultDownloadDir, setDefaultDownloadDir] = useState('');
   const [downloadDirNotice, setDownloadDirNotice] = useState('');
-  const isInActiveWatchParty = Boolean(wpState && wpState.room_code && wpState.status !== 'disconnected');
 
-  useEffect(() => {
-    window.scena?.getStartupNotify?.()
-      .then((res) => {
-        if (res && res.ok) {
-          setStartupNotify(Boolean(res.openAtLogin));
-          setStartupNotifySupported(Boolean(res.supported));
-        }
-      })
-      .catch(() => { });
-  }, []);
-
-  useEffect(() => {
+  const refreshYtHistoryStats = () => {
     window.scena?.youtube
       ?.getState?.()
       .then((res) => {
@@ -108,151 +129,171 @@ export function SettingsPage() {
         }
       })
       .catch(() => { });
-  }, []);
-
-  const historyEnabledMap: Record<string, boolean> = {
-    youtube: true,
-    twitch: true,
-    anime: true,
-    movies_tv: true,
-    sport: true,
-    ...(data?.settings?.history_enabled || {}),
   };
 
-  const handleToggleAppHistory = async (appId: string, nextEnabled: boolean) => {
+  useEffect(() => {
+    refreshYtHistoryStats();
+  }, []);
+
+  useEffect(() => {
+    window.scena?.getStartupNotify?.().then((res) => {
+      if (res && res.ok) {
+        setStartupNotify(Boolean(res.openAtLogin));
+        setStartupNotifySupported(Boolean(res.supported));
+      }
+    }).catch(() => { });
+  }, []);
+
+  useEffect(() => {
+    window.scena?.getCoreUpdateStatus?.().then((st) => setCoreUpdate(st)).catch(() => { });
+    return window.scena?.onCoreUpdateStatus?.((st) => {
+      setCoreUpdate(st);
+      if (st.status !== 'checking') setCoreUpdateBusy(false);
+    });
+  }, []);
+
+  const historyEnabledMap = settingsData?.settings?.history_enabled || {
+    movies_tv: true,
+    anime: true,
+    youtube: true,
+    twitch: true,
+    sport: true,
+  };
+
+  const notifyEnabled = settingsData?.settings?.notify_enabled !== false;
+  const notifyOnAppOpen = settingsData?.settings?.notify_on_app_open !== false;
+  const notifyKeepBackground = settingsData?.settings?.notify_keep_background !== false;
+  const notifySound = settingsData?.settings?.notify_sound !== false;
+  const notifyGroupMode = settingsData?.settings?.notify_group_mode === 'individual' ? 'individual' : 'grouped';
+  const notifyMaxSeries = Math.max(1, Math.min(4, Number(settingsData?.settings?.notify_max_series || 4)));
+  const notifyShowCounts = settingsData?.settings?.notify_show_counts !== false;
+  const notifyTypes =
+    settingsData?.settings?.notify_types === 'anime' || settingsData?.settings?.notify_types === 'tv'
+      ? settingsData.settings.notify_types
+      : 'all';
+  const checkIntervalMin = Math.max(5, Number(settingsData?.settings?.bookmarks_check_interval_min || 15));
+  const notifySelectedIds: string[] = Array.isArray(settingsData?.settings?.notify_selected_ids)
+    ? settingsData.settings.notify_selected_ids.slice(0, 4)
+    : [];
+
+  const allEpisodicBookmarks = (bookmarksData?.items || []).filter((it) => {
+    const src = String(it.source || '').toLowerCase();
+    const cat = String(it.category || '').toLowerCase();
+    const isAnime = src === 'anime' || cat === 'anime';
+    const isTv = src === 'movies_tv' && (cat === 'tv' || Number(it.known_seasons || 0) > 0);
+    return isAnime || isTv;
+  });
+
+  const handleToggleNotifySeries = (id: string) => {
+    const exists = notifySelectedIds.includes(id);
+    if (exists) {
+      updateSettings.mutate({ notify_selected_ids: notifySelectedIds.filter((x) => x !== id) });
+    } else {
+      if (notifySelectedIds.length >= 4) return;
+      updateSettings.mutate({ notify_selected_ids: [...notifySelectedIds, id] });
+    }
+  };
+
+  const handleToggleHistorySource = (sourceId: string, nextEnabled: boolean) => {
     setHistoryNotice('');
     updateSettings.mutate(
-      { history_enabled: { ...historyEnabledMap, [appId]: nextEnabled } },
+      { history_enabled: { [sourceId]: nextEnabled } },
       {
         onSuccess: () => {
-          queryClient.invalidateQueries({ queryKey: watchHistoryKeys.all });
-          const appName = HISTORY_APPS.find((a) => a.id === appId)?.label || appId;
           setHistoryNotice(
             nextEnabled
-              ? `Cronologia attivata per ${appName}.`
-              : `Cronologia disattivata per ${appName}.`
+              ? `Cronologia riattivata per ${HISTORY_SOURCES.find((x) => x.id === sourceId)?.label || sourceId}.`
+              : `Cronologia disattivata per ${HISTORY_SOURCES.find((x) => x.id === sourceId)?.label || sourceId}.`
           );
         },
       }
     );
-    if (appId === 'youtube') {
-      try {
+    if (sourceId === 'youtube') {
+      void (async () => {
         await window.scena?.youtube?.updateSettings?.({ rememberHistory: nextEnabled });
-      } catch {
-        // ignora se il modulo YouTube non è installato
-      }
+      })();
     }
   };
 
-  const handleClearAppHistory = async (appId: string, label: string) => {
-    setHistoryNotice('');
-    if (appId === 'youtube') {
-      try {
-        await window.scena?.youtube?.clearHistory?.();
-        setYtHistoryCount(0);
-        setYtHistoryBytes(0);
-      } catch {
-        // modulo YouTube non installato
-      }
-      clearHistory.mutate('youtube', {
-        onSettled: () => setHistoryNotice(`Cronologia di ${label} svuotata.`),
-      });
-      return;
-    }
-    clearHistory.mutate(appId, {
-      onSuccess: () => setHistoryNotice(`Cronologia di ${label} svuotata.`),
-      onError: () => setHistoryNotice(`Impossibile svuotare la cronologia di ${label}.`),
-    });
-  };
-
-  const handleClearAllHistory = async () => {
+  const handleClearHistory = async (source?: string) => {
     setHistoryNotice('');
     try {
-      await window.scena?.youtube?.clearHistory?.();
-      setYtHistoryCount(0);
-      setYtHistoryBytes(0);
-    } catch {
-      // ignora se YouTube non è installato
+      await scenaClient.clearWatchHistory(source);
+      if (!source || source === 'youtube') {
+        await window.scena?.youtube?.clearHistory?.();
+      }
+      queryClient.invalidateQueries({ queryKey: ['watch-history'] });
+      refreshYtHistoryStats();
+      setHistoryNotice(
+        source
+          ? `Cronologia svuotata per ${HISTORY_SOURCES.find((x) => x.id === source)?.label || source}.`
+          : 'Tutta la cronologia visualizzazioni e la cache YouTube sono state svuotate.'
+      );
+    } catch (err) {
+      setHistoryNotice(err instanceof Error ? err.message : 'Errore durante la pulizia della cronologia.');
     }
-    clearHistory.mutate('', {
-      onSuccess: () => setHistoryNotice('Tutta la cronologia e la cache visualizzazioni sono state cancellate.'),
-      onError: () => setHistoryNotice('Errore durante la cancellazione della cronologia.'),
-    });
   };
 
+  const currentDomain = settingsData?.settings?.streaming_community_domain || '';
+  const [domainInput, setDomainInput] = useState(currentDomain);
+
   useEffect(() => {
-    window.scena?.getCoreUpdateStatus?.().then((st) => setCoreUpdate(st)).catch(() => { });
-    window.scena?.getDefaultDownloadDir?.().then((r) => {
-      if (r?.dirPath) setDefaultDownloadDir(r.dirPath);
-    }).catch(() => { });
-    return window.scena?.onCoreUpdateStatus?.((st) => setCoreUpdate(st));
-  }, []);
+    if (currentDomain) {
+      setDomainInput(currentDomain);
+    }
+  }, [currentDomain]);
+
+  useEffect(() => {
+    const cb = settingsData?.settings?.watch_party_custom_broker;
+    if (cb) {
+      setBrokerHost(cb.host || '');
+      setBrokerPort(String(cb.port || 8883));
+      setBrokerUser(cb.username || '');
+    } else {
+      setBrokerHost('');
+      setBrokerPort('8883');
+      setBrokerUser('');
+    }
+    setWpNickname(settingsData?.settings?.watch_party_nickname || '');
+    setWpLinkBase(settingsData?.settings?.watch_party_link_base_url || '');
+    setCatalogUrl(settingsData?.settings?.store_catalog_url || '');
+    setDefaultDownloadDir(settingsData?.settings?.download_dir || '');
+  }, [
+    settingsData?.settings?.watch_party_nickname,
+    settingsData?.settings?.watch_party_custom_broker,
+    settingsData?.settings?.watch_party_link_base_url,
+    settingsData?.settings?.store_catalog_url,
+    settingsData?.settings?.download_dir,
+  ]);
 
   const handleCheckCoreUpdate = async () => {
     setCoreUpdateBusy(true);
     setCoreUpdateFeedback('');
     try {
       const res = await window.scena?.checkCoreUpdate?.();
-      if (res?.state) setCoreUpdate(res.state);
-      if (res && !res.ok && res.message) setCoreUpdateFeedback(res.message);
+      if (res && !res.ok && res.message) {
+        setCoreUpdateFeedback(res.message);
+      }
     } finally {
       setCoreUpdateBusy(false);
     }
   };
 
   const handleDownloadCoreUpdate = async () => {
+    setCoreUpdateBusy(true);
     setCoreUpdateFeedback('');
-    const res = await window.scena?.downloadCoreUpdate?.();
-    if (res?.state) setCoreUpdate(res.state);
-    if (res && !res.ok && res.message) setCoreUpdateFeedback(res.message);
+    try {
+      const res = await window.scena?.downloadCoreUpdate?.();
+      if (res && !res.ok && res.message) {
+        setCoreUpdateFeedback(res.message);
+      }
+    } finally {
+      setCoreUpdateBusy(false);
+    }
   };
 
   const handleInstallCoreUpdate = async () => {
-    setCoreUpdateFeedback('');
-    const res = await window.scena?.installCoreUpdate?.();
-    if (res && !res.ok && res.message) setCoreUpdateFeedback(res.message);
-  };
-
-  useEffect(() => {
-    if (data?.settings) {
-      setOverrideDraft(data.settings.streaming_community_override || '');
-      setWpLinkBase(data.settings.watch_party_link_base_url || '');
-      setCatalogUrl(data.settings.store_catalog_url || '');
-      if (data.settings.player_exit_behavior) {
-        setPlayerExitBehavior(data.settings.player_exit_behavior);
-      }
-      const cb = data.settings.watch_party_custom_broker;
-      if (cb) {
-        setBrokerHost(cb.host || '');
-        setBrokerPort(String(cb.port || 8883));
-        setBrokerUser(cb.username || '');
-      }
-    }
-  }, [data?.settings, setOverrideDraft, setPlayerExitBehavior]);
-
-  const handleSaveLinks = (e: FormEvent) => {
-    e.preventDefault();
-    setLinksNotice('');
-    const cleanWp = wpLinkBase.trim();
-    const cleanCat = catalogUrl.trim();
-    if (cleanWp && !cleanWp.startsWith('https://')) {
-      setLinksNotice('Il link base WatchParty deve iniziare con https:// (oppure resta vuoto per scena://).');
-      return;
-    }
-    if (cleanCat && !cleanCat.startsWith('https://')) {
-      setLinksNotice("L'URL del catalogo Store deve iniziare con https://.");
-      return;
-    }
-    updateSettings.mutate(
-      {
-        watch_party_link_base_url: cleanWp,
-        store_catalog_url: cleanCat,
-      },
-      {
-        onSuccess: () => setLinksNotice('Impostazioni link e catalogo salvate.'),
-        onError: (err) => setLinksNotice(err instanceof Error ? err.message : 'Errore nel salvataggio.'),
-      },
-    );
+    await window.scena?.installCoreUpdate?.();
   };
 
   const handleSaveBroker = (e: FormEvent) => {
@@ -270,495 +311,946 @@ export function SettingsPage() {
       {
         onSuccess: () => {
           setBrokerPass('');
-          setBrokerNotice(brokerHost.trim() ? 'Broker TLS salvato.' : 'Broker personale rimosso.');
-        },
-      }
-    );
-  };
-
-  const handleSelectTheme = (nextTheme: ScenaTheme) => {
-    setTheme(nextTheme);
-    updateSettings.mutate({ theme: nextTheme });
-  };
-
-  const handleSelectExitBehavior = (nextBehavior: PlayerExitBehavior) => {
-    setPlayerExitBehavior(nextBehavior);
-    updateSettings.mutate({ player_exit_behavior: nextBehavior });
-  };
-
-  const handleSaveOverride = (e: FormEvent) => {
-    e.preventDefault();
-    updateSettings.mutate(
-      { streaming_community_override: overrideDraft.trim() },
-      {
-        onSuccess: (res) => {
-          setStatusMessage(
-            res.settings.streaming_community_override
-              ? `Override manuale attivo: ${res.settings.streaming_community_domain}`
-              : `Override rimosso. Dominio attivo: ${res.settings.streaming_community_domain}`
+          setBrokerNotice(
+            brokerHost.trim()
+              ? 'Broker personale salvato. Le nuove stanze WatchParty lo useranno con priorità.'
+              : 'Broker personale rimosso: verranno usati i broker pubblici di SCENA.'
           );
         },
       }
     );
   };
 
-  const handleRefreshTelegram = () => {
-    setStatusMessage('');
-    refreshDomainFromTelegram.mutate(undefined, {
-      onSuccess: (res) => {
-        setStatusMessage(`Dominio aggiornato da Telegram: ${res.domain}`);
-      },
-      onError: (err) => {
-        setStatusMessage(err instanceof Error ? err.message : 'Impossibile aggiornare il dominio da Telegram.');
-      },
-    });
+  const handleSaveWpNickname = (e: FormEvent) => {
+    e.preventDefault();
+    const clean = wpNickname.trim().slice(0, 32) || 'Utente';
+    setWpNickNotice('');
+    setWpNickname(clean);
+    useWatchPartyUiStore.getState().setNicknameDraft(clean);
+    updateSettings.mutate(
+      { watch_party_nickname: clean },
+      {
+        onSuccess: () => {
+          setWpNickNotice(`Nickname WatchParty salvato: "${clean}". Verrà usato in automatico nelle nuove stanze.`);
+        },
+      }
+    );
   };
 
-  const sources = data?.sources || {};
+  const handleSaveLinks = (e: FormEvent) => {
+    e.preventDefault();
+    setLinksNotice('');
+    updateSettings.mutate(
+      {
+        watch_party_link_base_url: wpLinkBase.trim(),
+        store_catalog_url: catalogUrl.trim(),
+      },
+      {
+        onSuccess: () => {
+          setLinksNotice('URL salvati correttamente.');
+        },
+      }
+    );
+  };
+
+  const handleThemeChange = (nextTheme: ScenaTheme) => {
+    setTheme(nextTheme);
+    applyThemeToDocument(nextTheme);
+    updateSettings.mutate({ theme: nextTheme });
+  };
+
+  const handleExitBehaviorChange = (nextBehavior: PlayerExitBehavior) => {
+    setPlayerExitBehavior(nextBehavior);
+    updateSettings.mutate({ player_exit_behavior: nextBehavior });
+  };
+
+  const handleDomainSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    updateSettings.mutate(
+      { streaming_community_override: domainInput.trim() },
+      {
+        onSuccess: () => {
+          queryClient.invalidateQueries({ queryKey: ['movies-tv'] });
+        },
+      }
+    );
+  };
+
+  const handleTestNotification = async (mode: 'single' | 'multi' | 'auto') => {
+    setStartupNotifyMsg('');
+    const res = await window.scena?.testEpisodeNotification?.({ mode });
+    if (res?.message) setStartupNotifyMsg(res.message);
+  };
+
+  const selectedPool =
+    notifySelectedIds.length > 0
+      ? notifySelectedIds
+          .map((id) => allEpisodicBookmarks.find((it) => it.id === id))
+          .filter((it): it is NonNullable<typeof it> => Boolean(it))
+      : allEpisodicBookmarks.filter((it) => {
+          const src = String(it.source || '').toLowerCase();
+          const cat = String(it.category || '').toLowerCase();
+          const isAnime = src === 'anime' || cat === 'anime';
+          const isTv = src === 'movies_tv';
+          if (notifyTypes === 'anime' && !isAnime) return false;
+          if (notifyTypes === 'tv' && !isTv) return false;
+          return it.watched_state !== 'watched';
+        });
+
+  const realBookmarkSamples = selectedPool
+    .map((it) => {
+      const tv = String(it.source || '').toLowerCase() === 'movies_tv';
+      const s = Math.max(1, Number(it.tracked_season || 1));
+      const w = Math.max(0, Number(it.watched_episodes || 0));
+      const k = Math.max(0, Number(it.known_episodes || 0));
+      const u = typeof it.unseen_episodes === 'number' ? Math.max(0, it.unseen_episodes) : Math.max(0, k - w);
+      return { title: it.title, tv, s, w, k, u };
+    })
+    .filter((it) => it.k > 0 && it.u > 0)
+    .slice(0, 4);
+
+  const filteredPreviewSamples =
+    realBookmarkSamples.length > 0
+      ? realBookmarkSamples
+      : PREVIEW_MULTI_SAMPLES.filter((it) => {
+          if (notifyTypes === 'anime') return !it.tv;
+          if (notifyTypes === 'tv') return it.tv;
+          return true;
+        });
+
+  const singleSample = filteredPreviewSamples[0] || PREVIEW_MULTI_SAMPLES[0];
+  const previewSingleTitle = singleSample.title;
+  const previewSingleBody =
+    singleSample.u <= 0
+      ? singleSample.tv
+        ? `Stagione ${singleSample.s} · In pari (${singleSample.w}/${singleSample.k} visti)`
+        : `In pari (${singleSample.w}/${singleSample.k} visti)`
+      : notifyShowCounts
+        ? singleSample.tv
+          ? `Stagione ${singleSample.s} · ${singleSample.u} da vedere (${singleSample.w}/${singleSample.k} visti)`
+          : `${singleSample.u} da vedere (${singleSample.w}/${singleSample.k} visti)`
+        : singleSample.tv
+          ? `Stagione ${singleSample.s} · ${singleSample.u} ${singleSample.u === 1 ? 'episodio da vedere' : 'episodi da vedere'}`
+          : `${singleSample.u} ${singleSample.u === 1 ? 'episodio da vedere' : 'episodi da vedere'}`;
+
+  const previewMultiLines = filteredPreviewSamples.slice(0, notifyMaxSeries).map((it) => {
+    const prefix = it.tv ? `S${it.s} · ` : '';
+    if (it.u <= 0) {
+      return `• ${it.title} — ${prefix}In pari (${it.w}/${it.k})`;
+    }
+    if (!notifyShowCounts) {
+      return `• ${it.title} — ${prefix}${it.u} da vedere`;
+    }
+    return `• ${it.title} — ${prefix}${it.u} da vedere (${it.w}/${it.k} visti)`;
+  });
+  if (filteredPreviewSamples.length > notifyMaxSeries) {
+    previewMultiLines.push(`…e altre ${filteredPreviewSamples.length - notifyMaxSeries} serie nei Bookmark`);
+  }
 
   return (
     <div className={styles.page}>
-      <h1>Impostazioni</h1>
+      <header className={styles.header}>
+        <h1>Impostazioni</h1>
+        <p>Personalizza aspetto, notifiche episodi, cronologia, WatchParty e sorgenti di SCENA.</p>
+      </header>
 
-      <section className={`ft-card ${styles.section}`}>
-        <h2>Tema interfaccia</h2>
-        <p className={styles.helper}>
-          Scegli una delle tre palette ufficiali SCENA (Chiaro, Scuro o Nero OLED). Il cambio è istantaneo.
-        </p>
-        <div className={styles.themeOptions} role="radiogroup" aria-label="Tema applicazione">
-          {THEMES.map((item) => (
-            <button
-              key={item.value}
-              type="button"
-              role="radio"
-              aria-checked={theme === item.value}
-              className={`${styles.themeCard} ${theme === item.value ? styles.themeCardActive : ''}`}
-              onClick={() => handleSelectTheme(item.value)}
-            >
-              <strong>{item.label}</strong>
-              <span className={styles.themeCardSub}>{item.desc}</span>
-            </button>
-          ))}
-        </div>
-      </section>
-
-      <section className={`ft-card ${styles.section}`}>
-        <h2>Quando esco dal video</h2>
-        <p className={styles.helper}>
-          Scegli come comportarsi su tutti i moduli (Twitch, YouTube, Sport, Anime, Film &amp; Serie TV) quando cambi pagina senza premere «Chiudi».
-        </p>
-        <div className={styles.themeOptions} role="radiogroup" aria-label="Comportamento uscita dal video">
-          {EXIT_BEHAVIORS.map((item) => (
-            <button
-              key={item.value}
-              type="button"
-              role="radio"
-              aria-checked={playerExitBehavior === item.value}
-              className={`${styles.themeCard} ${playerExitBehavior === item.value ? styles.themeCardActive : ''}`}
-              onClick={() => handleSelectExitBehavior(item.value)}
-            >
-              <strong>{item.label}</strong>
-              <span className={styles.themeCardSub}>{item.desc}</span>
-            </button>
-          ))}
-        </div>
-      </section>
-
-      <section className={`ft-card ${styles.section}`}>
-        <div className={styles.row} style={{ justifyContent: 'space-between' }}>
-          <div>
-            <h2>Cronologia e cache visualizzazioni</h2>
-            <p className={styles.helper}>
-              Attiva o disattiva il registro cronologia per ogni singola app, oppure cancella i dati salvati · Cache totale:{' '}
-              <strong>{formatCacheBytes((historyData?.sizes_bytes?.total || 0) + ytHistoryBytes)}</strong>
-            </p>
-          </div>
-          <button
-            type="button"
-            className="sc-btn-secondary"
-            disabled={clearHistory.isPending}
-            onClick={() => void handleClearAllHistory()}
-          >
-            <Trash2 size={14} />
-            Cancella tutta la cronologia
-          </button>
-        </div>
-
-        <ul className={styles.sourcesList}>
-          {HISTORY_APPS.map((app) => {
-            const enabled = historyEnabledMap[app.id] !== false;
-            const backendCount = historyData?.counts?.[app.id] || 0;
-            const count = app.id === 'youtube' ? Math.max(ytHistoryCount, backendCount) : backendCount;
-            const cacheBytes =
-              app.id === 'youtube'
-                ? ytHistoryBytes + (historyData?.sizes_bytes?.youtube || 0)
-                : historyData?.sizes_bytes?.[app.id] || 0;
+      <div className={styles.shell}>
+        <nav className={styles.sidebar} aria-label="Indice impostazioni">
+          {SETTINGS_NAV.map((item) => {
+            const Icon = item.icon;
+            const active = activeSection === item.id;
             return (
-              <li key={app.id} className={styles.sourceRow}>
-                <div className={styles.sourceInfo}>
-                  <span className={styles.sourceName}>{app.label}</span>
-                  <span className={styles.sourceEngine}>
-                    {app.desc} ·{' '}
-                    {enabled
-                      ? `${count} elementi · Cache: ${formatCacheBytes(cacheBytes)}`
-                      : `Registrazione disattivata · Cache: ${formatCacheBytes(cacheBytes)}`}
-                  </span>
+              <button
+                key={item.id}
+                type="button"
+                className={`${styles.navBtn} ${active ? styles.navBtnActive : ''}`}
+                onClick={() => setActiveSection(item.id)}
+              >
+                <Icon size={17} className={styles.navIcon} />
+                <div className={styles.navText}>
+                  <span className={styles.navLabel}>{item.label}</span>
+                  <span className={styles.navDesc}>{item.desc}</span>
                 </div>
-                <div className={styles.historyRowControls}>
-                  <span className={styles.domainBadge} style={{ fontSize: 11.5, padding: '3px 8px' }}>
-                    {formatCacheBytes(cacheBytes)}
-                  </span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className={styles.content}>
+          {activeSection === 'appearance' ? (
+            <>
+              <section className={`ft-card ${styles.section}`}>
+                <h2>Tema interfaccia</h2>
+                <div className={styles.themeGrid}>
+                  {THEME_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`${styles.themeCard} ${theme === opt.id ? styles.themeCardActive : ''}`}
+                      onClick={() => handleThemeChange(opt.id)}
+                    >
+                      <strong>{opt.label}</strong>
+                      <span>{opt.desc}</span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              <section className={`ft-card ${styles.section}`}>
+                <h2>Quando esco dal video</h2>
+                <p className={styles.hint}>
+                  Scegli cosa succede quando cambi sezione (Home, Cerca, Moduli…) mentre stai guardando un contenuto.
+                </p>
+                <div className={styles.themeGrid}>
+                  {EXIT_BEHAVIOR_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`${styles.themeCard} ${playerExitBehavior === opt.id ? styles.themeCardActive : ''}`}
+                      onClick={() => handleExitBehaviorChange(opt.id)}
+                    >
+                      <strong>{opt.label}</strong>
+                      <span>{opt.desc}</span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              <section className={`ft-card ${styles.section}`}>
+                <h2>Scorciatoie tastiera rapide</h2>
+                <div className={styles.shortcutGrid}>
+                  <div className={styles.shortcutRow}><kbd>Ctrl + K</kbd><span>Ricerca rapida ovunque in SCENA</span></div>
+                  <div className={styles.shortcutRow}><kbd>Spazio</kbd><span>Pausa / Riprendi riproduzione</span></div>
+                  <div className={styles.shortcutRow}><kbd>F</kbd><span>Schermo intero</span></div>
+                  <div className={styles.shortcutRow}><kbd>P</kbd><span>Attiva / Disattiva Picture-in-Picture</span></div>
+                  <div className={styles.shortcutRow}><kbd>M</kbd><span>Muto / Audio</span></div>
+                  <div className={styles.shortcutRow}><kbd>← / →</kbd><span>Indietro / Avanti nel video</span></div>
+                </div>
+              </section>
+            </>
+          ) : null}
+
+          {activeSection === 'notifications' ? (
+            <>
+              <section className={`ft-card ${styles.section}`}>
+                <div className={styles.sectionHeadRow}>
+                  <div>
+                    <h2>Notifiche nuovi episodi</h2>
+                    <p className={styles.hint}>
+                      Ricevi un avviso su Windows appena escono nuovi episodi di Anime o Serie TV che segui nei Bookmark.
+                    </p>
+                  </div>
+                </div>
+
+                <div className={styles.toggleList}>
+                  <label className={styles.toggleRow}>
+                    <div>
+                      <strong>Abilita notifiche episodi</strong>
+                      <span>Mostra le notifiche desktop di Windows quando rileva nuovi episodi non visti.</span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={notifyEnabled}
+                      onChange={(e) => updateSettings.mutate({ notify_enabled: e.target.checked })}
+                    />
+                  </label>
+
+                  <label className={styles.toggleRow}>
+                    <div>
+                      <strong>Controllo istantaneo all&apos;apertura di SCENA</strong>
+                      <span>Notifica subito all&apos;avvio dell&apos;app senza attese se ci sono nuovi episodi pronti.</span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={notifyOnAppOpen}
+                      disabled={!notifyEnabled}
+                      onChange={(e) => updateSettings.mutate({ notify_on_app_open: e.target.checked })}
+                    />
+                  </label>
+
+                  <label className={styles.toggleRow}>
+                    <div>
+                      <strong>Avvio automatico all&apos;accensione del PC (invisibile)</strong>
+                      <span>Avvia SCENA in background all&apos;accensione di Windows senza aprire la finestra, per controllare subito nuovi episodi.</span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={startupNotify}
+                      disabled={!startupNotifySupported || !notifyEnabled}
+                      onChange={async (e) => {
+                        const next = e.target.checked;
+                        setStartupNotify(next);
+                        setStartupNotifyMsg('');
+                        const res = await window.scena?.setStartupNotify?.(next);
+                        if (res?.ok) {
+                          setStartupNotifyMsg(
+                            next
+                              ? 'Avvio automatico in background attivato.'
+                              : 'Avvio automatico in background disattivato.'
+                          );
+                        } else {
+                          setStartupNotify(!next);
+                          setStartupNotifyMsg(res?.message || 'Impossibile aggiornare l’avvio automatico.');
+                        }
+                      }}
+                    />
+                  </label>
+
+                  <label className={styles.toggleRow}>
+                    <div>
+                      <strong>Resta in background e controlla periodicamente</strong>
+                      <span>
+                        Dopo l&apos;avvio del PC rimane attivo in background senza aprire l&apos;app e controlla ogni {checkIntervalMin} min: appena esce un episodio invia subito la notifica.
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={notifyKeepBackground}
+                      disabled={!notifyEnabled}
+                      onChange={(e) => updateSettings.mutate({ notify_keep_background: e.target.checked })}
+                    />
+                  </label>
+
+                  <label className={styles.toggleRow}>
+                    <div>
+                      <strong>Suono notifica Windows</strong>
+                      <span>Disattivalo per ricevere notifiche silenziose.</span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={notifySound}
+                      disabled={!notifyEnabled}
+                      onChange={(e) => updateSettings.mutate({ notify_sound: e.target.checked })}
+                    />
+                  </label>
+
+                  <label className={styles.toggleRow}>
+                    <div>
+                      <strong>Mostra conteggio dettagliato episodi</strong>
+                      <span>Include il progresso (es. <code>8/9 visti · +1 nuovo</code>) invece del solo <code>+1 nuovo</code>.</span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={notifyShowCounts}
+                      disabled={!notifyEnabled}
+                      onChange={(e) => updateSettings.mutate({ notify_show_counts: e.target.checked })}
+                    />
+                  </label>
+                </div>
+
+                <div className={styles.selectGrid}>
+                  <label className={styles.fieldBox}>
+                    <span>Stile quando escono più serie insieme</span>
+                    <select
+                      className={styles.selectInput}
+                      value={notifyGroupMode}
+                      disabled={!notifyEnabled}
+                      onChange={(e) =>
+                        updateSettings.mutate({
+                          notify_group_mode: e.target.value as 'grouped' | 'individual',
+                        })
+                      }
+                    >
+                      <option value="grouped">Raggruppate in una sola notifica (consigliato)</option>
+                      <option value="individual">Una notifica separata per ogni serie</option>
+                    </select>
+                  </label>
+
+                  <label className={styles.fieldBox}>
+                    <span>Serie massime mostrate nella notifica</span>
+                    <select
+                      className={styles.selectInput}
+                      value={notifyMaxSeries}
+                      disabled={!notifyEnabled}
+                      onChange={(e) => updateSettings.mutate({ notify_max_series: Number(e.target.value) })}
+                    >
+                      {[1, 2, 3, 4].map((n) => (
+                        <option key={n} value={n}>
+                          Fino a {n} serie
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className={styles.fieldBox}>
+                    <span>Tipi di contenuti notificati</span>
+                    <select
+                      className={styles.selectInput}
+                      value={notifyTypes}
+                      disabled={!notifyEnabled}
+                      onChange={(e) =>
+                        updateSettings.mutate({
+                          notify_types: e.target.value as 'all' | 'anime' | 'tv',
+                        })
+                      }
+                    >
+                      <option value="all">Anime e Serie TV</option>
+                      <option value="anime">Solo Anime</option>
+                      <option value="tv">Solo Serie TV</option>
+                    </select>
+                  </label>
+
+                  <label className={styles.fieldBox}>
+                    <span>Intervallo controllo automatico</span>
+                    <select
+                      className={styles.selectInput}
+                      value={checkIntervalMin}
+                      disabled={!notifyEnabled}
+                      onChange={(e) =>
+                        updateSettings.mutate({ bookmarks_check_interval_min: Number(e.target.value) })
+                      }
+                    >
+                      <option value={5}>Ogni 5 minuti</option>
+                      <option value={10}>Ogni 10 minuti</option>
+                      <option value={15}>Ogni 15 minuti (predefinito)</option>
+                      <option value={30}>Ogni 30 minuti</option>
+                      <option value={60}>Ogni ora</option>
+                    </select>
+                  </label>
+                </div>
+              </section>
+
+              <section className={`ft-card ${styles.section}`}>
+                <div className={styles.sectionHeadRow}>
+                  <div>
+                    <h2>Serie e Anime scelti per le notifiche ({notifySelectedIds.length}/4)</h2>
+                    <p className={styles.hint}>
+                      Seleziona fino a <strong>4 anime o serie TV</strong> dai tuoi Bookmark: le serie <strong>in pari</strong> non vengono mostrate, mentre quelle con almeno 1 episodio da vedere compaiono in una sola notifica (e i nuovi episodi vengono notificati una sola volta).
+                    </p>
+                  </div>
+                  {notifySelectedIds.length > 0 ? (
+                    <button
+                      type="button"
+                      className="sc-btn-secondary"
+                      onClick={() => updateSettings.mutate({ notify_selected_ids: [] })}
+                    >
+                      Svuota selezione
+                    </button>
+                  ) : null}
+                </div>
+
+                {allEpisodicBookmarks.length === 0 ? (
+                  <p className={styles.hint} style={{ marginTop: 10 }}>
+                    Nessun anime o serie TV salvato nei Bookmark al momento.
+                  </p>
+                ) : (
+                  <div className={styles.seriesPickerGrid}>
+                    {allEpisodicBookmarks.map((it) => {
+                      const checked = notifySelectedIds.includes(it.id);
+                      const disabled = !checked && notifySelectedIds.length >= 4;
+                      const w = Math.max(0, Number(it.watched_episodes || 0));
+                      const k = Math.max(0, Number(it.known_episodes || 0));
+                      const unseen =
+                        typeof it.unseen_episodes === 'number'
+                          ? Math.max(0, it.unseen_episodes)
+                          : Math.max(0, k - w);
+                      const isTv = String(it.source || '').toLowerCase() === 'movies_tv';
+                      return (
+                        <label
+                          key={it.id}
+                          className={`${styles.seriesPickItem} ${checked ? styles.seriesPickItemActive : ''} ${disabled ? styles.seriesPickItemDisabled : ''}`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={disabled}
+                            onChange={() => handleToggleNotifySeries(it.id)}
+                          />
+                          <div className={styles.seriesPickInfo}>
+                            <strong title={it.title}>{it.title}</strong>
+                            <span>
+                              {isTv ? `Serie TV · S${Math.max(1, Number(it.tracked_season || 1))}` : 'Anime'}
+                              {' · '}
+                              {k > 0
+                                ? unseen > 0
+                                  ? `${unseen} da vedere (${w}/${k})`
+                                  : `In pari (${w}/${k})`
+                                : '0 ep. rilevati'}
+                            </span>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              <section className={`ft-card ${styles.section}`}>
+                <div className={styles.sectionHeadRow}>
+                  <div>
+                    <h2>
+                      <Sparkles size={16} style={{ verticalAlign: 'middle', marginRight: 6 }} />
+                      Anteprima notifica Windows
+                    </h2>
+                    <p className={styles.hint}>
+                      Ecco esattamente cosa comparirà in basso a destra quando esce un episodio o quando ne escono più di uno insieme all&apos;apertura dell&apos;app.
+                    </p>
+                  </div>
+                  <div className={styles.previewTabs}>
+                    <button
+                      type="button"
+                      className={`${styles.previewTabBtn} ${previewMode === 'single' ? styles.previewTabBtnActive : ''}`}
+                      onClick={() => setPreviewMode('single')}
+                    >
+                      1 serie
+                    </button>
+                    <button
+                      type="button"
+                      className={`${styles.previewTabBtn} ${previewMode === 'multi' ? styles.previewTabBtnActive : ''}`}
+                      onClick={() => setPreviewMode('multi')}
+                    >
+                      Più serie insieme
+                    </button>
+                  </div>
+                </div>
+
+                <div className={styles.toastPreviewWrap}>
+                  {previewMode === 'single' ? (
+                    <div className={styles.winToast}>
+                      <img src="./logo.png" alt="SCENA" className={styles.winToastIcon} />
+                      <div className={styles.winToastBody}>
+                        <div className={styles.winToastApp}>SCENA · adesso</div>
+                        <div className={styles.winToastTitle}>SCENA · {previewSingleTitle}</div>
+                        <div className={styles.winToastText}>{previewSingleBody}</div>
+                      </div>
+                    </div>
+                  ) : notifyGroupMode === 'grouped' ? (
+                    <div className={styles.winToast}>
+                      <img src="./logo.png" alt="SCENA" className={styles.winToastIcon} />
+                      <div className={styles.winToastBody}>
+                        <div className={styles.winToastApp}>SCENA · adesso</div>
+                        <div className={styles.winToastTitle}>
+                          SCENA · Nuovi episodi disponibili ({filteredPreviewSamples.length} serie)
+                        </div>
+                        <div className={styles.winToastText}>
+                          {previewMultiLines.map((ln, idx) => (
+                            <div key={idx}>{ln}</div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className={styles.winToastStack}>
+                      {filteredPreviewSamples.slice(0, Math.min(3, notifyMaxSeries)).map((it) => (
+                        <div key={it.title} className={styles.winToast}>
+                          <img src="./logo.png" alt="SCENA" className={styles.winToastIcon} />
+                          <div className={styles.winToastBody}>
+                            <div className={styles.winToastApp}>SCENA · adesso</div>
+                            <div className={styles.winToastTitle}>SCENA · {it.title}</div>
+                            <div className={styles.winToastText}>
+                              {notifyShowCounts
+                                ? it.tv
+                                  ? `Stagione ${it.s} · ${it.k} episodi (${it.w}/${it.k} visti · +${it.u} ${it.u === 1 ? 'nuovo' : 'nuovi'})`
+                                  : `${it.k} episodi disponibili (${it.w}/${it.k} visti · +${it.u} ${it.u === 1 ? 'nuovo' : 'nuovi'})`
+                                : it.tv
+                                  ? `Stagione ${it.s} · +${it.u} ${it.u === 1 ? 'nuovo episodio' : 'nuovi episodi'}`
+                                  : `+${it.u} ${it.u === 1 ? 'nuovo episodio' : 'nuovi episodi'} disponibili`}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className={styles.actionsRow}>
+                  <button
+                    type="button"
+                    className="sc-btn-primary"
+                    disabled={!notifyEnabled}
+                    onClick={() => void handleTestNotification('single')}
+                  >
+                    Prova notifica (1 serie)
+                  </button>
+                  <button
+                    type="button"
+                    className="sc-btn-primary"
+                    disabled={!notifyEnabled}
+                    onClick={() => void handleTestNotification('multi')}
+                  >
+                    Prova notifica (più serie)
+                  </button>
                   <button
                     type="button"
                     className="sc-btn-secondary"
-                    style={{ height: 30, padding: '0 10px', fontSize: 12 }}
-                    disabled={(count === 0 && cacheBytes === 0) || clearHistory.isPending}
-                    onClick={() => void handleClearAppHistory(app.id, app.label)}
-                    title={`Svuota cronologia di ${app.label}`}
+                    disabled={!notifyEnabled}
+                    onClick={() => void handleTestNotification('auto')}
                   >
-                    <Trash2 size={12} />
-                    Svuota
+                    Controlla ora i miei Bookmark
                   </button>
-                  <label
-                    className={styles.switchWrap}
-                    title={enabled ? `Disattiva cronologia ${app.label}` : `Attiva cronologia ${app.label}`}
+                </div>
+                {startupNotifyMsg ? <p className={styles.notice}>{startupNotifyMsg}</p> : null}
+              </section>
+            </>
+          ) : null}
+
+          {activeSection === 'history_downloads' ? (
+            <>
+              <section className={`ft-card ${styles.section}`}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                  <div>
+                    <h2>Cronologia e cache visualizzazioni</h2>
+                    <p className={styles.hint}>
+                      Scegli per quali moduli salvare i contenuti in &ldquo;Continua a guardare&rdquo; o svuota la cronologia locale.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="sc-btn-secondary"
+                    onClick={() => handleClearHistory()}
                   >
+                    Svuota tutta la cronologia
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 12 }}>
+                  {HISTORY_SOURCES.map((src) => {
+                    const enabled = historyEnabledMap[src.id] !== false;
+                    return (
+                      <div
+                        key={src.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 12,
+                          padding: '8px 12px',
+                          borderRadius: 10,
+                          background: 'var(--bg-color)',
+                          border: '1px solid var(--border-subtle-color)',
+                        }}
+                      >
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', flex: 1 }}>
+                          <input
+                            type="checkbox"
+                            checked={enabled}
+                            onChange={(e) => handleToggleHistorySource(src.id, e.target.checked)}
+                          />
+                          <span style={{ fontWeight: 600 }}>{src.label}</span>
+                          {src.id === 'youtube' ? (
+                            <span style={{ fontSize: 12, opacity: 0.7 }}>
+                              ({ytHistoryCount} video · {(ytHistoryBytes / 1024).toFixed(1)} KB)
+                            </span>
+                          ) : null}
+                        </label>
+                        <button
+                          type="button"
+                          className="sc-btn-secondary"
+                          style={{ padding: '4px 10px', fontSize: 12 }}
+                          onClick={() => handleClearHistory(src.id)}
+                        >
+                          Svuota
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+                {historyNotice ? <p className={styles.notice}>{historyNotice}</p> : null}
+              </section>
+
+              <section className={`ft-card ${styles.section}`}>
+                <h2>Cartella download video / audio</h2>
+                <p className={styles.hint}>
+                  Quando scarichi un video o un MP3 da YouTube, se imposti una cartella predefinita il file viene salvato
+                  subito lì senza chiederti ogni volta dove salvarlo.
+                </p>
+                <div className={styles.domainRow}>
+                  <input
+                    className={styles.input}
+                    value={defaultDownloadDir}
+                    readOnly
+                    placeholder="Chiedi ogni volta dove salvare"
+                  />
+                  <button
+                    type="button"
+                    className="sc-btn-secondary"
+                    disabled={updateSettings.isPending}
+                    onClick={async () => {
+                      setDownloadDirNotice('');
+                      const picked = await window.scena?.pickDownloadDir?.();
+                      if (picked?.ok && picked.dirPath) {
+                        setDefaultDownloadDir(picked.dirPath);
+                        updateSettings.mutate(
+                          { download_dir: picked.dirPath },
+                          {
+                            onSuccess: () => {
+                              setDownloadDirNotice(`Cartella predefinita salvata: ${picked.dirPath}`);
+                            },
+                          }
+                        );
+                      }
+                    }}
+                  >
+                    Scegli cartella…
+                  </button>
+                  {defaultDownloadDir ? (
+                    <button
+                      type="button"
+                      className="sc-btn-secondary"
+                      onClick={() => {
+                        void window.scena?.showItemInFolder?.(defaultDownloadDir);
+                      }}
+                    >
+                      Apri
+                    </button>
+                  ) : null}
+                  {defaultDownloadDir ? (
+                    <button
+                      type="button"
+                      className="sc-btn-secondary"
+                      disabled={updateSettings.isPending}
+                      onClick={() => {
+                        setDefaultDownloadDir('');
+                        updateSettings.mutate(
+                          { download_dir: '' },
+                          {
+                            onSuccess: () => {
+                              setDownloadDirNotice('Ripristinato: SCENA chiederà dove salvare ogni download.');
+                            },
+                          }
+                        );
+                      }}
+                    >
+                      Chiedi sempre
+                    </button>
+                  ) : null}
+                </div>
+                {downloadDirNotice ? <p className={styles.notice}>{downloadDirNotice}</p> : null}
+              </section>
+            </>
+          ) : null}
+
+          {activeSection === 'watchparty_store' ? (
+            <>
+              <section className={`ft-card ${styles.section}`}>
+                <h2>Nickname WatchParty</h2>
+                <p className={styles.hint}>
+                  Il nome usato in automatico quando crei o entri in una stanza WatchParty. Modificandolo qui o dal menu WatchParty resta sempre sincronizzato.
+                </p>
+                <form className={styles.domainRow} onSubmit={handleSaveWpNickname}>
+                  <input
+                    className={styles.input}
+                    value={wpNickname}
+                    maxLength={32}
+                    onChange={(e) => setWpNickname(e.target.value)}
+                    placeholder="Es. PeppeZ"
+                  />
+                  <button type="submit" className="sc-btn-primary" disabled={updateSettings.isPending}>
+                    Salva nickname
+                  </button>
+                </form>
+                {wpNickNotice ? <p className={styles.notice}>{wpNickNotice}</p> : null}
+              </section>
+
+              <section className={`ft-card ${styles.section}`}>
+                <h2>Broker WatchParty personale (TLS)</h2>
+                <p className={styles.hint}>
+                  Opzionale (es. HiveMQ Cloud gratuito). Se configurato viene usato per primo al posto dei broker pubblici.
+                </p>
+                <form className={styles.brokerForm} onSubmit={handleSaveBroker}>
+                  <div className={styles.brokerGrid}>
                     <input
-                      type="checkbox"
-                      role="switch"
-                      className={styles.switchInput}
-                      checked={enabled}
-                      aria-label={`Cronologia ${app.label}`}
-                      onChange={(e) => void handleToggleAppHistory(app.id, e.target.checked)}
+                      className={styles.input}
+                      value={brokerHost}
+                      onChange={(e) => setBrokerHost(e.target.value)}
+                      placeholder="Host (es. xxx.s1.eu.hivemq.cloud)"
                     />
-                    <span className={styles.switchSlider} />
-                  </label>
+                    <input
+                      className={styles.input}
+                      value={brokerPort}
+                      onChange={(e) => setBrokerPort(e.target.value)}
+                      placeholder="Porta TLS (8883)"
+                    />
+                    <input
+                      className={styles.input}
+                      value={brokerUser}
+                      onChange={(e) => setBrokerUser(e.target.value)}
+                      placeholder="Username"
+                    />
+                    <input
+                      className={styles.input}
+                      type="password"
+                      value={brokerPass}
+                      onChange={(e) => setBrokerPass(e.target.value)}
+                      placeholder={
+                        settingsData?.settings?.watch_party_custom_broker?.has_password
+                          ? 'Password salvata (lascia vuoto per mantenerla)'
+                          : 'Password'
+                      }
+                    />
+                  </div>
+                  <div className={styles.brokerActions}>
+                    <button type="submit" className="sc-btn-secondary" disabled={updateSettings.isPending}>
+                      Salva broker personale
+                    </button>
+                    {settingsData?.settings?.watch_party_custom_broker ? (
+                      <button
+                        type="button"
+                        className="sc-btn-secondary"
+                        disabled={updateSettings.isPending}
+                        onClick={() => {
+                          updateSettings.mutate(
+                            { watch_party_custom_broker: { host: '', port: 8883, username: '', clear_password: true } },
+                            {
+                              onSuccess: () => {
+                                setBrokerHost('');
+                                setBrokerUser('');
+                                setBrokerPass('');
+                                setBrokerNotice('Broker personale rimosso.');
+                              },
+                            }
+                          );
+                        }}
+                      >
+                        Rimuovi
+                      </button>
+                    ) : null}
+                  </div>
+                  {brokerNotice ? <p className={styles.notice}>{brokerNotice}</p> : null}
+                </form>
+              </section>
+
+              <section className={`ft-card ${styles.section}`}>
+                <h2>Link invito WatchParty &amp; Catalogo Store</h2>
+                <p className={styles.hint}>
+                  Imposta l&apos;URL della tua pagina invito WatchParty (es. GitHub Pages) e il link al catalogo JSON dei moduli Store.
+                </p>
+                <form className={styles.brokerForm} onSubmit={handleSaveLinks}>
+                  <input
+                    className={styles.input}
+                    value={wpLinkBase}
+                    onChange={(e) => setWpLinkBase(e.target.value)}
+                    placeholder="Pagina invito WatchParty (es. https://utente.github.io/SCENA/watchparty/)"
+                  />
+                  <input
+                    className={styles.input}
+                    value={catalogUrl}
+                    onChange={(e) => setCatalogUrl(e.target.value)}
+                    placeholder="URL catalogo Store (lascia vuoto per il catalogo ufficiale SCENA)"
+                  />
+                  <div className={styles.brokerActions}>
+                    <button type="submit" className="sc-btn-secondary" disabled={updateSettings.isPending}>
+                      Salva URL
+                    </button>
+                  </div>
+                  {linksNotice ? <p className={styles.notice}>{linksNotice}</p> : null}
+                </form>
+              </section>
+            </>
+          ) : null}
+
+          {activeSection === 'sources' ? (
+            <>
+              <section className={`ft-card ${styles.section}`}>
+                <h2>Dominio StreamingCommunity</h2>
+                <p className={styles.hint}>
+                  Dominio attivo: <strong>{currentDomain || 'Rilevamento automatico'}</strong>
+                </p>
+                <form className={styles.domainRow} onSubmit={handleDomainSubmit}>
+                  <input
+                    className={styles.input}
+                    value={domainInput}
+                    onChange={(e) => setDomainInput(e.target.value)}
+                    placeholder="es. streamingunity.so"
+                  />
+                  <button
+                    type="button"
+                    className="sc-btn-primary"
+                    disabled={refreshDomainFromTelegram.isPending}
+                    onClick={() =>
+                      refreshDomainFromTelegram.mutate(undefined, {
+                        onSuccess: (res) => {
+                          if (res.domain) setDomainInput(res.domain);
+                          queryClient.invalidateQueries({ queryKey: ['movies-tv'] });
+                        },
+                      })
+                    }
+                  >
+                    <RefreshCw size={15} />
+                    <span>Aggiorna automatico</span>
+                  </button>
+                  <button type="submit" className="sc-btn-secondary" disabled={updateSettings.isPending}>
+                    Salva dominio
+                  </button>
+                </form>
+              </section>
+
+              <section className={`ft-card ${styles.section}`}>
+                <h2>Stato connessione sorgenti</h2>
+                <div className={styles.healthGrid}>
+                  <div className={styles.healthItem}>
+                    <span>Film &amp; Serie TV</span>
+                    <strong>{sources.movies_tv?.ok === false ? (sources.movies_tv.error || 'Errore') : (currentDomain || 'Online')}</strong>
+                  </div>
+                  <div className={styles.healthItem}>
+                    <span>Anime</span>
+                    <strong>{sources.anime?.ok === false ? (sources.anime.error || 'Errore') : 'Online'}</strong>
+                  </div>
+                  <div className={styles.healthItem}>
+                    <span>YouTube</span>
+                    <strong>{sources.youtube?.ok === false ? (sources.youtube.error || 'Errore') : 'Online'}</strong>
+                  </div>
+                  <div className={styles.healthItem}>
+                    <span>Twitch</span>
+                    <strong>{sources.twitch?.ok === false ? (sources.twitch.error || 'Errore') : 'Online'}</strong>
+                  </div>
+                  <div className={styles.healthItem}>
+                    <span>Sport</span>
+                    <strong>{sources.sport?.ok === false ? (sources.sport.error || 'Errore') : 'Online'}</strong>
+                  </div>
                 </div>
-              </li>
-            );
-          })}
-        </ul>
-        {historyNotice ? <p className={styles.notice}>{historyNotice}</p> : null}
-      </section>
-
-      <section className={`ft-card ${styles.section}`}>
-        <h2>Dominio StreamingCommunity</h2>
-        <p className={styles.helper}>
-          SCENA rileva automaticamente il dominio più recente dal canale Telegram pubblico, oppure permette un override manuale.
-        </p>
-
-        <div className={styles.row}>
-          <span className={styles.domainBadge}>
-            Dominio attivo: {data?.settings.streaming_community_domain || '—'}
-          </span>
-          <button
-            type="button"
-            className="sc-btn-primary"
-            onClick={handleRefreshTelegram}
-            disabled={refreshDomainFromTelegram.isPending}
-          >
-            <RefreshCw size={15} />
-            {refreshDomainFromTelegram.isPending ? 'Verifica Telegram…' : 'Aggiorna da Telegram'}
-          </button>
-        </div>
-
-        <form className={styles.row} onSubmit={handleSaveOverride}>
-          <input
-            type="text"
-            className={styles.input}
-            value={overrideDraft}
-            onChange={(e) => setOverrideDraft(e.target.value)}
-            placeholder="Override manuale (es. streamingcommunityz.racing) — lascia vuoto per auto"
-            aria-label="Override manuale dominio StreamingCommunity"
-          />
-          <button type="submit" className="sc-btn-secondary" disabled={updateSettings.isPending}>
-            <Save size={15} />
-            Salva override
-          </button>
-        </form>
-
-        {statusMessage ? <p className={styles.notice}>{statusMessage}</p> : null}
-      </section>
-
-      <section className={`ft-card ${styles.section}`}>
-        <h2>Broker WatchParty personale (TLS)</h2>
-        <p className={styles.helper}>
-          Configura un tuo Mosquitto TLS (es. porta 8883). L&apos;invito includerà solo host e porta; la password non viene mai riletta.
-        </p>
-        <form className={styles.row} onSubmit={handleSaveBroker} style={{ flexWrap: 'wrap' }}>
-          <input
-            type="text"
-            className={styles.input}
-            value={brokerHost}
-            onChange={(e) => setBrokerHost(e.target.value)}
-            placeholder="Host (es. mqtt.tuodominio.it)"
-          />
-          <input
-            type="number"
-            className={styles.input}
-            style={{ maxWidth: 110 }}
-            value={brokerPort}
-            onChange={(e) => setBrokerPort(e.target.value)}
-            placeholder="8883"
-          />
-          <input
-            type="text"
-            className={styles.input}
-            value={brokerUser}
-            onChange={(e) => setBrokerUser(e.target.value)}
-            placeholder="Utente (opzionale)"
-          />
-          <input
-            type="password"
-            className={styles.input}
-            value={brokerPass}
-            onChange={(e) => setBrokerPass(e.target.value)}
-            placeholder={
-              data?.settings.watch_party_custom_broker?.has_password
-                ? '•••••••• (salvata, scrivi per cambiare)'
-                : 'Password (opzionale)'
-            }
-          />
-          <button type="submit" className="sc-btn-secondary" disabled={updateSettings.isPending}>
-            <Save size={15} />
-            Salva broker
-          </button>
-          {data?.settings.watch_party_custom_broker?.has_password ? (
-            <button
-              type="button"
-              className="sc-btn-secondary"
-              disabled={updateSettings.isPending}
-              onClick={() =>
-                updateSettings.mutate(
-                  {
-                    watch_party_custom_broker: {
-                      host: brokerHost.trim(),
-                      port: Number(brokerPort) || 8883,
-                      username: brokerUser.trim(),
-                      clear_password: true,
-                    },
-                  },
-                  { onSuccess: () => setBrokerNotice('Password broker rimossa.') }
-                )
-              }
-            >
-              Rimuovi password
-            </button>
+              </section>
+            </>
           ) : null}
-        </form>
-        {brokerNotice ? <p className={styles.notice}>{brokerNotice}</p> : null}
-      </section>
 
-      <section className={`ft-card ${styles.section}`}>
-        <h2>Link invito WatchParty &amp; Catalogo Store</h2>
-        <p className={styles.helper}>
-          URL HTTPS della pagina redirect WatchParty (il codice stanza viaggia solo nel frammento <code>#...</code> e non viene mai inviato al server) e URL del catalogo remoto firmato.
-        </p>
-        <form className={styles.row} onSubmit={handleSaveLinks} style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
-          <input
-            type="url"
-            className={styles.input}
-            value={wpLinkBase}
-            onChange={(e) => setWpLinkBase(e.target.value)}
-            placeholder="https://gblandino04-code.github.io/SCENA/join.html"
-            aria-label="URL pagina invito WatchParty"
-          />
-          <input
-            type="url"
-            className={styles.input}
-            value={catalogUrl}
-            onChange={(e) => setCatalogUrl(e.target.value)}
-            placeholder="Catalogo Store personalizzato (lascia vuoto per il catalogo ufficiale GitHub Releases)"
-            aria-label="URL catalogo Store"
-          />
-          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <button type="submit" className="sc-btn-secondary" disabled={updateSettings.isPending}>
-              <Save size={15} />
-              Salva link e catalogo
-            </button>
-          </div>
-        </form>
-        {linksNotice ? <p className={styles.notice}>{linksNotice}</p> : null}
-      </section>
-
-      <section className={`ft-card ${styles.section}`}>
-        <h2>Cartella download video / audio</h2>
-        <p className={styles.helper}>
-          Scegli dove salvare i video MP4 e gli audio MP3 scaricati da YouTube. Se non imposti una cartella personalizzata, SCENA usa la cartella Download di sistema.
-        </p>
-        <div className={styles.row} style={{ flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
-          <input
-            type="text"
-            className={styles.input}
-            readOnly
-            value={data?.settings.download_dir || defaultDownloadDir || 'Cartella Download di sistema'}
-            aria-label="Cartella di destinazione download"
-            style={{ flex: 1, minWidth: 240 }}
-          />
-          <button
-            type="button"
-            className="sc-btn-primary"
-            disabled={updateSettings.isPending}
-            onClick={async () => {
-              setDownloadDirNotice('');
-              const picked = await window.scena?.pickDownloadDir?.();
-              if (picked?.ok && picked.dirPath) {
-                updateSettings.mutate(
-                  { download_dir: picked.dirPath },
-                  {
-                    onSuccess: () => setDownloadDirNotice(`Cartella download aggiornata: ${picked.dirPath}`),
-                    onError: () => setDownloadDirNotice('Impossibile salvare la cartella selezionata.'),
-                  }
-                );
-              }
-            }}
-          >
-            <FolderOpen size={15} />
-            Scegli cartella…
-          </button>
-          <button
-            type="button"
-            className="sc-btn-secondary"
-            onClick={() => {
-              const targetDir = data?.settings.download_dir || defaultDownloadDir;
-              if (targetDir) void window.scena?.openPath?.(targetDir);
-            }}
-          >
-            <FolderOpen size={15} />
-            Apri cartella
-          </button>
-          {data?.settings.download_dir ? (
-            <button
-              type="button"
-              className="sc-btn-secondary"
-              disabled={updateSettings.isPending}
-              onClick={() => {
-                setDownloadDirNotice('');
-                updateSettings.mutate(
-                  { download_dir: '' },
-                  { onSuccess: () => setDownloadDirNotice('Ripristinata la cartella Download predefinita di sistema.') }
-                );
-              }}
-            >
-              <RotateCcw size={14} />
-              Ripristina predefinita
-            </button>
-          ) : null}
-        </div>
-        {downloadDirNotice ? <p className={styles.notice}>{downloadDirNotice}</p> : null}
-      </section>
-
-      <section className={`ft-card ${styles.section}`}>
-        <h2>Notifiche nuovi episodi all&apos;avvio del PC</h2>
-        <p className={styles.helper}>
-          Avvia SCENA in background all&apos;accensione di Windows per controllare i nuovi episodi di serie TV e anime <strong>in corso</strong> nei tuoi Bookmark (nessuna notifica per serie già concluse che stai recuperando pian piano).
-        </p>
-        <div className={styles.row} style={{ flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: startupNotifySupported ? 'pointer' : 'not-allowed' }}>
-            <input
-              type="checkbox"
-              checked={startupNotify}
-              disabled={!startupNotifySupported}
-              onChange={async (e) => {
-                const next = e.target.checked;
-                setStartupNotify(next);
-                setStartupNotifyMsg('');
-                const res = await window.scena?.setStartupNotify?.(next);
-                if (res?.ok) {
-                  setStartupNotifyMsg(
-                    next
-                      ? 'Attivato: riceverai le notifiche dei nuovi episodi in basso a destra all’avvio del PC.'
-                      : 'Disattivato: SCENA non si avvierà automaticamente con Windows.'
-                  );
-                } else {
-                  setStartupNotify(!next);
-                  setStartupNotifyMsg(res?.message || 'Impossibile aggiornare l’avvio automatico.');
-                }
-              }}
-            />
-            <span>Controlla nuovi episodi all&apos;avvio di Windows e notifica in basso a destra</span>
-          </label>
-          <button
-            type="button"
-            className="sc-btn-secondary"
-            onClick={async () => {
-              setStartupNotifyMsg('');
-              const res = await window.scena?.testEpisodeNotification?.();
-              if (res?.message) setStartupNotifyMsg(res.message);
-            }}
-          >
-            <Bell size={15} />
-            Testa notifica
-          </button>
-        </div>
-        {startupNotifyMsg ? <p className={styles.notice}>{startupNotifyMsg}</p> : null}
-      </section>
-
-      <section className={`ft-card ${styles.section}`}>
-        <h2>Aggiornamenti Core SCENA</h2>
-        <p className={styles.helper}>
-          Controlla gli aggiornamenti dell&apos;applicazione principale da GitHub Releases. Un aggiornamento non interrompe mai una sessione Watch Party attiva.
-        </p>
-        <div className={styles.row} style={{ flexWrap: 'wrap' }}>
-          <span className={styles.domainBadge}>
-            Versione Core: v{coreUpdate?.currentVersion || '1.0.1'}
-          </span>
-          <button
-            type="button"
-            className="sc-btn-secondary"
-            onClick={handleCheckCoreUpdate}
-            disabled={coreUpdateBusy || coreUpdate?.status === 'checking' || coreUpdate?.status === 'downloading'}
-          >
-            <RefreshCw size={15} />
-            {coreUpdateBusy || coreUpdate?.status === 'checking'
-              ? 'Controllo…'
-              : coreUpdate?.status === 'downloading'
-                ? `Download ${coreUpdate.progress}%…`
-                : 'Controlla aggiornamenti SCENA'}
-          </button>
-          {coreUpdate?.status === 'available' ? (
-            <button type="button" className="sc-btn-primary" onClick={handleDownloadCoreUpdate}>
-              <Download size={15} />
-              Scarica {coreUpdate.availableVersion ? `v${coreUpdate.availableVersion}` : 'aggiornamento'}
-            </button>
-          ) : null}
-          {coreUpdate?.status === 'downloaded' ? (
-            <button
-              type="button"
-              className="sc-btn-primary"
-              disabled={isInActiveWatchParty}
-              title={isInActiveWatchParty ? 'Esci dalla stanza Watch Party per riavviare' : undefined}
-              onClick={handleInstallCoreUpdate}
-            >
-              <Download size={15} />
-              Installa e riavvia {coreUpdate.availableVersion ? `(v${coreUpdate.availableVersion})` : ''}
-            </button>
-          ) : null}
-        </div>
-        {coreUpdate?.message ? <p className={styles.notice}>{coreUpdate.message}</p> : null}
-        {coreUpdateFeedback ? <p className={styles.notice}>{coreUpdateFeedback}</p> : null}
-      </section>
-
-      <section className={`ft-card ${styles.section}`}>
-        <h2>Stato connessione sorgenti</h2>
-        <ul className={styles.sourcesList}>
-          {Object.entries(SOURCE_LABELS).map(([key, label]) => {
-            const info = sources[key];
-            const ok = info ? info.ok : true;
-            return (
-              <li key={key} className={styles.sourceRow}>
-                <div className={styles.sourceInfo}>
-                  <span className={styles.sourceName}>{label}</span>
-                  <span className={styles.sourceEngine}>
-                    {info?.error || info?.engine || 'Motore locale pronto'}
+          {activeSection === 'system' ? (
+            <section className={`ft-card ${styles.section}`}>
+              <h2>Aggiornamenti Core SCENA</h2>
+              <p className={styles.hint}>
+                Versione Core installata: <strong>v{coreUpdate?.currentVersion || '2.0.0'}</strong>
+                {coreUpdate?.availableVersion ? (
+                  <>
+                    {' · '}Nuova versione disponibile: <strong>v{coreUpdate.availableVersion}</strong>
+                  </>
+                ) : null}
+              </p>
+              <p className={styles.hint}>
+                {coreUpdateFeedback ||
+                  coreUpdate?.message ||
+                  'Il Core SCENA si aggiorna in modo automatico tramite GitHub Releases.'}
+              </p>
+              <div className={styles.brokerActions}>
+                <button
+                  type="button"
+                  className="sc-btn-secondary"
+                  disabled={coreUpdateBusy || coreUpdate?.status === 'checking' || coreUpdate?.status === 'downloading'}
+                  onClick={handleCheckCoreUpdate}
+                >
+                  <RefreshCw size={15} />
+                  <span>
+                    {coreUpdate?.status === 'checking' ? 'Controllo…' : 'Controlla aggiornamenti'}
                   </span>
-                </div>
-                <span className={ok ? styles.pillOk : styles.pillErr}>{ok ? 'Pronto' : 'Errore'}</span>
-              </li>
-            );
-          })}
-        </ul>
-      </section>
+                </button>
+                {coreUpdate?.status === 'available' ? (
+                  <button
+                    type="button"
+                    className="sc-btn-primary"
+                    disabled={coreUpdateBusy}
+                    onClick={handleDownloadCoreUpdate}
+                  >
+                    Scarica v{coreUpdate.availableVersion}
+                  </button>
+                ) : null}
+                {coreUpdate?.status === 'downloaded' ? (
+                  <button type="button" className="sc-btn-primary" onClick={handleInstallCoreUpdate}>
+                    Riavvia e aggiorna
+                  </button>
+                ) : null}
+              </div>
+            </section>
+          ) : null}
+        </div>
+      </div>
     </div>
   );
 }

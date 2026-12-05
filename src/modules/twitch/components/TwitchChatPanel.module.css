@@ -470,3 +470,295 @@
   color: var(--secondary-text-color);
   font-size: 10px;
 }
+
+.panelEmbedded {
+  width: 100%;
+  min-width: 0;
+  max-height: none;
+  height: 100%;
+  flex: 1;
+  border: none;
+  border-radius: 0;
+  background-color: transparent;
+}
+
+.headerTwixy {
+  padding: 6px 12px 8px;
+  background-color: transparent;
+  border-bottom: 1px solid var(--border-subtle-color);
+}
+
+.channelSub {
+  font-size: 12px;
+  color: var(--tertiary-text-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.clearBtn {
+  height: 25px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--tertiary-text-color);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.clearBtn:hover {
+  background-color: var(--side-nav-hover-color);
+  color: var(--primary-text-color);
+}
+
+.restorePillBtn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid rgb(139 92 246 / 40%);
+  background-color: rgb(139 92 246 / 16%);
+  color: var(--accent-fg);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.restorePillBtn:hover {
+  background-color: var(--primary-color, #8b5cf6);
+  color: #ffffff;
+}
+
+.sendTextBtn {
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 8px;
+  border: none;
+  background-color: var(--primary-color, #8b5cf6);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: filter 120ms ease;
+}
+
+.sendTextBtn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.sendTextBtn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* === Punti Canale & Ricompense (stile Twixy) === */
+.pointsBarWrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px 8px;
+  flex-shrink: 0;
+}
+
+.pointsBarBtn {
+  flex: 1;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: none;
+  background-color: var(--side-nav-hover-color);
+  color: var(--secondary-text-color);
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.pointsBarBtn:hover,
+.pointsBarBtnActive {
+  background-color: var(--side-nav-active-color);
+  color: var(--primary-text-color);
+}
+
+.pointsIcon {
+  color: #f59e0b;
+  flex-shrink: 0;
+}
+
+.pointsBonusPill {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid rgb(34 197 94 / 45%);
+  background-color: rgb(34 197 94 / 16%);
+  color: #4ade80;
+  font-size: 11.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.pointsBonusPill:hover:not(:disabled) {
+  background-color: rgb(34 197 94 / 26%);
+}
+
+.pointsPopover {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 88px;
+  max-height: 320px;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  background-color: var(--card-bg-color);
+  border: 1px solid var(--border-subtle-color);
+  box-shadow: 0 14px 30px rgb(0 0 0 / 50%);
+}
+
+.pointsPopHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle-color);
+}
+
+.pointsPopTitleRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--primary-text-color);
+}
+
+.pointsPopActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pointsNotice {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--accent-fg);
+}
+
+.bonusClaimBtn {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgb(34 197 94 / 45%);
+  background-color: rgb(34 197 94 / 16%);
+  color: #4ade80;
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.rewardsList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.rewardRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background-color: var(--side-nav-hover-color);
+}
+
+.rewardCostBadge {
+  min-width: 54px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.rewardIcon {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+}
+
+.rewardMeta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.rewardTitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary-text-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rewardPrompt {
+  font-size: 10.5px;
+  color: var(--tertiary-text-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rewardRedeemBtn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: none;
+  background-color: var(--primary-color, #8b5cf6);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.rewardRedeemBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.rewardInputForm {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}

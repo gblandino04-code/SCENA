@@ -1,4 +1,4 @@
-import { type FormEvent, useMemo, useState } from 'react';
+import { type FormEvent, useEffect, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   ChevronDown,
@@ -10,7 +10,6 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
-  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -33,8 +32,7 @@ import {
 } from '../../hooks/useAnime';
 import styles from './anime-catalog.module.css';
 
-type AnimeLangFilter = 'all' | 'SUB_ITA' | 'DUB_ITA';
-type AnimeTab = 'home' | 'latest' | 'ongoing' | 'popular' | 'archive' | 'calendar' | 'history';
+type AnimeTab = 'home' | 'ongoing' | 'popular' | 'archive' | 'calendar' | 'history';
 
 // Fallback offline esatto dei 39 generi AnimeUnion (usato SOLO se /api/v1/anime/filters non è ancora pronto)
 const FALLBACK_GENRES_39: IAnimeFilterFacet[] = [
@@ -81,13 +79,6 @@ function formatLangBadge(langs: string[] | undefined, fallback = 'SUB ITA'): str
   return 'SUB ITA';
 }
 
-function hasDub(langs: string[] | undefined): boolean {
-  return (langs || []).some((l) => {
-    const u = String(l).toUpperCase();
-    return u.includes('DUB') || u === 'ITA';
-  });
-}
-
 function buildAnimeMeta(an: IAnimeItem, episodePrefix?: string): string {
   const parts: string[] = [];
   if (episodePrefix) parts.push(episodePrefix);
@@ -123,13 +114,11 @@ export function AnimePage() {
   const clearSearch = useAppShellStore((s) => s.clearSearch);
 
   const [activeTab, setActiveTab] = useState<AnimeTab>('home');
-  const [langFilter, setLangFilter] = useState<AnimeLangFilter>('all');
   const [selectedCalDay, setSelectedCalDay] = useState<string>('all');
   const [calendarWeekOffset, setCalendarWeekOffset] = useState(0);
   const [calendarLayout, setCalendarLayout] = useState<'grid' | 'columns'>('columns');
 
-  // Sistema filtri completo "Lista Anime" stile AnimeUnion (collegato live all'archivio)
-  const [filtersOpen, setFiltersOpen] = useState(false);
+  // Sistema filtri completo del "Catalogo" stile AnimeUnion (collegato live all'archivio)
   const [localQueryInput, setLocalQueryInput] = useState('');
   const [localCommittedQuery, setLocalCommittedQuery] = useState('');
   const [selectedGenres, setSelectedGenres] = useState<string[]>([]);
@@ -156,10 +145,9 @@ export function AnimePage() {
     (archSeason ? 1 : 0) +
     (archYear ? 1 : 0) +
     (localCommittedQuery ? 1 : 0) +
-    (langFilter !== 'all' ? 1 : 0) +
     (archSort !== 'popularity' ? 1 : 0);
 
-  // Se l'utente applica filtri specifici o è su In corso / Lista Anime / Ricerca, usa il catalogo filtrato paginato
+  // Se l'utente applica filtri specifici o è su In corso / Catalogo / Ricerca, usa il catalogo filtrato paginato
   const hasExplicitArchiveFilters =
     selectedGenres.length > 0 ||
     Boolean(selectedStudio) ||
@@ -195,7 +183,6 @@ export function AnimePage() {
       format: archFormat || undefined,
       season: archSeason || undefined,
       year: archYear || undefined,
-      lang: langFilter === 'all' ? undefined : langFilter,
       sort: sort || undefined,
     };
   }, [
@@ -209,7 +196,6 @@ export function AnimePage() {
     archFormat,
     archSeason,
     archYear,
-    langFilter,
   ]);
 
   const filtersQuery = useAnimeFilters(true);
@@ -254,11 +240,6 @@ export function AnimePage() {
   );
   const savedIds = useMemo(() => new Set(savedMap.keys()), [savedMap]);
 
-  const filterByLang = (list: IAnimeItem[]) => {
-    if (langFilter === 'all') return list;
-    return list.filter((an) => (langFilter === 'DUB_ITA' ? hasDub(an.languages) : !hasDub(an.languages)));
-  };
-
   const allHomeLatest = useMemo(() => {
     const seen = new Set<string>();
     const out: IAnimeLatestEpisode[] = [];
@@ -270,34 +251,51 @@ export function AnimePage() {
         out.push(ep);
       }
     }
-    if (langFilter === 'all') return out;
-    return out.filter((ep) => {
-      const isDub = ep.language.toUpperCase().includes('DUB');
-      return langFilter === 'DUB_ITA' ? isDub : !isDub;
-    });
-  }, [homeQuery.data?.pages, langFilter]);
+    return out;
+  }, [homeQuery.data?.pages]);
 
   const allHomeRecent = useMemo(() => {
     const flat = (homeQuery.data?.pages || []).flatMap((p) => p.recently_added || []);
-    return filterByLang(dedupeAnime(flat));
-  }, [homeQuery.data?.pages, langFilter]);
+    return dedupeAnime(flat);
+  }, [homeQuery.data?.pages]);
 
   const homePopular = useMemo(() => {
     const first = homeQuery.data?.pages?.[0]?.popular || [];
-    return filterByLang(dedupeAnime(first));
-  }, [homeQuery.data?.pages, langFilter]);
+    return dedupeAnime(first);
+  }, [homeQuery.data?.pages]);
 
   const homeOngoing = useMemo(() => {
     const first = homeQuery.data?.pages?.[0]?.ongoing || [];
-    return filterByLang(dedupeAnime(first));
-  }, [homeQuery.data?.pages, langFilter]);
+    return dedupeAnime(first);
+  }, [homeQuery.data?.pages]);
 
   const allArchiveItems = useMemo(() => {
     const flat = (archiveQuery.data?.pages || []).flatMap((p) => p.results || []);
-    return filterByLang(dedupeAnime(flat));
-  }, [archiveQuery.data?.pages, langFilter]);
+    return dedupeAnime(flat);
+  }, [archiveQuery.data?.pages]);
 
   const archiveTotal = archiveQuery.data?.pages?.[0]?.total || 0;
+
+  // Il filtro (es. Film) viene applicato dal backend sulla singola pagina: può restare 1 solo titolo.
+  // Carica pagine in automatico finché ce ne sono almeno MIN_ARCHIVE_VISIBLE o non ce n'è più.
+  const MIN_ARCHIVE_VISIBLE = 24;
+  const MAX_AUTO_ARCHIVE_PAGES = 12;
+  const archivePagesLoaded = archiveQuery.data?.pages?.length || 0;
+  const autoFilling =
+    useCatalogArchiveMode &&
+    !archiveQuery.isLoading &&
+    !archiveQuery.isError &&
+    !archiveQuery.isFetchNextPageError &&
+    Boolean(archiveQuery.hasNextPage) &&
+    archivePagesLoaded < MAX_AUTO_ARCHIVE_PAGES &&
+    allArchiveItems.length < MIN_ARCHIVE_VISIBLE;
+
+  useEffect(() => {
+    if (autoFilling && !archiveQuery.isFetchingNextPage) {
+      void archiveQuery.fetchNextPage();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoFilling, archiveQuery.isFetchingNextPage, archivePagesLoaded]);
 
   const ensureArchiveView = () => {
     if (activeTab === 'calendar') {
@@ -345,7 +343,7 @@ export function AnimePage() {
     }
   };
 
-  const resetAllFilters = () => {
+  const resetCatalogFilters = () => {
     setLocalQueryInput('');
     setLocalCommittedQuery('');
     setSelectedGenres([]);
@@ -358,8 +356,17 @@ export function AnimePage() {
     setArchSort('popularity');
     setGenreSearch('');
     setStudioSearch('');
-    setLangFilter('all');
+  };
+
+  const resetAllFilters = () => {
+    resetCatalogFilters();
     if (committedSearch) clearSearch();
+  };
+
+  // Uscendo dal Catalogo i filtri vengono azzerati, così non restano attivi sulle altre schede
+  const selectTab = (tab: AnimeTab) => {
+    if (activeTab === 'archive' && tab !== 'archive') resetCatalogFilters();
+    setActiveTab(tab);
   };
 
   const toggleAnimeBell = (anime: IAnimeItem, epCount = 0) => {
@@ -466,7 +473,7 @@ export function AnimePage() {
     return ['TV', 'MOVIE', 'OVA', 'ONA', 'SPECIAL', 'TV_SHORT', 'MUSIC'];
   }, [filtersQuery.data?.types]);
 
-  const showFiltersPanel = filtersOpen;
+  const showFiltersPanel = activeTab === 'archive';
   const liveTotalCount = useCatalogArchiveMode
     ? archiveTotal > 0
       ? archiveTotal
@@ -485,63 +492,6 @@ export function AnimePage() {
         </h1>
 
         <div className={styles.filterControls}>
-          {!committedSearch ? (
-            <div className={styles.pills} role="tablist" aria-label="Sezioni AnimeUnion">
-              {(
-                [
-                  ['home', 'Home'],
-                  ['latest', 'Ultimi episodi'],
-                  ['ongoing', 'In corso'],
-                  ['popular', 'Più visti oggi'],
-                  ['archive', 'Lista Anime'],
-                  ['calendar', 'Calendario'],
-                  ['history', 'Cronologia'],
-                ] as Array<[AnimeTab, string]>
-              ).map(([tab, label]) => (
-                <button
-                  key={tab}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === tab}
-                  className={`${styles.chip} ${activeTab === tab ? styles.chipActive : ''}`}
-                  onClick={() => {
-                    setActiveTab(tab);
-                    if (tab === 'archive') setFiltersOpen(true);
-                    else if (tab === 'history') setFiltersOpen(false);
-                  }}
-                >
-                  {label}
-                  {tab === 'history' && (animeHistoryData?.items?.length || 0) > 0
-                    ? ` (${animeHistoryData?.items?.length})`
-                    : ''}
-                </button>
-              ))}
-            </div>
-          ) : null}
-
-          <button
-            type="button"
-            className={`${styles.chip} ${showFiltersPanel || activeFilterCount > 0 ? styles.chipActive : ''}`}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
-            onClick={() => setFiltersOpen((v) => !v)}
-            title="Apri/chiudi i filtri avanzati Lista Anime"
-          >
-            <SlidersHorizontal size={13} />
-            <span>Filtri{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}</span>
-          </button>
-
-          <div className={styles.pills}>
-            {(['all', 'SUB_ITA', 'DUB_ITA'] as const).map((lf) => (
-              <button
-                key={lf}
-                type="button"
-                className={`${styles.chip} ${langFilter === lf ? styles.chipActive : ''}`}
-                onClick={() => setLangFilter(lf)}
-              >
-                {lf === 'all' ? 'Tutte' : lf === 'SUB_ITA' ? 'SUB ITA' : 'DUB ITA'}
-              </button>
-            ))}
-          </div>
 
           {committedSearch ? (
             <button type="button" className="sc-btn-link" onClick={clearSearch}>
@@ -551,12 +501,42 @@ export function AnimePage() {
         </div>
       </div>
 
-      {/* Sistema Filtri completo "Lista Anime" stile AnimeUnion */}
+      {!committedSearch ? (
+        <div className={styles.tabsRow} role="tablist" aria-label="Sezioni AnimeUnion">
+          {(
+            [
+              ['home', 'Home'],
+              ['ongoing', 'In corso'],
+              ['popular', 'Più visti oggi'],
+              ['archive', 'Catalogo'],
+              ['calendar', 'Calendario'],
+              ['history', 'Cronologia'],
+            ] as Array<[AnimeTab, string]>
+          ).map(([tab, label]) => (
+            <button
+              key={tab}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab}
+              className={`${styles.tabBtn} ${activeTab === tab ? styles.tabBtnActive : ''}`}
+              onClick={() => selectTab(tab)}
+            >
+              {label}
+              {tab === 'archive' && activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+              {tab === 'history' && (animeHistoryData?.items?.length || 0) > 0
+                ? ` (${animeHistoryData?.items?.length})`
+                : ''}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {/* Sistema Filtri completo del Catalogo stile AnimeUnion */}
       {showFiltersPanel ? (
-        <section className={styles.listaPanel} aria-label="Lista Anime — Filtri avanzati">
+        <section className={styles.listaPanel} aria-label="Catalogo — Filtri avanzati">
           <div className={styles.listaTopRow}>
             <div>
-              <h2 className={styles.listaTitle}>Lista Anime</h2>
+              <h2 className={styles.listaTitle}>Catalogo</h2>
               <p className={styles.listaCount}>
                 {useCatalogArchiveMode && archiveQuery.isLoading
                   ? 'Caricamento risultati…'
@@ -881,7 +861,9 @@ export function AnimePage() {
       ) : activeQuery.isLoading ? (
         <SkeletonGrid variant="poster" count={14} />
       ) : useCatalogArchiveMode ? (
-        allArchiveItems.length === 0 ? (
+        allArchiveItems.length === 0 && autoFilling ? (
+          <SkeletonGrid variant="poster" count={14} />
+        ) : allArchiveItems.length === 0 ? (
           <ErrorCard
             variant="empty"
             title={isSearching ? `Nessun risultato per «${effectiveSearchQuery}»` : 'Nessun anime trovato con questi filtri'}
@@ -970,14 +952,7 @@ export function AnimePage() {
           {calendarLayout === 'columns' ? (
             <div className={styles.calBoard}>
               {(calendarQuery.data?.days || []).map((dayObj) => {
-                const filteredItems =
-                  langFilter === 'all'
-                    ? dayObj.items
-                    : dayObj.items.filter((it) => {
-                        const l = String(it.language || '').toUpperCase();
-                        const isDub = l ? l.includes('DUB') || l === 'ITA' : hasDub(it.anime.languages);
-                        return langFilter === 'DUB_ITA' ? isDub : !isDub;
-                      });
+                const filteredItems = dayObj.items;
                 return (
                   <section
                     key={dayObj.day}
@@ -1078,14 +1053,7 @@ export function AnimePage() {
               {(calendarQuery.data?.days || [])
                 .filter((d) => selectedCalDay === 'all' || d.day === selectedCalDay)
                 .map((dayObj) => {
-                  const filteredItems =
-                    langFilter === 'all'
-                      ? dayObj.items
-                      : dayObj.items.filter((it) => {
-                          const l = String(it.language || '').toUpperCase();
-                          const isDub = l ? l.includes('DUB') || l === 'ITA' : hasDub(it.anime.languages);
-                          return langFilter === 'DUB_ITA' ? isDub : !isDub;
-                        });
+                  const filteredItems = dayObj.items;
                   return (
                     <section key={dayObj.day} className={styles.calendarDaySection}>
                       <h2 className={styles.calendarDayHeader}>
@@ -1152,15 +1120,10 @@ export function AnimePage() {
         </div>
       ) : (
         <>
-          {(activeTab === 'home' || activeTab === 'latest') && allHomeLatest.length > 0 ? (
+          {activeTab === 'home' && allHomeLatest.length > 0 ? (
             <section className={styles.section}>
               <div className={styles.sectionHeader}>
                 <h2 className={styles.sectionTitle}>Ultimi episodi</h2>
-                {activeTab === 'home' ? (
-                  <button type="button" className="sc-btn-link" onClick={() => setActiveTab('latest')}>
-                    Esplora tutti →
-                  </button>
-                ) : null}
               </div>
               <div className={styles.grid}>
                 {allHomeLatest.map((ep) => {
@@ -1186,7 +1149,7 @@ export function AnimePage() {
             <section className={styles.section}>
               <div className={styles.sectionHeader}>
                 <h2 className={styles.sectionTitle}>In corso questa stagione</h2>
-                <button type="button" className="sc-btn-link" onClick={() => setActiveTab('ongoing')}>
+                <button type="button" className="sc-btn-link" onClick={() => selectTab('ongoing')}>
                   Vedi tutti →
                 </button>
               </div>
@@ -1201,7 +1164,7 @@ export function AnimePage() {
               <div className={styles.sectionHeader}>
                 <h2 className={styles.sectionTitle}>Più visti oggi</h2>
                 {activeTab === 'home' ? (
-                  <button type="button" className="sc-btn-link" onClick={() => setActiveTab('popular')}>
+                  <button type="button" className="sc-btn-link" onClick={() => selectTab('popular')}>
                     Vedi tutti →
                   </button>
                 ) : null}
@@ -1209,10 +1172,10 @@ export function AnimePage() {
               {homePopular.length === 0 ? (
                 <ErrorCard
                   variant="empty"
-                  title="Nessun anime tra i più visti oggi con questo filtro lingua"
-                  detail="Prova a selezionare «Tutte» nei filtri lingua."
-                  primaryLabel="Mostra tutte le lingue"
-                  onPrimary={() => setLangFilter('all')}
+                  title="Nessun anime tra i più visti oggi"
+                  detail="Riprova tra poco."
+                  primaryLabel="Aggiorna"
+                  onPrimary={() => void homeQuery.refetch()}
                 />
               ) : (
                 <div className={styles.grid}>

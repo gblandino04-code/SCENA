@@ -4,7 +4,20 @@ import threading as _dvr_pf_th
 import urllib.parse as _dvr_pf_up
 
 from . import _state
-from .player_hud import _parse_quality_height
+def _parse_quality_height(q_name):
+    import re
+    s = str(q_name or "").strip().lower()
+    if not s:
+        return 0
+    if "source" in s or "chunked" in s or "best" in s:
+        return 2000
+    if "audio" in s or s == "stream":
+        return 1
+    m = re.search(r"(\d{3,4})p", s)
+    if m:
+        return int(m.group(1))
+    m2 = re.search(r"\b(1440|1080|936|900|864|720|540|480|360|160)\b", s)
+    return int(m2.group(1)) if m2 else 0
 
 _URL_META_LOCK = _dvr_pf_th.Lock()
 _URL_CHANNEL_MAP = {}  # stream_url -> {"channel": str, "quality": str, "engine": TwixyEngine}
@@ -1083,9 +1096,9 @@ def _xtra_fetch_via_gql_usher(self_eng, channel, player_types=("embed", "popout"
     return (_normalize_quals_map(quals) or None), lbl
 
 
-def _pick_best_quality_url(q_map, preferred_q):
+def _pick_best_quality_url(q_map, preferred_q, strict_highres=False):
     """Sceglie l'URL della qualita' richiesta; se la chiave non combacia ('1080p60' vs '1080p60 (Source)')
-    prende la stessa risoluzione/fps, altrimenti la piu' alta disponibile. Mai la prima/piu' bassa per caso."""
+    prende la stessa risoluzione/fps, altrimenti la piu' alta disponibile. Mai downgrade a 480p/360p in ad-break."""
     import re as _re
     if not isinstance(q_map, dict) or not q_map:
         return None
@@ -1107,6 +1120,7 @@ def _pick_best_quality_url(q_map, preferred_q):
     ranked = sorted(((k, _hf(k)) for k, v in q_map.items() if v), key=lambda kv: kv[1], reverse=True)
     if not ranked:
         return None
+    min_floor_h = 900 if want[0] >= 900 else (720 if want[0] >= 720 else 0)
     if want[0] > 1:
         for k, hf in ranked:
             if hf == want:
@@ -1114,10 +1128,13 @@ def _pick_best_quality_url(q_map, preferred_q):
         for k, hf in ranked:
             if hf[0] == want[0]:
                 return q_map[k]
-        # Se richiesta qualità alta (>=720p), non scendere mai sotto la migliore alta disponibile
         for k, hf in ranked:
             if hf[0] <= want[0] and hf[0] > 1:
+                if strict_highres and min_floor_h > 0 and hf[0] < min_floor_h:
+                    continue
                 return q_map[k]
+        if strict_highres and min_floor_h > 0 and ranked[0][1][0] < min_floor_h:
+            return None
     return q_map[ranked[0][0]]
 
 
@@ -1132,14 +1149,14 @@ def _xtra_refresh_slot_urls(self_eng, channel, preferred_q=None):
     def _get_ps4():
         try:
             q_map, _ = _xtra_fetch_via_gql_usher(self_eng, ch, player_types=(("ps4", "site"), ("ps4", "embed")), anonymous=True)
-            box["ps4"] = _pick_best_quality_url(q_map, preferred_q)
+            box["ps4"] = _pick_best_quality_url(q_map, preferred_q, strict_highres=True)
         except Exception:
             box["ps4"] = None
 
     def _get_proxy():
         try:
             p_quals, _ = self_eng._fetch_via_xtra_stream_proxy(ch)
-            box["proxy"] = _pick_best_quality_url(p_quals, preferred_q)
+            box["proxy"] = _pick_best_quality_url(p_quals, preferred_q, strict_highres=True)
         except Exception:
             box["proxy"] = None
 
@@ -1161,7 +1178,7 @@ def _xtra_refresh_slot_urls(self_eng, channel, preferred_q=None):
                 q_map, _ = self_eng._fetch_via_xtra_gql_usher(ch, (pt,), anonymous=True)
             except Exception:
                 q_map = None
-            u = _pick_best_quality_url(q_map, preferred_q)
+            u = _pick_best_quality_url(q_map, preferred_q, strict_highres=True)
             if u and u not in candidates:
                 candidates.append(u)
             if len(candidates) >= 3:
@@ -1184,7 +1201,10 @@ def _filter_highres_backups(primary_quals, backup_sources):
             continue
         norm_map = _normalize_quals_map(q_map)
         src_top = max((_parse_quality_height(k) for k in norm_map), default=0)
-        eff_min = min_h if src_top >= min_h else src_top
+        # Zero quality loss in ad-break: scarta sorgenti degradate (es. 480p/360p) quando il primary e' HD/FHD
+        if min_h > 0 and src_top < min_h:
+            continue
+        eff_min = min_h
         for k, v in norm_map.items():
             if not v or v in seen_urls:
                 continue
@@ -1331,31 +1351,29 @@ def _xtra_get_live_stream_qualities(self_eng, channel, mode="proxy_first"):
                 chosen_idx = idx
                 found_clean = True
                 break
-        if not found_clean:
-            for idx in range(1, len(valid)):
-                if _playlist_is_clean_live(self_eng, valid[idx][1]):
-                    chosen_idx = idx
-                    found_clean = True
-                    break
-        # Se tutte le sorgenti anonime sono in ad-break ma l'utente e' loggato (es. Sub o Twitch Turbo), prova token autenticato
+        # Prima di scendere di risoluzione, prova Account autenticato (Sub/Turbo) e CloudFront Live-Edge 1080p60
         if not found_clean and getattr(self_eng, "oauth_token", None):
             try:
                 q_auth, b_auth = _xtra_fetch_via_gql_usher(self_eng, ch, player_types=("site", "popout"), anonymous=False)
                 q_auth = _normalize_quals_map(q_auth)
-                if q_auth and _playlist_is_clean_live(self_eng, q_auth):
+                if q_auth and _is_top_res(q_auth) and _playlist_is_clean_live(self_eng, q_auth):
                     valid.insert(0, ("Twitch Auth", q_auth, b_auth or "🛡️ 0 Ads • Account"))
                     chosen_idx = 0
                     found_clean = True
             except Exception:
                 pass
-        # Scudo anti-stallo Amazon IVS (es. Tumblurr con pre-roll/mid-roll cuciti lato server su TUTTI i token/proxy):
-        # se tutte le playlist live sono in ad-break, usa subito lo stream CloudFront Live-Edge 1080p60 (~2.5s lag, 0% ads sempre!)
         if not found_clean:
             cf_quals, cf_created_ts = _resolve_ongoing_cloudfront_live_quals(self_eng, ch)
-            if cf_quals:
+            if cf_quals and _is_top_res(cf_quals):
                 valid.insert(0, ("CloudFront Live", cf_quals, "🛡️ 0 Ads • CloudFront Live"))
                 chosen_idx = 0
                 found_clean = True
+        if not found_clean:
+            for idx in range(1, len(valid)):
+                if _is_top_res(valid[idx][1]) and _playlist_is_clean_live(self_eng, valid[idx][1]):
+                    chosen_idx = idx
+                    found_clean = True
+                    break
 
     _, quals, badge = valid[chosen_idx]
     backup_sources = [(tag, q) for i, (tag, q, _) in enumerate(valid) if i != chosen_idx]
@@ -2628,6 +2646,34 @@ def _redesigned_ad_start_server(self_srv):
 
         return _orig_do_GET(req_self)
 
+    _orig_end_headers = handler_cls.end_headers
+
+    def _cors_end_headers(req_self):
+        try:
+            buf = getattr(req_self, "_headers_buffer", None) or []
+            has_acao = any(
+                b"access-control-allow-origin:" in h.lower()
+                for h in buf
+                if isinstance(h, (bytes, bytearray))
+            )
+            if not has_acao:
+                req_self.send_header("Access-Control-Allow-Origin", "*")
+                req_self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+                req_self.send_header("Access-Control-Allow-Headers", "*")
+        except Exception:
+            pass
+        return _orig_end_headers(req_self)
+
+    def _cors_do_OPTIONS(req_self):
+        req_self.send_response(204)
+        req_self.send_header("Access-Control-Allow-Origin", "*")
+        req_self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+        req_self.send_header("Access-Control-Allow-Headers", "*")
+        req_self.send_header("Content-Length", "0")
+        req_self.end_headers()
+
+    handler_cls.end_headers = _cors_end_headers
+    handler_cls.do_OPTIONS = _cors_do_OPTIONS
     handler_cls.do_GET = _dvr_do_GET
     handler_cls._dvr_wrapped = True
 
@@ -2668,15 +2714,31 @@ def _redesigned_set_target_stream(self_srv, primary_url, backup_url=None, is_vod
                 old["_mono_active_url"] = ""
                 old["_mono_last_res"] = ""
                 old["_mono_last_seq"] = 0
+                old["_mono_last_end_seq"] = 0
                 old["_mono_seq_offset"] = 0
                 old["_mono_last_tail"] = ""
                 old["_mono_drop_floor_pdt"] = 0.0
+                old["_mono_last_segs"] = []
+                old["_mono_bridge_segs"] = []
+                old["_mono_bridge_src"] = ""
+                old["_mono_disc_seq"] = 0
                 old["_last_tail_seg_line"] = None
                 old["_last_tail_advance_mono"] = 0.0
                 old["_last_ad_refresh_ts"] = 0.0
                 old["last_clean_ts"] = 0.0
                 old["last_clean_cache"] = ""
                 old["last_fetch_ts"] = 0.0
+                old["active_url"] = ""
+                old["last_served_url"] = ""
+                old["live_dvr_segs"] = []
+                old["_stream_gen"] = int(old.get("_stream_gen") or 0) + 1
+            try:
+                _ensure_ram_seg_structs(self_srv)
+                with self_srv._ram_seg_lock:
+                    self_srv._ram_seg_cache.clear()
+                    self_srv._ram_seg_bytes = 0
+            except Exception:
+                pass
         if isinstance(backup_urls, (list, tuple)) and len(backup_urls) >= 5:
             backup_urls = list(backup_urls)[:4]
     out_url = _state.orig._orig_set_target_stream(
@@ -2691,6 +2753,11 @@ def _redesigned_set_target_stream(self_srv, primary_url, backup_url=None, is_vod
         with self_srv._lock:
             sl_new = self_srv.slots.get(safe_live_s)
             if isinstance(sl_new, dict):
+                sl_new["_stream_gen"] = int(sl_new.get("_stream_gen") or 0) + 1
+                sl_new["last_clean_cache"] = ""
+                sl_new["last_clean_ts"] = 0.0
+                sl_new["active_url"] = str(primary_url or "")
+                sl_new["last_served_url"] = ""
                 sl_new["_is_cf_live"] = _is_cloudfront_dvr_live_url(primary_url)
                 sl_new["_need_soft_reopen"] = False
                 sl_new["_last_cf_bridge_try_mono"] = 0.0
@@ -2800,7 +2867,11 @@ def _extract_tail_end_pdt_ts(m3u8_text):
 
 
 def _enforce_monotonic_live_m3u8(m3u8_text, slot):
-    """Impedisce salti indietro (rollback di segmenti o EXT-X-MEDIA-SEQUENCE decrescente) su cambi sorgente/ad/packet-loss."""
+    """RFC-8216 monotonic HLS live timeline:
+    - ZERO rollback su snapshot CDN vecchie (soglia stretta 0.15s + guardia end_seq);
+    - ZERO freeze/reset FFmpeg su cambi sorgente/ad-break: calcola seq_offset con segno agganciato a prev_end_seq,
+      mantiene fino a 2 segmenti ponte della sorgente precedente prima di #EXT-X-DISCONTINUITY e gestisce
+      #EXT-X-DISCONTINUITY-SEQUENCE in modo continuo così MPV non resetta mai il demuxer."""
     if not m3u8_text or not isinstance(slot, dict) or slot.get("is_vod"):
         return m3u8_text
     lines = str(m3u8_text).splitlines()
@@ -2846,21 +2917,23 @@ def _enforce_monotonic_live_m3u8(m3u8_text, slot):
         return m3u8_text
 
     valid_pdts = [p for p, _, _, _, _ in segs if p > 0.0]
-    new_first_pdt = valid_pdts[0] if valid_pdts else 0.0
     new_max_pdt = max(valid_pdts) if valid_pdts else 0.0
-    prev_first_pdt = float(slot.get("_mono_first_pdt") or 0.0)
     prev_max_pdt = float(slot.get("_mono_max_pdt") or 0.0)
     cur_src = str(slot.get("active_url") or "")
     prev_src = str(slot.get("_mono_active_url") or "")
     prev_res = str(slot.get("_mono_last_res") or "")
     prev_seq = int(slot.get("_mono_last_seq") or 0)
+    prev_end_seq = int(slot.get("_mono_last_end_seq") or 0)
     seq_offset = int(slot.get("_mono_seq_offset") or 0)
-    prev_tail = str(slot.get("_mono_last_tail") or "")
+    prev_segs = list(slot.get("_mono_last_segs") or [])
+    bridge_segs = list(slot.get("_mono_bridge_segs") or [])
+    bridge_src = str(slot.get("_mono_bridge_src") or "")
+    disc_seq = int(slot.get("_mono_disc_seq") or 0)
 
     switched_src = bool(prev_src and cur_src and cur_src != prev_src)
 
-    # 1) Se lo STESSO edge/CDN restituisce una snapshot piu' vecchia di quella gia' servita, non tornare indietro
-    if (not switched_src) and valid_pdts and prev_max_pdt > 0.0 and new_max_pdt < (prev_max_pdt - 1.5) and prev_res:
+    # 1) Sulla stessa sorgente: respingi rigorosamente qualsiasi snapshot CDN piu' vecchia (>0.15s indietro)
+    if (not switched_src) and valid_pdts and prev_max_pdt > 0.0 and new_max_pdt < (prev_max_pdt - 0.15) and prev_res:
         return prev_res
 
     raw_seq = None
@@ -2876,45 +2949,77 @@ def _enforce_monotonic_live_m3u8(m3u8_text, slot):
     keep = list(segs)
     dropped = 0
     inject_disc = False
+    active_bridge = []
 
-    # 2) Al cambio sorgente (es. Proxy <-> PS4 <-> Popout / euc12 <-> euc11):
-    #    - deduplica tramite EXT-X-PROGRAM-DATE-TIME i segmenti già riprodotti sulla sorgente precedente;
-    #    - MAI rimandare gli ultimi 3 segmenti già visti con MEDIA-SEQUENCE incrementato (causava salti indietro di 4-6s!):
-    #      se il backup non ha ancora alcun segmento più nuovo di `prev_max_pdt`, mantieni `prev_res` finché non avanza;
-    #    - inietta SEMPRE #EXT-X-DISCONTINUITY sul primo segmento nuovo così MPV/FFmpeg e VLC resettano SPS/PPS e PTS senza corruzione visiva!
     if switched_src:
         if prev_max_pdt > 0.0 and valid_pdts:
-            fresh_keep = [item for item in keep if item[0] <= 0.0 or item[0] > (prev_max_pdt + 0.35)]
+            fresh_keep = [item for item in keep if item[0] <= 0.0 or item[0] > (prev_max_pdt + 0.10)]
             if len(fresh_keep) >= 1:
                 dropped = len(keep) - len(fresh_keep)
                 keep = fresh_keep
-                slot["_mono_drop_floor_pdt"] = prev_max_pdt + 0.35
+                slot["_mono_drop_floor_pdt"] = prev_max_pdt + 0.10
             elif prev_res:
                 return prev_res
         else:
             slot["_mono_drop_floor_pdt"] = 0.0
+
         inject_disc = True
-        if raw_seq is not None and prev_seq > 0:
-            seq_offset = max(0, (prev_seq + 1) - (raw_seq + dropped))
+        if raw_seq is not None and prev_end_seq > 0:
+            # Offset CON SEGNO: il primo segmento nuovo della sorgente B prende esattamente seq == prev_end_seq!
+            seq_offset = prev_end_seq - (raw_seq + dropped)
+        elif raw_seq is not None and prev_seq > 0:
+            seq_offset = (prev_seq + len(prev_segs)) - (raw_seq + dropped)
         else:
             seq_offset = 0
         slot["_mono_seq_offset"] = int(seq_offset)
+
+        # Inietta #EXT-X-DISCONTINUITY sul primo segmento nuovo per reset pulito SPS/PPS/PTS
         if keep and not any(t.strip() == "#EXT-X-DISCONTINUITY" for t in keep[0][1]):
             keep[0] = (keep[0][0], ["#EXT-X-DISCONTINUITY"] + list(keep[0][1]), keep[0][2], keep[0][3], keep[0][4])
+
+        # Mantieni fino a 2 segmenti ponte della vecchia sorgente (gia' in cache RAM) cosi' FFmpeg non vede gap di finestra
+        if prev_segs and len(keep) < 4:
+            need_b = min(2, len(prev_segs), 4 - len(keep))
+            active_bridge = prev_segs[-need_b:]
+            slot["_mono_bridge_segs"] = list(active_bridge)
+            slot["_mono_bridge_src"] = cur_src
+        else:
+            if prev_segs:
+                disc_seq += 1
+                slot["_mono_disc_seq"] = disc_seq
+            slot["_mono_bridge_segs"] = []
+            slot["_mono_bridge_src"] = ""
     else:
-        # Sui poll successivi della stessa sorgente post-switch, continua a filtrare eventuali segmenti <= floor PDT
-        # finché non escono naturalmente dalla finestra scorrevole (evita rollback di MEDIA-SEQUENCE o replay).
         floor_pdt = float(slot.get("_mono_drop_floor_pdt") or 0.0)
         if floor_pdt > 0.0 and valid_pdts:
             fresh_same = [item for item in keep if item[0] <= 0.0 or item[0] > floor_pdt]
             if len(fresh_same) == len(keep):
                 slot["_mono_drop_floor_pdt"] = 0.0
+                if bridge_segs and bridge_src == cur_src:
+                    disc_seq += 1
+                    slot["_mono_disc_seq"] = disc_seq
+                slot["_mono_bridge_segs"] = []
+                slot["_mono_bridge_src"] = ""
             elif fresh_same:
                 dropped = len(keep) - len(fresh_same)
                 keep = fresh_same
+                if bridge_segs and bridge_src == cur_src:
+                    if len(keep) < 4:
+                        need_b = min(len(bridge_segs), 4 - len(keep))
+                        active_bridge = bridge_segs[-need_b:]
+                        if keep and not any(t.strip() == "#EXT-X-DISCONTINUITY" for t in keep[0][1]):
+                            keep[0] = (keep[0][0], ["#EXT-X-DISCONTINUITY"] + list(keep[0][1]), keep[0][2], keep[0][3], keep[0][4])
+                            inject_disc = True
+                    else:
+                        disc_seq += 1
+                        slot["_mono_disc_seq"] = disc_seq
+                        slot["_mono_bridge_segs"] = []
+                        slot["_mono_bridge_src"] = ""
+            elif prev_res:
+                return prev_res
 
-    # Preserva SEMPRE #EXT-X-MAP e #EXT-X-KEY sul primo segmento mantenuto se sono stati tagliati insieme a segs[0]
-    if keep and dropped > 0:
+    # Preserva SEMPRE #EXT-X-MAP e #EXT-X-KEY sul primo segmento nuovo (e sul primo ponte se presente)
+    if keep and (dropped > 0 or inject_disc or active_bridge):
         k0_pdt, k0_tags, k0_uri, k0_map, k0_key = keep[0]
         k0_prefix = []
         if k0_key and not any(t.strip().startswith("#EXT-X-KEY:") for t in k0_tags):
@@ -2924,40 +3029,73 @@ def _enforce_monotonic_live_m3u8(m3u8_text, slot):
         if k0_prefix:
             keep[0] = (k0_pdt, k0_prefix + list(k0_tags), k0_uri, k0_map, k0_key)
 
-    # 3) Sulla STESSA sorgente: non gonfiare mai artificialmente EXT-X-MEDIA-SEQUENCE; se arriva una snapshot vecchia ritorna prev_res
-    new_tail = keep[-1][2] if keep else ""
-    target_seq = (raw_seq + seq_offset + dropped) if raw_seq is not None else prev_seq
-    if not switched_src and prev_seq > 0 and target_seq < prev_seq and prev_res:
-        return prev_res
+    final_segs = list(active_bridge) + list(keep)
+    if active_bridge:
+        b0_pdt, b0_tags, b0_uri, b0_map, b0_key = final_segs[0]
+        b0_prefix = []
+        if b0_key and not any(t.strip().startswith("#EXT-X-KEY:") for t in b0_tags):
+            b0_prefix.append(b0_key)
+        if b0_map and not any(t.strip().startswith("#EXT-X-MAP:") for t in b0_tags):
+            b0_prefix.append(b0_map)
+        if b0_prefix:
+            final_segs[0] = (b0_pdt, b0_prefix + list(b0_tags), b0_uri, b0_map, b0_key)
 
-    need_rebuild = (dropped > 0) or inject_disc or (raw_seq is not None and target_seq != raw_seq)
+    # Calcolo sequenza esatta: il primo segmento di `keep` sta a (raw_seq + seq_offset + dropped)
+    if raw_seq is not None:
+        keep_start_seq = raw_seq + seq_offset + dropped
+        target_seq = max(0, keep_start_seq - len(active_bridge))
+    else:
+        target_seq = prev_seq
+    new_end_seq = target_seq + len(final_segs)
+
+    # Mai regredire MEDIA-SEQUENCE o end_seq sulla stessa sorgente!
+    if (not switched_src) and prev_res:
+        if (prev_seq > 0 and target_seq < prev_seq) or (prev_end_seq > 0 and new_end_seq < prev_end_seq):
+            return prev_res
+
+    need_rebuild = (
+        (dropped > 0)
+        or inject_disc
+        or bool(active_bridge)
+        or (disc_seq > 0)
+        or (raw_seq is not None and target_seq != raw_seq)
+    )
     if need_rebuild:
         new_header = []
         seq_written = False
+        dseq_written = False
         for hln in header:
             hst = hln.strip()
             if hst.startswith("#EXT-X-MEDIA-SEQUENCE:"):
                 new_header.append(f"#EXT-X-MEDIA-SEQUENCE:{target_seq}")
                 seq_written = True
+            elif hst.startswith("#EXT-X-DISCONTINUITY-SEQUENCE:"):
+                new_header.append(f"#EXT-X-DISCONTINUITY-SEQUENCE:{disc_seq}")
+                dseq_written = True
             else:
                 new_header.append(hln)
         if not seq_written and target_seq > 0:
             new_header.append(f"#EXT-X-MEDIA-SEQUENCE:{target_seq}")
+        if not dseq_written and disc_seq > 0:
+            new_header.append(f"#EXT-X-DISCONTINUITY-SEQUENCE:{disc_seq}")
         rebuilt = list(new_header)
-        for _, sl, _, _, _ in keep:
+        for _, sl, _, _, _ in final_segs:
             rebuilt.extend(sl)
         out_text = "\n".join(rebuilt)
     else:
         out_text = m3u8_text
 
-    if new_first_pdt > 0.0:
-        slot["_mono_first_pdt"] = new_first_pdt
-    if new_max_pdt > prev_max_pdt or switched_src:
-        slot["_mono_max_pdt"] = max(new_max_pdt, prev_max_pdt) if not switched_src else new_max_pdt
+    final_pdts = [p for p, _, _, _, _ in final_segs if p > 0.0]
+    if final_pdts:
+        slot["_mono_first_pdt"] = final_pdts[0]
+        slot["_mono_max_pdt"] = max(max(final_pdts), prev_max_pdt) if not switched_src else max(final_pdts)
     if target_seq > 0:
         slot["_mono_last_seq"] = target_seq
-    if new_tail:
-        slot["_mono_last_tail"] = new_tail
+    if new_end_seq > 0:
+        slot["_mono_last_end_seq"] = new_end_seq
+    if final_segs:
+        slot["_mono_last_tail"] = final_segs[-1][2]
+        slot["_mono_last_segs"] = list(final_segs[-3:])
     slot["_mono_active_url"] = cur_src
     slot["_mono_last_res"] = out_text
     return out_text
@@ -3001,6 +3139,8 @@ def _redesigned_fetch_and_strip_ads(self_srv, slot_id="main", from_poller=False)
         if str(slot_id) == "main"
         else 0
     )
+    if str(slot_id) == "main":
+        _state.ACTIVE_TURBO_LEVEL = turbo_lvl
     turbo_on = turbo_lvl >= 1
 
     with self_srv._lock:
@@ -3039,6 +3179,7 @@ def _redesigned_fetch_and_strip_ads(self_srv, slot_id="main", from_poller=False)
             refresh_cb = slot.get("refresh_cb")
             last_net_ref_ts = float(slot.get("_last_net_err_refresh_ts") or 0.0)
             slot_ch, slot_pref_q, slot_eng = _infer_slot_channel_and_engine(self_srv, slot)
+            gen_at_start = int(slot.get("_stream_gen") or 0)
 
         def _record_ad_blocked():
             now_ad = time.time()
@@ -3063,12 +3204,14 @@ def _redesigned_fetch_and_strip_ads(self_srv, slot_id="main", from_poller=False)
                 pass
             if not is_cf_stream and turbo_on:
                 try:
-                    out_txt = _trim_live_tail_preserve_map(out_txt, 5 if turbo_lvl >= 2 else 4)
+                    out_txt = _trim_live_tail_preserve_map(out_txt, 5)
                 except Exception:
                     pass
             with self_srv._lock:
                 sl = self_srv.slots.get(slot_id)
                 if sl is not None and not sl.get("is_vod"):
+                    if int(sl.get("_stream_gen") or 0) != gen_at_start:
+                        return ""
                     sl["active_url"] = src_url
                     sl["last_served_url"] = src_url
                     sl["_is_cf_live"] = bool(is_cf_stream)
@@ -3158,8 +3301,13 @@ def _redesigned_fetch_and_strip_ads(self_srv, slot_id="main", from_poller=False)
                                 sl_b["active_url"] = cf_pick
                                 sl_b["_is_cf_live"] = True
                                 sl_b["_mono_last_seq"] = 0
+                                sl_b["_mono_last_end_seq"] = 0
                                 sl_b["_mono_seq_offset"] = 0
                                 sl_b["_mono_last_res"] = ""
+                                sl_b["_mono_last_segs"] = []
+                                sl_b["_mono_bridge_segs"] = []
+                                sl_b["_mono_bridge_src"] = ""
+                                sl_b["_mono_disc_seq"] = 0
                                 # Il player e' stato aperto col profilo buffer del flusso 2s: va riaperto per applicare il
                                 # profilo CloudFront (anche in avvio/pre-roll, non solo dopo una riproduzione 2s).
                                 if not prev_was_cf:
@@ -3258,8 +3406,13 @@ def _redesigned_fetch_and_strip_ads(self_srv, slot_id="main", from_poller=False)
                                     sl_sw["active_url"] = u_c
                                     sl_sw["_is_cf_live"] = True
                                     sl_sw["_mono_last_seq"] = 0
+                                    sl_sw["_mono_last_end_seq"] = 0
                                     sl_sw["_mono_seq_offset"] = 0
                                     sl_sw["_mono_last_res"] = ""
+                                    sl_sw["_mono_last_segs"] = []
+                                    sl_sw["_mono_bridge_segs"] = []
+                                    sl_sw["_mono_bridge_src"] = ""
+                                    sl_sw["_mono_disc_seq"] = 0
                                     sl_sw["_need_soft_reopen"] = True
                         return _finalize_and_commit(t_c, u_c, False, is_cf_stream=is_cf_cand)
                     if cnt_c > best_count:
@@ -3326,3 +3479,38 @@ def _redesigned_fetch_and_strip_ads(self_srv, slot_id="main", from_poller=False)
             return _rewrite_and_prefetch_live_m3u8(self_srv, slot_id, last_clean_cache)
 
         raise RuntimeError("No clean segments available yet (warming IVS token)")
+
+
+def _redesigned_prewarm_slot(self_srv, slot_id="main", timeout_sec=0.95):
+    """Pre-riscalda playlist + ultimi 2 segmenti in RAM prima di avviare MPV (elimina i secondi di nero all'avvio/switch Turbo)."""
+    import time
+    t0 = time.monotonic()
+    try:
+        m3u8_txt = self_srv.fetch_and_strip_ads(slot_id=slot_id, from_poller=False)
+        if not m3u8_txt or "#EXTM3U" not in str(m3u8_txt):
+            return False
+        _ensure_ram_seg_structs(self_srv)
+        # Attendi brevemente che almeno l'ultimo segmento in coda sia gia' in RAM cache (max timeout_sec)
+        import urllib.parse as _up_pw
+        seg_urls = []
+        for _ln in str(m3u8_txt).splitlines():
+            _s = _ln.strip()
+            if "/live_seg/" in _s and "u=" in _s:
+                try:
+                    _q = _up_pw.parse_qs(_up_pw.urlparse(_s).query)
+                    _u = (_q.get("u") or [""])[0]
+                    if _u:
+                        seg_urls.append(_u)
+                except Exception:
+                    pass
+        target_check = seg_urls[-2:] if len(seg_urls) >= 2 else seg_urls
+        deadline = t0 + max(0.15, float(timeout_sec or 0.95))
+        while target_check and time.monotonic() < deadline:
+            with self_srv._ram_seg_lock:
+                ready_cnt = sum(1 for u in target_check if u in self_srv._ram_seg_cache)
+            if ready_cnt >= 1:
+                return True
+            time.sleep(0.04)
+        return True
+    except Exception:
+        return False

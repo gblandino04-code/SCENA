@@ -41,6 +41,27 @@ const FILTER_TABS: Array<{ id: BookmarkFilterTab; label: string }> = [
   { id: 'watched', label: 'Visti' },
 ];
 
+function formatLiveUptime(startedAt?: string, nowMs = Date.now()): string {
+  if (!startedAt) return '';
+  const ts = Date.parse(startedAt);
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  const sec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`;
+  return `${Math.max(1, m)}m`;
+}
+
+function isTwitchStreamerBookmark(item: IBookmarkItem): boolean {
+  if (item.source !== 'twitch') return false;
+  const extra = (item.extra || {}) as Record<string, unknown>;
+  return !extra.vodId;
+}
+
+function isOfflineTwitchStreamer(item: IBookmarkItem): boolean {
+  return isTwitchStreamerBookmark(item) && !Boolean(item.twitch_is_live);
+}
+
 function isTvBookmark(item: IBookmarkItem): boolean {
   if (item.source !== 'movies_tv') return false;
   if (item.category === 'tv') return true;
@@ -86,6 +107,12 @@ export function BookmarksPage() {
   const { data, isLoading, error, refetch } = useBookmarks();
   const { upsert, remove, togglePin, reorderPinned, checkNow, markSeen, updateWatched, setWatchedState } = useBookmarkMutations();
   const [editingPinned, setEditingPinned] = useState(false);
+  const [liveClockMs, setLiveClockMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setLiveClockMs(Date.now()), 30000);
+    return () => window.clearInterval(id);
+  }, []);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -165,6 +192,10 @@ export function BookmarksPage() {
       return true;
     })
     .sort((a, b) => {
+      const aOffline = isOfflineTwitchStreamer(a);
+      const bOffline = isOfflineTwitchStreamer(b);
+      if (aOffline !== bOffline) return aOffline ? 1 : -1;
+
       const aPin = Boolean(a.pinned);
       const bPin = Boolean(b.pinned);
       if (aPin !== bPin) return bPin ? 1 : -1;
@@ -181,7 +212,7 @@ export function BookmarksPage() {
       return (b.updated_at || b.created_at || 0) - (a.updated_at || a.created_at || 0);
     });
 
-  const pinnedFiltered = filtered.filter((x) => Boolean(x.pinned));
+  const pinnedFiltered = filtered.filter((x) => Boolean(x.pinned) && !isOfflineTwitchStreamer(x));
 
   const handleWatchStreamer = (stream: ITwitchStreamCard) => {
     navigate(
@@ -454,6 +485,12 @@ export function BookmarksPage() {
           {filtered.map((item) => {
             const progressText =
               item.progress_label || (item.progress_sec > 0 ? formatDuration(item.progress_sec) : '');
+            const isTwitchStreamer = isTwitchStreamerBookmark(item);
+            const twitchLive = isTwitchStreamer && Boolean(item.twitch_is_live);
+            const twitchAvatarSrc = isTwitchStreamer
+              ? (item.twitch_avatar_url || (!item.cover_url.includes('previews-ttv/live_user_') ? item.cover_url : ''))
+              : '';
+            const twitchUptime = twitchLive ? formatLiveUptime(item.twitch_started_at, liveClockMs) : '';
             const coverClass = item.aspect === '2:3' ? styles.cover2x3 : styles.cover16x9;
             const isTv = isTvBookmark(item);
             const showEpTracker = item.source === 'anime' || isTv;
@@ -576,7 +613,20 @@ export function BookmarksPage() {
                     </div>
                   ) : null}
 
-                  {item.cover_url ? (
+                  {isTwitchStreamer ? (
+                    twitchAvatarSrc ? (
+                      <img
+                        className={`${styles.coverTwitchAvatar} ${twitchLive ? styles.coverTwitchAvatarLive : ''}`}
+                        src={twitchAvatarSrc}
+                        alt={item.twitch_display_name || item.title}
+                        loading="lazy"
+                      />
+                    ) : (
+                      <div className={`${styles.coverTwitchAvatar} ${styles.coverFallback}`}>
+                        {(item.twitch_display_name || item.title || 'TW').slice(0, 2).toUpperCase()}
+                      </div>
+                    )
+                  ) : item.cover_url ? (
                     <img className={coverClass} src={item.cover_url} alt={item.title} loading="lazy" />
                   ) : (
                     <div className={`${coverClass} ${styles.coverFallback}`}>{getSourceLabel(item.source)}</div>
@@ -584,13 +634,50 @@ export function BookmarksPage() {
                 </div>
 
                 <div className={styles.info}>
-                  <div className={styles.titleRow} title={item.title}>
+                  <div className={styles.titleRow} title={item.twitch_display_name || item.title}>
                     {isPinned ? <Pin size={13} className={styles.titlePinIcon} aria-hidden="true" /> : null}
-                    <span className={styles.title}>{item.title}</span>
+                    <span className={styles.title}>{isTwitchStreamer ? (item.twitch_display_name || item.title) : item.title}</span>
+                    {twitchLive ? (
+                      <span className={styles.bmTwitchLiveBadge}>
+                        <span className={styles.bmTwitchLiveDot} aria-hidden="true" />
+                        LIVE
+                      </span>
+                    ) : null}
                   </div>
 
+                  {twitchLive && item.twitch_stream_title ? (
+                    <div className={styles.bmTwitchStreamTitle} title={item.twitch_stream_title}>
+                      {item.twitch_stream_title}
+                    </div>
+                  ) : null}
+
                   <div className={styles.meta}>
-                    <span>{getCategoryLabel(item, isTv)}</span>
+                    {isTwitchStreamer ? (
+                      twitchLive ? (
+                        <>
+                          {item.twitch_category ? <span>{item.twitch_category}</span> : <span>Twitch</span>}
+                          <span className={styles.metaDot} aria-hidden="true">·</span>
+                          <span className={styles.bmTwitchViewers}>
+                            <Users size={12} aria-hidden="true" />
+                            <span>{formatViewers(item.twitch_viewers || 0)}</span>
+                          </span>
+                          {twitchUptime ? (
+                            <>
+                              <span className={styles.metaDot} aria-hidden="true">·</span>
+                              <span>In live da {twitchUptime}</span>
+                            </>
+                          ) : null}
+                        </>
+                      ) : (
+                        <>
+                          <span>Twitch</span>
+                          <span className={styles.metaDot} aria-hidden="true">·</span>
+                          <span className={styles.metaStatusMuted}>Offline</span>
+                        </>
+                      )
+                    ) : (
+                      <span>{getCategoryLabel(item, isTv)}</span>
+                    )}
 
                     {!showEpTracker && progressText ? (
                       <>

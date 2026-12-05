@@ -36,6 +36,7 @@ import type {
   ITwitchClipResult,
   ITwitchDeviceStart,
   ITwitchEmoteCatalog,
+  ITwitchChannelPoints,
   ITwitchLiveExtras,
   ITwitchStreamCard,
   ITwitchStreamPlayback,
@@ -582,6 +583,30 @@ class ScenaApiClient {
     return this.request('GET', `/api/v1/twitch/live-extras?channel=${encodeURIComponent(channel)}`);
   }
 
+  public getTwitchChannelPoints(channel: string): Promise<ITwitchChannelPoints> {
+    return this.request('GET', `/api/v1/twitch/points?channel=${encodeURIComponent(channel)}`);
+  }
+
+  public claimTwitchPointsBonus(
+    channelId: string,
+    claimId: string
+  ): Promise<{ ok: true; claimed: boolean; bonus: number }> {
+    return this.request('POST', '/api/v1/twitch/points/claim', {
+      channel_id: channelId,
+      claim_id: claimId,
+    });
+  }
+
+  public redeemTwitchReward(payload: {
+    channel_id: string;
+    reward_id: string;
+    title: string;
+    cost: number;
+    text_input?: string;
+  }): Promise<{ ok: true; redeemed: boolean; redemption_id: string }> {
+    return this.request('POST', '/api/v1/twitch/points/redeem', payload);
+  }
+
   public sendTwitchChatMessage(channel: string, text: string): Promise<{ ok: true; message: ITwitchChatMessage }> {
     return this.request('POST', '/api/v1/twitch/chat/send', { channel, text });
   }
@@ -592,6 +617,54 @@ class ScenaApiClient {
 
   public createTwitchClip(channel: string, title = '', durationSec = 30): Promise<ITwitchClipResult> {
     return this.request('POST', '/api/v1/twitch/clip', { channel, title, duration_sec: durationSec });
+  }
+
+  public launchTwitchMpv(payload: {
+    channel: string;
+    quality?: string;
+    parent_hwnd?: number;
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+    volume?: number;
+    muted?: boolean;
+    stream_url?: string;
+    display_name?: string;
+    paused?: boolean;
+  }): Promise<{ ok: true; embedded?: boolean; channel: string; quality: string; turbo_level: number; mpv_bin: string }> {
+    return this.request('POST', '/api/v1/twitch/mpv/launch', payload);
+  }
+
+  public setTwitchMpvBounds(payload: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    visible: boolean;
+  }): Promise<{ ok: true; pip?: boolean }> {
+    return this.request('POST', '/api/v1/twitch/mpv/bounds', payload);
+  }
+
+  public setTwitchMpvPip(payload: {
+    enabled: boolean;
+    width?: number;
+    height?: number;
+    aspect?: number;
+    title?: string;
+  }): Promise<{ ok: boolean; pip: boolean }> {
+    return this.request('POST', '/api/v1/twitch/mpv/pip', payload);
+  }
+
+  public sendTwitchMpvCommand(
+    action: 'pause' | 'volume' | 'mute' | 'reload',
+    value?: unknown
+  ): Promise<{ ok: true; sent: boolean }> {
+    return this.request('POST', '/api/v1/twitch/mpv/command', { action, value });
+  }
+
+  public stopTwitchMpv(): Promise<{ ok: true; stopped: boolean }> {
+    return this.request('POST', '/api/v1/twitch/mpv/stop', {});
   }
 
   public subscribeTwitchChat(channel: string, onFrame: (frame: ITwitchChatSseFrame) => void): () => void {

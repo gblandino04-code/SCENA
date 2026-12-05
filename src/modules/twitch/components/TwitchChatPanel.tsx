@@ -3,9 +3,11 @@ import {
   BarChart3,
   ChevronDown,
   ChevronUp,
+  Coins,
   Flame,
+  Gift,
   Pin,
-  Send,
+  RefreshCw,
   Settings,
   Smile,
   Sparkles,
@@ -13,6 +15,8 @@ import {
 } from 'lucide-react';
 import { scenaClient } from '@/shared/api-client/scenaClient';
 import type {
+  ITwitchChannelPoints,
+  ITwitchChannelReward,
   ITwitchChatMessage,
   ITwitchEmoteCatalog,
   ITwitchLiveExtras,
@@ -23,6 +27,7 @@ import styles from './TwitchChatPanel.module.css';
 interface ITwitchChatPanelProps {
   channel: string;
   onOpenSettings?: () => void;
+  embedded?: boolean;
 }
 
 function fmtMmSs(sec: number): string {
@@ -41,7 +46,7 @@ function fmtTime(ts: number): string {
   }
 }
 
-export function TwitchChatPanel({ channel, onOpenSettings }: ITwitchChatPanelProps) {
+export function TwitchChatPanel({ channel, onOpenSettings, embedded = false }: ITwitchChatPanelProps) {
   const cleanChannel = channel.trim().toLowerCase();
   const [messages, setMessages] = useState<ITwitchChatMessage[]>([]);
   const [connected, setConnected] = useState(false);
@@ -58,6 +63,12 @@ export function TwitchChatPanel({ channel, onOpenSettings }: ITwitchChatPanelPro
 
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerTab, setPickerTab] = useState<'channel' | 'global' | 'emoji'>('channel');
+  const [pointsData, setPointsData] = useState<ITwitchChannelPoints | null>(null);
+  const [pointsOpen, setPointsOpen] = useState(false);
+  const [pointsBusyId, setPointsBusyId] = useState('');
+  const [pointsNotice, setPointsNotice] = useState('');
+  const [rewardInputTarget, setRewardInputTarget] = useState<ITwitchChannelReward | null>(null);
+  const [rewardInputText, setRewardInputText] = useState('');
   const [pickerSearch, setPickerSearch] = useState('');
   const [emoteCatalog, setEmoteCatalog] = useState<ITwitchEmoteCatalog | null>(null);
   const [twixySettings, setTwixySettings] = useState<ITwixySettings | null>(null);
@@ -151,6 +162,73 @@ export function TwitchChatPanel({ channel, onOpenSettings }: ITwitchChatPanelPro
     setAutoScroll(atBottom);
   };
 
+  const loadChannelPoints = () => {
+    if (!cleanChannel) return;
+    scenaClient
+      .getTwitchChannelPoints(cleanChannel)
+      .then((res) => setPointsData(res))
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    if (!cleanChannel) return;
+    setPointsData(null);
+    setPointsOpen(false);
+    setPointsNotice('');
+    setRewardInputTarget(null);
+    setRewardInputText('');
+    loadChannelPoints();
+    const timer = window.setInterval(loadChannelPoints, 30_000);
+    return () => window.clearInterval(timer);
+  }, [cleanChannel]);
+
+  const handleClaimBonus = async () => {
+    if (!pointsData?.channel_id || !pointsData?.claim_id) return;
+    setPointsBusyId('__bonus__');
+    setPointsNotice('');
+    try {
+      const res = await scenaClient.claimTwitchPointsBonus(pointsData.channel_id, pointsData.claim_id);
+      setPointsData((prev) =>
+        prev ? { ...prev, claim_id: '', balance: prev.balance + (res.bonus || 50) } : prev
+      );
+      setPointsNotice(`+${res.bonus || 50} ${pointsData.points_name} riscattati!`);
+    } catch (err) {
+      setPointsNotice(err instanceof Error ? err.message : 'Errore riscatto bonus.');
+    } finally {
+      setPointsBusyId('');
+    }
+  };
+
+  const handleRedeemReward = async (rw: ITwitchChannelReward, textInput = '') => {
+    if (!pointsData?.channel_id) return;
+    if (rw.is_user_input_required && !textInput.trim()) {
+      setRewardInputTarget(rw);
+      setRewardInputText('');
+      return;
+    }
+    setPointsBusyId(rw.id);
+    setPointsNotice('');
+    try {
+      await scenaClient.redeemTwitchReward({
+        channel_id: pointsData.channel_id,
+        reward_id: rw.id,
+        title: rw.title,
+        cost: rw.cost,
+        text_input: textInput.trim() || undefined,
+      });
+      setPointsData((prev) =>
+        prev ? { ...prev, balance: Math.max(0, prev.balance - rw.cost) } : prev
+      );
+      setRewardInputTarget(null);
+      setRewardInputText('');
+      setPointsNotice(`Ricompensa «${rw.title}» riscattata!`);
+    } catch (err) {
+      setPointsNotice(err instanceof Error ? err.message : 'Riscatto non riuscito.');
+    } finally {
+      setPointsBusyId('');
+    }
+  };
+
   const handleSend = async (e: FormEvent) => {
     e.preventDefault();
     const txt = input.trim();
@@ -222,19 +300,34 @@ export function TwitchChatPanel({ channel, onOpenSettings }: ITwitchChatPanelPro
   const fontSize = twixySettings?.chat_font_size ?? 13;
 
   return (
-    <aside className={styles.panel} aria-label={`Chat live di ${cleanChannel}`}>
-      <header className={styles.header}>
+    <aside className={`${styles.panel} ${embedded ? styles.panelEmbedded : ''}`} aria-label={`Chat live di ${cleanChannel}`}>
+      <header className={`${styles.header} ${embedded ? styles.headerTwixy : ''}`}>
         <div className={styles.headerLeft}>
-          <span className={`${styles.dot} ${connected ? styles.dotOn : ''}`} />
-          <strong className={styles.title}>Chat · #{cleanChannel}</strong>
+          {!embedded ? <span className={`${styles.dot} ${connected ? styles.dotOn : ''}`} /> : null}
+          <strong className={styles.title}>Chat</strong>
+          <span className={styles.channelSub}>{cleanChannel}</span>
         </div>
         <div className={styles.headerActions}>
           {hasDismissedActive ? (
-            <button type="button" className={styles.tinyBtn} onClick={restoreAllBanners} title="Mostra banner nascosti">
-              Mostra banner
+            <button
+              type="button"
+              className={styles.restorePillBtn}
+              onClick={restoreAllBanners}
+              title="Mostra nuovamente gli avvisi chiusi (Messaggi fissati, Sondaggi, Bet, Treni)"
+            >
+              <Pin size={11} />
+              <span>Mostra</span>
             </button>
           ) : null}
-          {onOpenSettings ? (
+          <button
+            type="button"
+            className={styles.clearBtn}
+            onClick={() => setMessages([])}
+            title="Pulisci i messaggi della chat"
+          >
+            Pulisci
+          </button>
+          {!embedded && onOpenSettings ? (
             <button type="button" className={styles.iconBtn} onClick={onOpenSettings} title="Impostazioni Twixy">
               <Settings size={14} />
             </button>
@@ -565,6 +658,16 @@ export function TwitchChatPanel({ channel, onOpenSettings }: ITwitchChatPanelPro
       <form className={styles.composer} onSubmit={handleSend}>
         {sendErr ? <p className={styles.sendErr}>{sendErr}</p> : null}
         <div className={styles.composerRow}>
+          <input
+            ref={inputRef}
+            type="text"
+            className={styles.chatInput}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder={authenticated ? 'Scrivi in chat...' : 'Accedi con Twitch per scrivere...'}
+            maxLength={500}
+            disabled={sending}
+          />
           <button
             type="button"
             className={`${styles.iconBtn} ${pickerOpen ? styles.iconBtnActive : ''}`}
@@ -574,31 +677,183 @@ export function TwitchChatPanel({ channel, onOpenSettings }: ITwitchChatPanelPro
           >
             <Smile size={16} />
           </button>
-          <input
-            ref={inputRef}
-            type="text"
-            className={styles.chatInput}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder={
-              authenticated
-                ? `Invia un messaggio su #${cleanChannel}…`
-                : 'Accedi con Twitch per scrivere in chat…'
-            }
-            maxLength={500}
-            disabled={sending}
-          />
           <button
             type="submit"
-            className="sc-btn-primary"
-            style={{ height: 32, padding: '0 10px' }}
+            className={styles.sendTextBtn}
             disabled={sending || !input.trim()}
             aria-label="Invia messaggio"
           >
-            <Send size={13} />
+            Invia
           </button>
         </div>
       </form>
+
+      {/* Popover Punti Canale & Ricompense */}
+      {pointsOpen ? (
+        <div className={styles.pointsPopover} role="dialog" aria-label="Punti Canale e Ricompense">
+          <div className={styles.pointsPopHeader}>
+            <div className={styles.pointsPopTitleRow}>
+              <Coins size={14} className={styles.pointsIcon} />
+              <strong>
+                {pointsData?.authenticated
+                  ? `${pointsData.balance.toLocaleString('it-IT')} ${pointsData.points_name}`
+                  : 'Punti Canale'}
+              </strong>
+            </div>
+            <div className={styles.pointsPopActions}>
+              <button
+                type="button"
+                className={styles.iconBtn}
+                onClick={loadChannelPoints}
+                title="Aggiorna punti e ricompense"
+              >
+                <RefreshCw size={12} />
+              </button>
+              <button
+                type="button"
+                className={styles.iconBtn}
+                onClick={() => setPointsOpen(false)}
+                aria-label="Chiudi Punti Canale"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+
+          {pointsNotice ? <p className={styles.pointsNotice}>{pointsNotice}</p> : null}
+
+          {pointsData?.claim_id ? (
+            <button
+              type="button"
+              className={styles.bonusClaimBtn}
+              disabled={pointsBusyId === '__bonus__'}
+              onClick={() => void handleClaimBonus()}
+            >
+              <Gift size={13} />
+              <span>{pointsBusyId === '__bonus__' ? 'Riscatto bonus…' : 'Riscatta cassa bonus (+50)'}</span>
+            </button>
+          ) : null}
+
+          {!pointsData?.authenticated ? (
+            <p className={styles.dimNote} style={{ padding: '8px 4px' }}>
+              Accedi con il tuo account Twitch per vedere il saldo e riscattare le ricompense del canale.
+            </p>
+          ) : rewardInputTarget ? (
+            <form
+              className={styles.rewardInputForm}
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleRedeemReward(rewardInputTarget, rewardInputText);
+              }}
+            >
+              <strong style={{ fontSize: 12 }}>{rewardInputTarget.title}</strong>
+              {rewardInputTarget.prompt ? <span className={styles.dimNote}>{rewardInputTarget.prompt}</span> : null}
+              <input
+                type="text"
+                className={styles.chatInput}
+                value={rewardInputText}
+                onChange={(e) => setRewardInputText(e.target.value)}
+                placeholder="Inserisci il testo richiesto…"
+                maxLength={500}
+                autoFocus
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                <button
+                  type="button"
+                  className={styles.clearBtn}
+                  onClick={() => setRewardInputTarget(null)}
+                >
+                  Annulla
+                </button>
+                <button
+                  type="submit"
+                  className={styles.sendTextBtn}
+                  disabled={!rewardInputText.trim() || pointsBusyId === rewardInputTarget.id}
+                >
+                  Riscatta ({rewardInputTarget.cost.toLocaleString('it-IT')})
+                </button>
+              </div>
+            </form>
+          ) : (pointsData.rewards || []).length === 0 ? (
+            <p className={styles.dimNote} style={{ padding: '8px 4px' }}>
+              Nessuna ricompensa personalizzata attiva su questo canale.
+            </p>
+          ) : (
+            <div className={styles.rewardsList}>
+              {pointsData.rewards.map((rw) => {
+                const canAfford = pointsData.balance >= rw.cost;
+                const disabled = !canAfford || rw.is_paused || !rw.is_in_stock || pointsBusyId === rw.id;
+                return (
+                  <div key={rw.id} className={styles.rewardRow}>
+                    <div
+                      className={styles.rewardCostBadge}
+                      style={{ backgroundColor: rw.background_color || '#7c3aed' }}
+                    >
+                      {rw.image_url ? <img src={rw.image_url} alt="" className={styles.rewardIcon} /> : null}
+                      <span>{rw.cost.toLocaleString('it-IT')}</span>
+                    </div>
+                    <div className={styles.rewardMeta}>
+                      <span className={styles.rewardTitle}>{rw.title}</span>
+                      {rw.prompt ? <span className={styles.rewardPrompt}>{rw.prompt}</span> : null}
+                    </div>
+                    <button
+                      type="button"
+                      className={styles.rewardRedeemBtn}
+                      disabled={disabled}
+                      onClick={() => void handleRedeemReward(rw)}
+                      title={
+                        rw.is_paused
+                          ? 'Ricompensa in pausa'
+                          : !rw.is_in_stock
+                            ? 'Esaurita'
+                            : !canAfford
+                              ? 'Punti insufficienti'
+                              : `Riscatta per ${rw.cost.toLocaleString('it-IT')} punti`
+                      }
+                    >
+                      {pointsBusyId === rw.id ? '…' : 'Riscatta'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {/* Barra Punti Canale in fondo (stile Twixy) */}
+      <div className={styles.pointsBarWrap}>
+        <button
+          type="button"
+          className={`${styles.pointsBarBtn} ${pointsOpen ? styles.pointsBarBtnActive : ''}`}
+          onClick={() => {
+            setPickerOpen(false);
+            setPointsOpen((v) => !v);
+          }}
+          title="Apri Punti Canale e Ricompense"
+        >
+          <Coins size={13} className={styles.pointsIcon} />
+          <span>
+            {pointsData?.authenticated
+              ? `${pointsData.balance.toLocaleString('it-IT')} ${pointsData.points_name}${
+                  pointsData.rewards.length > 0 ? ` · ${pointsData.rewards.length} Ricompense` : ''
+                }`
+              : 'Punti Canale'}
+          </span>
+        </button>
+        {pointsData?.claim_id ? (
+          <button
+            type="button"
+            className={styles.pointsBonusPill}
+            disabled={pointsBusyId === '__bonus__'}
+            onClick={() => void handleClaimBonus()}
+            title="Riscatta cassa bonus (+50 Punti Canale)"
+          >
+            <Gift size={12} />
+            <span>+50</span>
+          </button>
+        ) : null}
+      </div>
     </aside>
   );
 }

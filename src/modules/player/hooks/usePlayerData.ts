@@ -21,6 +21,13 @@ export interface INormalizedPlayback {
   description?: string;
   explicitQualities: Array<{ label: string; value: string }>;
   activeQualityValue: string;
+  twitchDisplayName?: string;
+  twitchGame?: string;
+  twitchViewers?: number;
+  twitchAvatarUrl?: string;
+  twitchTags?: string[];
+  twitchIsVerified?: boolean;
+  twitchStartedAt?: string;
 }
 
 export function usePlayerStream(
@@ -84,6 +91,13 @@ export function usePlayerStream(
           subtitle: `${res.display_name || target.mediaId}${res.game ? ` · ${res.game}` : ''}`,
           explicitQualities: res.qualities.map((q) => ({ label: q, value: q })),
           activeQualityValue: res.quality,
+          twitchDisplayName: res.display_name || target.mediaId,
+          twitchGame: res.game || '',
+          twitchViewers: res.viewers || 0,
+          twitchAvatarUrl: res.avatar_url || target.coverUrl || '',
+          twitchTags: Array.isArray(res.tags) ? res.tags : [],
+          twitchIsVerified: Boolean(res.is_verified),
+          twitchStartedAt: res.started_at || '',
         };
       }
 

@@ -63,7 +63,7 @@ function ScenaWorkspace() {
     }
 
     scenaClient.configure(res);
-    setStartupProgress('Caricamento configurazione…', 90);
+    setStartupProgress('Caricamento configurazione…', 84);
     try {
       const cfg = await scenaClient.getSettings();
       if (cfg.settings?.theme) {
@@ -75,6 +75,18 @@ function ScenaWorkspace() {
     } catch {
       applyThemeToDocument('dark');
     }
+    setStartupProgress('Caricamento app installate in Home…', 94);
+    try {
+      await Promise.race([
+        queryClient.prefetchQuery({
+          queryKey: storeKeys.overview(),
+          queryFn: () => scenaClient.getStoreOverview(),
+          staleTime: 30_000,
+        }),
+        new Promise((resolve) => window.setTimeout(resolve, 2500)),
+      ]);
+    } catch { }
+    setStartupProgress('Pronto!', 100);
     setBackendReady();
     window.scena?.notifyRendererReady?.().catch(() => { });
   }, [setBackendError, setBackendReady, setPlayerExitBehavior, setStartupProgress, setTheme]);

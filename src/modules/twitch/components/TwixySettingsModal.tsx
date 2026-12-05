@@ -12,6 +12,8 @@ const DEFAULT_TWIXY: ITwixySettings = {
   stream_mode: 'direct_embed',
   default_quality: '',
   ad_stripper_enabled: true,
+  turbo_level: 1,
+  player_engine: 'mpv',
   chat_show_timestamps: false,
   chat_show_badges: true,
   chat_enable_third_party_emotes: true,
@@ -28,7 +30,7 @@ export function TwixySettingsModal({ open, onClose }: ITwixySettingsModalProps) 
     setSavedNotice('');
     scenaClient
       .getTwixySettings()
-      .then((res) => setForm(res.settings))
+      .then((res) => setForm({ ...DEFAULT_TWIXY, ...res.settings }))
       .catch(() => {});
   }, [open]);
 
@@ -127,6 +129,29 @@ export function TwixySettingsModal({ open, onClose }: ITwixySettingsModalProps) 
             <option value="720p">720p</option>
             <option value="480p">480p</option>
             <option value="360p">360p</option>
+          </select>
+        </label>
+
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <span style={{ fontSize: 12, color: 'var(--secondary-text-color)' }}>Modalità Turbo Low-Latency</span>
+          <select
+            value={form.turbo_level}
+            onChange={(e) => {
+              const lvl = Number(e.target.value) as 0 | 1 | 2;
+              setForm((f) => ({ ...f, turbo_level: lvl }));
+            }}
+            style={{
+              height: 36,
+              padding: '0 10px',
+              borderRadius: 6,
+              border: '1px solid var(--border-subtle-color)',
+              backgroundColor: 'var(--search-bar-color)',
+              color: 'var(--primary-text-color)',
+            }}
+          >
+            <option value={0}>Disattivato (Buffer standard stabile)</option>
+            <option value={1}>Turbo Liv. 1 (Low-Latency · Predefinito)</option>
+            <option value={2}>Turbo Liv. 2 (Bassa latenza spinta · Integrato)</option>
           </select>
         </label>
 

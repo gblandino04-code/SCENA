@@ -33,7 +33,7 @@ let ytNativePipSilentExit = false;
 let ytNativePipWatchdog = null;
 let backgroundExitTimer = null;
 let releaseNotifyTimer = null;
-const notifiedReleaseKeys = new Set();
+const notifiedKnownBySeries = new Map();
 
 if (process.platform === 'win32') {
   try {
@@ -382,9 +382,16 @@ if (!gotTheLock) {
   pendingDeepLinkUrl = extractWatchPartyDeepLink(process.argv);
   app.on('second-instance', (_event, commandLine) => {
     const url = extractWatchPartyDeepLink(commandLine);
-    if (mainWindow) {
+    if (backgroundExitTimer) {
+      clearTimeout(backgroundExitTimer);
+      backgroundExitTimer = null;
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
+      if (!mainWindow.isVisible()) mainWindow.show();
       mainWindow.focus();
+    } else {
+      createMainWindow({ forceShow: true });
     }
     if (url) dispatchDeepLink(url);
   });
@@ -1545,17 +1552,25 @@ function getNotificationIconPath() {
   return candidates.find((p) => fs.existsSync(p));
 }
 
-function showNativeEpisodeNotification(title, body, route = '#/bookmarks') {
+function compactTitle(title, maxLen = 22) {
+  const s = String(title || '').trim();
+  if (s.length <= maxLen) return s;
+  return `${s.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function showNativeEpisodeNotification(title, body, route = '#/bookmarks', { silent = false } = {}) {
   if (!Notification || typeof Notification.isSupported !== 'function' || !Notification.isSupported()) {
     return false;
   }
   try {
     const icon = getNotificationIconPath();
+    const safeTitle = String(title || 'SCENA · Nuovi episodi');
+    const safeBody = String(body || '');
     const notif = new Notification({
-      title: String(title || 'SCENA · Nuovi episodi'),
-      body: String(body || ''),
+      title: safeTitle,
+      body: safeBody,
       icon,
-      silent: false,
+      silent: Boolean(silent),
     });
     notif.on('click', () => {
       showMainWindowAndNavigate(route);
@@ -1614,9 +1629,73 @@ function backendJsonRequest(method, apiPath, payload = null, timeoutMs = 25000) 
   });
 }
 
-async function checkBookmarksAndNotify({ forceCheck = false } = {}) {
+async function getNotificationPreferences() {
+  try {
+    const res = await backendJsonRequest('GET', '/api/v1/settings', null, 8000);
+    const s = res?.settings || {};
+    return {
+      enabled: s.notify_enabled !== false,
+      onAppOpen: s.notify_on_app_open !== false,
+      keepBackground: s.notify_keep_background !== false,
+      checkIntervalMin: Math.max(5, Number(s.bookmarks_check_interval_min || 15)),
+      sound: s.notify_sound !== false,
+      groupMode: s.notify_group_mode === 'individual' ? 'individual' : 'grouped',
+      maxSeries: Math.max(1, Math.min(4, Number(s.notify_max_series || 4))),
+      showCounts: s.notify_show_counts !== false,
+      types: s.notify_types === 'anime' || s.notify_types === 'tv' ? s.notify_types : 'all',
+      selectedIds: Array.isArray(s.notify_selected_ids)
+        ? s.notify_selected_ids.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 4)
+        : [],
+    };
+  } catch (_) {
+    return {
+      enabled: true,
+      onAppOpen: true,
+      keepBackground: true,
+      checkIntervalMin: 15,
+      sound: true,
+      groupMode: 'grouped',
+      maxSeries: 4,
+      showCounts: true,
+      types: 'all',
+      selectedIds: [],
+    };
+  }
+}
+
+function scheduleNextBackgroundEpisodeCheck() {
+  if (releaseNotifyTimer) {
+    clearTimeout(releaseNotifyTimer);
+    releaseNotifyTimer = null;
+  }
+  getNotificationPreferences()
+    .then((prefs) => {
+      const delayMs = Math.max(5, prefs.checkIntervalMin) * 60 * 1000;
+      releaseNotifyTimer = setTimeout(async () => {
+        try {
+          await checkBookmarksAndNotify({ forceCheck: true, isStartup: false });
+        } catch (_) { }
+        scheduleNextBackgroundEpisodeCheck();
+      }, delayMs);
+    })
+    .catch(() => {
+      releaseNotifyTimer = setTimeout(async () => {
+        try {
+          await checkBookmarksAndNotify({ forceCheck: true, isStartup: false });
+        } catch (_) { }
+        scheduleNextBackgroundEpisodeCheck();
+      }, 15 * 60 * 1000);
+    });
+}
+
+async function checkBookmarksAndNotify({ forceCheck = false, ignoreCache = false, isStartup = false } = {}) {
   try {
     await startBackend();
+    const prefs = await getNotificationPreferences();
+    if (!ignoreCache) {
+      if (!prefs.enabled) return { ok: true, notified: 0 };
+      if (isStartup && !prefs.onAppOpen) return { ok: true, notified: 0 };
+    }
     const data = forceCheck
       ? await backendJsonRequest('POST', '/api/v1/bookmarks/check', {}, 45000)
       : await backendJsonRequest('GET', '/api/v1/bookmarks', null, 15000);
@@ -1641,61 +1720,132 @@ async function checkBookmarksAndNotify({ forceCheck = false } = {}) {
       return isEpisodicItem(it);
     };
 
-    for (const it of items) {
-      // Notifica solo nuovi episodi reali (mai 0/0 o titoli già segnati come Visti)
-      if (!it || !it.notify_new_release) continue;
-      if (it.watched_state === 'watched') continue;
-      const episodic = isEpisodicItem(it);
+    const hasManualSelection = Array.isArray(prefs.selectedIds) && prefs.selectedIds.length > 0;
+
+    const considerItem = (it) => {
+      if (!it) return;
       const k = Math.max(0, Number(it.known_episodes || 0));
       const w = Math.max(0, Number(it.watched_episodes || 0));
       const unseen = typeof it.unseen_episodes === 'number' ? Math.max(0, it.unseen_episodes) : Math.max(0, k - w);
-      if (episodic && (k <= 0 || unseen <= 0)) continue;
+      const seriesKey = `${it.id}:${it.tracked_season || 1}`;
+      const prevNotifiedK = notifiedKnownBySeries.get(seriesKey);
 
-      const key = `${it.id}:${it.tracked_season || 1}:${k}:${unseen}`;
-      if (!notifiedReleaseKeys.has(key)) {
-        notifiedReleaseKeys.add(key);
+      // Le serie in pari (0 episodi da vedere) non vengono mai mostrate,
+      // ma memorizziamo il loro k attuale così se esce un nuovo episodio (k > prev) lo notifichiamo subito.
+      if (k <= 0 || unseen <= 0) {
+        if (k > 0 && (prevNotifiedK === undefined || k > prevNotifiedK)) {
+          notifiedKnownBySeries.set(seriesKey, k);
+        }
+        return;
+      }
+
+      if (ignoreCache) {
+        notifiedKnownBySeries.set(seriesKey, Math.max(prevNotifiedK || 0, k));
         fresh.push(it);
+        return;
+      }
+
+      // Notifica 1 sola volta per episodio uscito:
+      // - All'avvio PC o apertura app: notifica tutte le serie con >= 1 ep. da vedere non ancora notificate
+      // - Nei controlli periodici successivi: notifica SOLO se è uscito almeno un nuovo episodio (k > prevNotifiedK)
+      if (prevNotifiedK === undefined || k > prevNotifiedK) {
+        notifiedKnownBySeries.set(seriesKey, k);
+        fresh.push(it);
+      }
+    };
+
+    if (hasManualSelection) {
+      // Modalità selezione manuale (max 4 serie/anime): mostra solo quelle con almeno 1 ep. da vedere
+      const byId = new Map(items.filter(Boolean).map((it) => [String(it.id), it]));
+      for (const id of prefs.selectedIds.slice(0, 4)) {
+        considerItem(byId.get(String(id)));
+      }
+    } else {
+      for (const it of items) {
+        if (!it || !it.notify_new_release) continue;
+        if (it.watched_state === 'watched') continue;
+        const episodic = isEpisodicItem(it);
+        const tv = isTvItem(it);
+        const isAnime = String(it?.source || '').toLowerCase() === 'anime' || String(it?.category || '').toLowerCase() === 'anime';
+        if (prefs.types === 'anime' && !isAnime) continue;
+        if (prefs.types === 'tv' && !tv) continue;
+        if (!episodic) continue;
+        considerItem(it);
       }
     }
     if (fresh.length === 0) return { ok: true, notified: 0 };
 
-    if (fresh.length === 1) {
-      const it = fresh[0];
+    const silent = !prefs.sound;
+
+    const formatSingleDetail = (it) => {
       const sNum = Math.max(1, Number(it.tracked_season || 1));
       const w = Math.max(0, Number(it.watched_episodes || 0));
       const k = Math.max(0, Number(it.known_episodes || 0));
       const unseen = typeof it.unseen_episodes === 'number' ? Math.max(0, it.unseen_episodes) : Math.max(0, k - w);
       const tv = isTvItem(it);
       const epWord = k === 1 ? 'episodio' : 'episodi';
-      const newWord = unseen === 1 ? 'nuovo' : 'nuovi';
-      const detail =
-        k > 0
-          ? tv
-            ? `Stagione ${sNum} · ${k} ${epWord} (${w}/${k} visti · +${unseen} ${newWord})`
-            : `${k} ${epWord} disponibili (${w}/${k} visti · +${unseen} ${newWord})`
-          : it.release_badge || 'Disponibile ora!';
-      showNativeEpisodeNotification(`SCENA · ${it.title}`, detail, '#/bookmarks');
+      const todoWord = unseen === 1 ? 'episodio da vedere' : 'episodi da vedere';
+      if (k <= 0) return it.release_badge || 'Nessun episodio rilevato';
+      if (unseen <= 0) {
+        return tv
+          ? `Stagione ${sNum} · In pari (${w}/${k} visti)`
+          : `In pari (${w}/${k} visti)`;
+      }
+      if (!prefs.showCounts) {
+        return tv
+          ? `Stagione ${sNum} · ${unseen} ${todoWord}`
+          : `${unseen} ${todoWord}`;
+      }
+      return tv
+        ? `Stagione ${sNum} · ${unseen} da vedere (${w}/${k} visti)`
+        : `${unseen} da vedere (${w}/${k} visti · ${k} ${epWord})`;
+    };
+
+    if (fresh.length === 1 || prefs.groupMode === 'individual') {
+      const toSend = fresh.slice(0, prefs.maxSeries);
+      toSend.forEach((it) => {
+        showNativeEpisodeNotification(`SCENA · ${it.title}`, formatSingleDetail(it), '#/bookmarks', { silent });
+      });
     } else {
-      const lines = fresh.slice(0, 4).map((it) => {
+      // Metti sempre in cima le serie con episodi da vedere (unseen > 0) rispetto a quelle "In pari"
+      const ordered = [...fresh].sort((a, b) => {
+        const ak = Math.max(0, Number(a.known_episodes || 0));
+        const aw = Math.max(0, Number(a.watched_episodes || 0));
+        const au = typeof a.unseen_episodes === 'number' ? Math.max(0, a.unseen_episodes) : Math.max(0, ak - aw);
+        const bk = Math.max(0, Number(b.known_episodes || 0));
+        const bw = Math.max(0, Number(b.watched_episodes || 0));
+        const bu = typeof b.unseen_episodes === 'number' ? Math.max(0, b.unseen_episodes) : Math.max(0, bk - bw);
+        if ((bu > 0) !== (au > 0)) return bu > 0 ? 1 : -1;
+        return 0;
+      });
+      const maxRows = prefs.maxSeries;
+      const sliced = ordered.slice(0, maxRows);
+      const rows = sliced.map((it) => {
         const sNum = Math.max(1, Number(it.tracked_season || 1));
         const w = Math.max(0, Number(it.watched_episodes || 0));
         const k = Math.max(0, Number(it.known_episodes || 0));
         const unseen = typeof it.unseen_episodes === 'number' ? Math.max(0, it.unseen_episodes) : Math.max(0, k - w);
         const tv = isTvItem(it);
+        const prefix = tv ? `S${sNum} · ` : '';
         if (k > 0) {
-          const prefix = tv ? `S${sNum} · ` : '';
-          return `• ${it.title} — ${prefix}${k} ep. (${w}/${k} visti, +${unseen} nuovi)`;
+          if (unseen <= 0) {
+            return { left: compactTitle(it.title, 20), right: `${prefix}In pari (${w}/${k})` };
+          }
+          return {
+            left: compactTitle(it.title, 20),
+            right: prefs.showCounts ? `${prefix}+${unseen} (${w}/${k})` : `${prefix}${unseen} da vedere`,
+          };
         }
-        return `• ${it.title} — ${it.release_badge || 'Disponibile ora'}`;
+        return { left: compactTitle(it.title, 20), right: it.release_badge || 'Disponibile' };
       });
-      if (fresh.length > 4) {
-        lines.push(`…e altri ${fresh.length - 4} titoli nei Bookmark`);
+      if (ordered.length > maxRows) {
+        rows.push({ left: `…e altre ${ordered.length - maxRows} serie`, right: 'Bookmark' });
       }
-      showNativeEpisodeNotification(
-        `SCENA · Nuovi episodi disponibili (${fresh.length})`,
-        lines.join('\n'),
-        '#/bookmarks'
-      );
+      const lines = rows.slice(0, 4).map((r) => `• ${r.left} — ${r.right}`);
+      const baseTitle = hasManualSelection
+        ? `SCENA · Episodi da vedere (${sliced.length} serie)`
+        : `SCENA · Nuovi episodi disponibili (${sliced.length} serie)`;
+      showNativeEpisodeNotification(baseTitle, lines.join('\n'), '#/bookmarks', { silent });
     }
     return { ok: true, notified: fresh.length };
   } catch (_) {
@@ -2410,20 +2560,157 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle('scena:test-episode-notification', async () => {
-    const res = await checkBookmarksAndNotify({ forceCheck: false });
+  ipcMain.handle('scena:test-episode-notification', async (_ev, opts = {}) => {
+    const mode = String(opts?.mode || 'auto').toLowerCase();
+    const prefs = await getNotificationPreferences();
+    const silent = !prefs.sound;
+
+    // Recupera le serie reali dai Bookmark dell'utente
+    const loadRealBookmarkSeries = async () => {
+      try {
+        await startBackend();
+        const data = await backendJsonRequest('GET', '/api/v1/bookmarks', null, 15000);
+        const raw = Array.isArray(data?.items) ? data.items : [];
+        const episodic = raw.filter((it) => {
+          if (!it) return false;
+          const src = String(it.source || '').toLowerCase();
+          const cat = String(it.category || '').toLowerCase();
+          const extraType = String(it.extra?.type || '').toLowerCase();
+          const isAnime = src === 'anime' || cat === 'anime';
+          const isTv = src === 'movies_tv' && (cat === 'tv' || extraType === 'tv' || Number(it.known_seasons || 0) > 0);
+          if (!isAnime && !isTv) return false;
+          if (prefs.types === 'anime' && !isAnime) return false;
+          if (prefs.types === 'tv' && !isTv) return false;
+          return true;
+        });
+        const hasSelected = Array.isArray(prefs.selectedIds) && prefs.selectedIds.length > 0;
+        let pool;
+        if (hasSelected) {
+          const byId = new Map(raw.filter(Boolean).map((it) => [String(it.id), it]));
+          pool = prefs.selectedIds.map((id) => byId.get(String(id))).filter(Boolean);
+        } else {
+          const inProgress = episodic.filter((it) => it.watched_state !== 'watched');
+          pool = inProgress.length > 0 ? inProgress : episodic;
+          pool.sort((a, b) => {
+            const au = Math.max(0, Number(a.unseen_episodes ?? (Number(a.known_episodes || 0) - Number(a.watched_episodes || 0))));
+            const bu = Math.max(0, Number(b.unseen_episodes ?? (Number(b.known_episodes || 0) - Number(b.watched_episodes || 0))));
+            if (bu !== au) return bu - au;
+            return Number(b.updated_at || 0) - Number(a.updated_at || 0);
+          });
+        }
+        return pool
+          .map((it) => {
+            const src = String(it.source || '').toLowerCase();
+            const tv = src === 'movies_tv';
+            const s = Math.max(1, Number(it.tracked_season || 1));
+            const w = Math.max(0, Number(it.watched_episodes || 0));
+            const k = Math.max(0, Number(it.known_episodes || 0));
+            const u = typeof it.unseen_episodes === 'number' ? Math.max(0, it.unseen_episodes) : Math.max(0, k - w);
+            return { title: String(it.title || it.media_id || 'Serie'), tv, s, w, k, u, hasRealNew: u > 0 };
+          })
+          .filter((it) => it.k > 0 && it.u > 0)
+          .slice(0, 4);
+      } catch (_) {
+        return [];
+      }
+    };
+
+    const formatRowSingle = (it) => {
+      if (it.u <= 0) {
+        return it.tv ? `Stagione ${it.s} · In pari (${it.w}/${it.k} visti)` : `In pari (${it.w}/${it.k} visti)`;
+      }
+      const todoWord = it.u === 1 ? 'episodio da vedere' : 'episodi da vedere';
+      if (!prefs.showCounts) {
+        return it.tv ? `Stagione ${it.s} · ${it.u} ${todoWord}` : `${it.u} ${todoWord}`;
+      }
+      return it.tv
+        ? `Stagione ${it.s} · ${it.u} da vedere (${it.w}/${it.k} visti)`
+        : `${it.u} da vedere (${it.w}/${it.k} visti)`;
+    };
+
+    if (mode === 'single') {
+      const realList = await loadRealBookmarkSeries();
+      if (realList.length === 0) {
+        return {
+          ok: false,
+          message: 'Nessun anime o serie TV trovato nei Bookmark (con il filtro attuale). Aggiungine uno prima di provare.',
+        };
+      }
+      const it = realList[0];
+      const shown = showNativeEpisodeNotification(`SCENA · ${it.title}`, formatRowSingle(it), '#/bookmarks', { silent });
+      return {
+        ok: shown,
+        message: shown
+          ? `Notifica di prova inviata per "${it.title}" (${it.hasRealNew ? 'nuovi episodi reali rilevati' : 'simulato +1 ep. sul tuo bookmark'}).`
+          : 'Notifiche di sistema non supportate o disattivate su Windows.',
+      };
+    }
+
+    if (mode === 'multi') {
+      const realList = await loadRealBookmarkSeries();
+      if (realList.length === 0) {
+        return {
+          ok: false,
+          message: 'Nessun anime o serie TV trovato nei Bookmark (con il filtro attuale). Aggiungine almeno uno prima di provare.',
+        };
+      }
+      if (prefs.groupMode === 'individual') {
+        let anyShown = false;
+        realList.slice(0, Math.min(3, prefs.maxSeries)).forEach((it) => {
+          if (showNativeEpisodeNotification(`SCENA · ${it.title}`, formatRowSingle(it), '#/bookmarks', { silent })) {
+            anyShown = true;
+          }
+        });
+        return {
+          ok: anyShown,
+          message: anyShown
+            ? `Inviate notifiche separate di prova per ${Math.min(realList.length, Math.min(3, prefs.maxSeries))} serie reali dai tuoi Bookmark.`
+            : 'Notifiche di sistema non supportate o disattivate su Windows.',
+        };
+      }
+      const ordered = [...realList].sort((a, b) => {
+        if ((b.u > 0) !== (a.u > 0)) return b.u > 0 ? 1 : -1;
+        return 0;
+      });
+      const sliced = ordered.slice(0, prefs.maxSeries);
+      const rows = sliced.map((it) => {
+        const prefix = it.tv ? `S${it.s} · ` : '';
+        if (it.u <= 0) {
+          return { left: compactTitle(it.title, 20), right: `${prefix}In pari (${it.w}/${it.k})` };
+        }
+        return {
+          left: compactTitle(it.title, 20),
+          right: prefs.showCounts ? `${prefix}+${it.u} (${it.w}/${it.k})` : `${prefix}${it.u} da vedere`,
+        };
+      });
+      if (ordered.length > prefs.maxSeries) {
+        rows.push({ left: `…e altre ${ordered.length - prefs.maxSeries} serie`, right: 'Bookmark' });
+      }
+      const lines = rows.slice(0, 4).map((r) => `• ${r.left} — ${r.right}`);
+      const baseTitle = `SCENA · Episodi da vedere (${sliced.length} serie)`;
+      const shown = showNativeEpisodeNotification(baseTitle, lines.join('\n'), '#/bookmarks', { silent });
+      return {
+        ok: shown,
+        message: shown
+          ? `Notifica multi-serie inviata con ${Math.min(realList.length, prefs.maxSeries)}/${realList.length} serie reali dai tuoi Bookmark.`
+          : 'Notifiche di sistema non supportate o disattivate su Windows.',
+      };
+    }
+
+    const res = await checkBookmarksAndNotify({ forceCheck: true, ignoreCache: true });
     if (res.notified > 0) {
-      return { ok: true, message: `Inviata notifica per ${res.notified} nuovi episodi di serie/anime in corso.` };
+      return { ok: true, message: `Rilevati nuovi episodi reali! Inviata notifica per ${res.notified} serie/anime.` };
     }
     const shown = showNativeEpisodeNotification(
-      'SCENA · Notifiche episodi attive',
-      'Quando esce un nuovo episodio di una serie TV o di un anime in corso, riceverai una notifica qui in basso a destra!',
-      '#/bookmarks'
+      'SCENA · Nessun nuovo episodio al momento',
+      'Controllo completato sui tuoi Bookmark: sei già in pari con tutti gli episodi usciti.',
+      '#/bookmarks',
+      { silent }
     );
     return {
       ok: shown,
       message: shown
-        ? 'Notifica di prova inviata in basso a destra.'
+        ? 'Controllo completato: nessun nuovo episodio reale nei Bookmark al momento.'
         : 'Notifiche di sistema non supportate o disattivate su Windows.',
     };
   });
@@ -2528,6 +2815,20 @@ function registerIpc() {
     return true;
   });
 
+  ipcMain.handle('scena:get-native-window-handle', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return { ok: false, hwnd: 0, dpr: 1 };
+    }
+    try {
+      const buf = mainWindow.getNativeWindowHandle();
+      const hwnd = buf.length >= 8 ? Number(buf.readBigUInt64LE(0)) : buf.readUInt32LE(0);
+      const disp = screen.getDisplayMatching(mainWindow.getBounds());
+      return { ok: true, hwnd, dpr: disp?.scaleFactor || 1 };
+    } catch (_) {
+      return { ok: false, hwnd: 0, dpr: 1 };
+    }
+  });
+
   ipcMain.handle('scena:set-window-fullscreen', (_ev, fsFlag) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setFullScreen(Boolean(fsFlag));
@@ -2602,7 +2903,7 @@ function registerIpc() {
       return { ok: false, blockedByWatchParty: false, message: 'Nessun aggiornamento scaricato pronto per l’installazione.' };
     }
     try { await closeYouTubePipWindow(true); } catch (_) { }
-    if (releaseNotifyTimer) { clearInterval(releaseNotifyTimer); releaseNotifyTimer = null; }
+    if (releaseNotifyTimer) { clearTimeout(releaseNotifyTimer); releaseNotifyTimer = null; }
     if (coreUpdateTimer) { clearInterval(coreUpdateTimer); coreUpdateTimer = null; }
     cleanupRemoteControlState();
     if (controlServer) { try { controlServer.close(); } catch (_) { } controlServer = null; }
@@ -2648,31 +2949,36 @@ if (gotTheLock) {
     startBackend()
       .then(() => {
         if (STARTED_IN_BACKGROUND) {
-          setTimeout(() => {
-            checkBookmarksAndNotify({ forceCheck: true })
-              .finally(() => {
+          // Avvio silenzioso all'accensione del PC: nessuna finestra visibile, controllo immediato e permanenza in background
+          setTimeout(async () => {
+            try {
+              await checkBookmarksAndNotify({ forceCheck: false, isStartup: true });
+              await checkBookmarksAndNotify({ forceCheck: true, isStartup: true });
+            } catch (_) { }
+            const prefs = await getNotificationPreferences();
+            if (prefs.enabled && prefs.keepBackground) {
+              scheduleNextBackgroundEpisodeCheck();
+            } else if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+              backgroundExitTimer = setTimeout(() => {
                 if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
-                  backgroundExitTimer = setTimeout(() => {
-                    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
-                      app.quit();
-                    }
-                  }, 25_000);
+                  app.quit();
                 }
-              });
-          }, 2500);
+              }, 25_000);
+            }
+          }, 400);
         } else {
-          // Controllo reale all'avvio dell'app (solo serie TV / anime in corso con nuovi episodi)
+          // 1) Notifica istantanea (0ms) se ci sono già nuovi episodi noti nei Bookmark
+          checkBookmarksAndNotify({ forceCheck: false, isStartup: true }).catch(() => { });
+          // 2) Controllo online immediato (300ms) per intercettare subito eventuali uscite appena pubblicate
           setTimeout(() => {
-            checkBookmarksAndNotify({ forceCheck: true }).catch(() => { });
-          }, 5000);
+            checkBookmarksAndNotify({ forceCheck: true, isStartup: true }).catch(() => { });
+          }, 300);
           if (process.platform === 'win32' && !findFfmpegBinary()) {
             setTimeout(() => {
               ensureFfmpegBinary().catch(() => { });
             }, 12000);
           }
-          releaseNotifyTimer = setInterval(() => {
-            checkBookmarksAndNotify({ forceCheck: false }).catch(() => { });
-          }, 3 * 60 * 1000);
+          scheduleNextBackgroundEpisodeCheck();
         }
       })
       .catch(() => { });
@@ -2692,7 +2998,7 @@ app.on('before-quit', () => {
     backgroundExitTimer = null;
   }
   if (releaseNotifyTimer) {
-    clearInterval(releaseNotifyTimer);
+    clearTimeout(releaseNotifyTimer);
     releaseNotifyTimer = null;
   }
   if (coreUpdateTimer) {

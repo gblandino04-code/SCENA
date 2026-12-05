@@ -96,9 +96,11 @@ class BookmarkManager:
         sc_client: Any,
         au_client: Any,
         on_update: Optional[Callable[[Dict[str, Any]], None]] = None,
+        twitch_client: Any = None,
     ) -> None:
         self._sc_ref = sc_client
         self._au_ref = au_client
+        self._tw_ref = twitch_client
         self._on_update = on_update
         self._lock = threading.RLock()
         self._items: Dict[str, Dict[str, Any]] = {}
@@ -106,6 +108,8 @@ class BookmarkManager:
         self._checking: bool = False
         self._last_zero_backfill_ts: float = 0.0
         self._zero_backfill_running: bool = False
+        self._twitch_status_cache: Dict[str, Dict[str, Any]] = {}
+        self._twitch_status_ts: float = 0.0
         self._stop_ev = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._load()
@@ -117,6 +121,10 @@ class BookmarkManager:
     @property
     def _au(self) -> Any:
         return self._au_ref() if callable(self._au_ref) else self._au_ref
+
+    @property
+    def _tw(self) -> Any:
+        return self._tw_ref() if callable(self._tw_ref) else self._tw_ref
 
     def _load(self) -> None:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -440,40 +448,99 @@ class BookmarkManager:
 
         threading.Thread(target=_worker, daemon=True, name="scena-bm-zero-backfill").start()
 
+    def _enrich_twitch_bookmarks(self, items: List[Dict[str, Any]], force: bool = False) -> None:
+        tw_logins: List[str] = []
+        for it in items:
+            if str(it.get("source") or "").lower() != "twitch":
+                continue
+            extra = it.get("extra") if isinstance(it.get("extra"), dict) else {}
+            if extra.get("vodId"):
+                continue
+            lg = str(it.get("media_id") or it.get("slug") or "").strip().lower()
+            if lg:
+                tw_logins.append(lg)
+        tw_logins = list(dict.fromkeys(tw_logins))
+        if not tw_logins:
+            return
+
+        now = time.time()
+        missing = [lg for lg in tw_logins if lg not in self._twitch_status_cache]
+        if force or missing or (now - self._twitch_status_ts) > 30.0:
+            tw = self._tw
+            if tw is not None and hasattr(tw, "get_channels_bookmark_info"):
+                try:
+                    fetched = tw.get_channels_bookmark_info(tw_logins) or {}
+                    if isinstance(fetched, dict) and fetched:
+                        self._twitch_status_cache.update(fetched)
+                        self._twitch_status_ts = now
+                except Exception:
+                    pass
+
+        for it in items:
+            if str(it.get("source") or "").lower() != "twitch":
+                continue
+            extra = it.get("extra") if isinstance(it.get("extra"), dict) else {}
+            if extra.get("vodId"):
+                continue
+            lg = str(it.get("media_id") or it.get("slug") or "").strip().lower()
+            info = self._twitch_status_cache.get(lg)
+            if not isinstance(info, dict):
+                continue
+            avatar = str(info.get("avatar_url") or "").strip()
+            if avatar:
+                it["twitch_avatar_url"] = avatar
+            it["twitch_display_name"] = str(info.get("display_name") or it.get("title") or lg)
+            it["twitch_is_live"] = bool(info.get("is_live", False))
+            it["twitch_viewers"] = int(info.get("viewers") or 0)
+            it["twitch_stream_title"] = str(info.get("stream_title") or "")
+            it["twitch_category"] = str(info.get("category") or "")
+            it["twitch_started_at"] = str(info.get("started_at") or "")
+
+    @staticmethod
+    def _is_offline_twitch_streamer(item: Dict[str, Any]) -> bool:
+        if str(item.get("source") or "").lower() != "twitch":
+            return False
+        extra = item.get("extra") if isinstance(item.get("extra"), dict) else {}
+        if extra.get("vodId"):
+            return False
+        return not bool(item.get("twitch_is_live", False))
+
     def list_all(self) -> Dict[str, Any]:
         self._maybe_backfill_zero_known()
         with self._lock:
             self._normalize_pin_orders_locked()
-            items = [
-                self._ensure_episode_fields(dict(x))
-                for x in sorted(
-                    self._items.values(),
-                    key=lambda x: (
-                        (0, int(x.get("pin_order") or 999999), int(x.get("created_at") or 0), 0)
-                        if bool(x.get("pinned"))
-                        else (
-                            1,
-                            0 if bool(x.get("notify_new_release")) else 1,
-                            0 if bool(x.get("has_new_release")) else 1,
-                            -int(x.get("updated_at") or x.get("created_at") or 0),
-                        )
-                    ),
-                )
-            ]
+            items = [self._ensure_episode_fields(dict(x)) for x in self._items.values()]
             new_count = sum(
                 1 for x in items if x.get("notify_new_release") and x.get("watched_state") != "watched"
             )
             watched_count = sum(1 for x in items if x.get("watched_state") == "watched")
-            return {
-                "ok": True,
-                "items": items,
-                "new_releases_count": new_count,
-                "notify_releases_count": new_count,
-                "watched_count": watched_count,
-                "in_progress_count": len(items) - watched_count,
-                "last_check_ts": self._last_check_ts,
-                "checking": self._checking,
-            }
+        self._enrich_twitch_bookmarks(items)
+        items.sort(
+            key=lambda x: (
+                (2, 0 if bool(x.get("pinned")) else 1, int(x.get("pin_order") or 999999), -int(x.get("updated_at") or x.get("created_at") or 0))
+                if self._is_offline_twitch_streamer(x)
+                else (
+                    (0, int(x.get("pin_order") or 999999), int(x.get("created_at") or 0), 0)
+                    if bool(x.get("pinned"))
+                    else (
+                        1,
+                        0 if bool(x.get("notify_new_release")) else 1,
+                        0 if bool(x.get("has_new_release")) else 1,
+                        -int(x.get("updated_at") or x.get("created_at") or 0),
+                    )
+                )
+            )
+        )
+        return {
+            "ok": True,
+            "items": items,
+            "new_releases_count": new_count,
+            "notify_releases_count": new_count,
+            "watched_count": watched_count,
+            "in_progress_count": len(items) - watched_count,
+            "last_check_ts": self._last_check_ts,
+            "checking": self._checking,
+        }
 
     def upsert(self, data: Dict[str, Any]) -> Dict[str, Any]:
         source = str(data.get("source") or "").strip().lower()
@@ -1201,6 +1268,48 @@ class BookmarkManager:
                     self._ensure_episode_fields(cur)
         except Exception:
             pass
+
+    def simulate_new_episode(self, bm_id: str = "", delta: int = 1) -> Dict[str, Any]:
+        """Simula l'uscita di nuovi episodi su un bookmark anime/TV per testare a comando le notifiche."""
+        now = int(time.time())
+        target_id = str(bm_id or "").strip()
+        step = max(0, int(delta if delta is not None else 1))
+        chosen_title = ""
+        with self._lock:
+            target = self._items.get(target_id) if target_id else None
+            if target is None:
+                for it in self._items.values():
+                    src = str(it.get("source") or "").lower()
+                    cat = str(it.get("category") or "").lower()
+                    if src == "anime" or cat in ("anime", "tv"):
+                        target = it
+                        target_id = str(it.get("id") or "")
+                        break
+            if target is None:
+                return {"ok": False, "error": "Nessun bookmark anime o serie TV trovato da simulare."}
+            cur = self._ensure_episode_fields(target)
+            w = max(0, int(cur.get("watched_episodes") or 0))
+            k = max(w, int(cur.get("known_episodes") or 0)) + step
+            if k <= w:
+                k = w + 1
+            unseen = max(1, k - w)
+            s_num = max(1, int(cur.get("tracked_season") or 1))
+            cur["known_episodes"] = k
+            cur["unseen_episodes"] = unseen
+            cur["watched_state"] = "in_progress"
+            cur["has_new_release"] = True
+            cur["notify_new_release"] = True
+            cur["release_badge"] = self._format_release_badge(
+                unseen, s_num, int(cur.get("known_seasons") or 0)
+            )
+            cur["updated_at"] = now
+            self._items[target_id] = cur
+            chosen_title = str(cur.get("title") or target_id)
+            self._save()
+        res = self.list_all()
+        res["simulated_id"] = target_id
+        res["simulated_title"] = chosen_title
+        return res
 
     def check_releases(self) -> Dict[str, Any]:
         with self._lock:

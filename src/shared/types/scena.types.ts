@@ -326,6 +326,10 @@ export interface ITwitchStreamPlayback {
   title?: string;
   game?: string;
   viewers?: number;
+  avatar_url?: string;
+  tags?: string[];
+  is_verified?: boolean;
+  started_at?: string;
   stream_type: 'hls';
   is_live: boolean;
   quality: string;
@@ -339,10 +343,35 @@ export interface ITwixySettings {
   stream_mode: 'proxy_first' | 'direct_embed' | 'xtra_direct';
   default_quality: string;
   ad_stripper_enabled: boolean;
+  turbo_level: 0 | 1 | 2;
+  player_engine: 'hls' | 'mpv';
   chat_show_timestamps: boolean;
   chat_show_badges: boolean;
   chat_enable_third_party_emotes: boolean;
   chat_font_size: number;
+}
+
+export interface ITwitchChannelReward {
+  id: string;
+  title: string;
+  prompt: string;
+  cost: number;
+  background_color: string;
+  is_paused: boolean;
+  is_in_stock: boolean;
+  is_user_input_required: boolean;
+  image_url: string;
+}
+
+export interface ITwitchChannelPoints {
+  ok: true;
+  authenticated: boolean;
+  channel: string;
+  channel_id: string;
+  balance: number;
+  points_name: string;
+  claim_id: string;
+  rewards: ITwitchChannelReward[];
 }
 
 export interface ITwitchChatSegment {
@@ -792,6 +821,13 @@ export interface IBookmarkItem {
   release_badge: string;
   pinned?: boolean;
   pin_order?: number;
+  twitch_avatar_url?: string;
+  twitch_display_name?: string;
+  twitch_is_live?: boolean;
+  twitch_viewers?: number;
+  twitch_stream_title?: string;
+  twitch_category?: string;
+  twitch_started_at?: string;
   extra: Record<string, unknown>;
   created_at: number;
   updated_at: number;
@@ -843,6 +879,10 @@ export interface IWatchPartyState {
   is_leader: boolean;
   room_code: string;
   invite_token: string;
+  short_code?: string;
+  short_code_expires_at?: number;
+  room_mode?: 'open' | 'private';
+  pending_knocks?: Array<{ id: string; nick: string; ts: number }>;
   topic: string;
   broker: string;
   transport: string;
@@ -969,6 +1009,15 @@ export interface ISettingsData {
   store_catalog_url?: string;
   store_channel?: 'stable' | 'beta';
   bookmarks_check_interval_min: number;
+  notify_enabled?: boolean;
+  notify_on_app_open?: boolean;
+  notify_keep_background?: boolean;
+  notify_sound?: boolean;
+  notify_group_mode?: 'grouped' | 'individual';
+  notify_max_series?: number;
+  notify_show_counts?: boolean;
+  notify_types?: 'all' | 'anime' | 'tv';
+  notify_selected_ids?: string[];
   history_enabled?: Record<string, boolean>;
 }
 
@@ -1135,6 +1184,7 @@ export interface IScenaElectronBridge {
   openPath?: (filePath: string) => Promise<boolean>;
   setNativeTheme: (theme: ScenaTheme) => Promise<boolean>;
   notifyRendererReady?: () => Promise<boolean>;
+  getNativeWindowHandle?: () => Promise<{ ok: boolean; hwnd: number; dpr: number }>;
   setWindowFullscreen?: (fs: boolean) => Promise<boolean>;
   consumeDeepLink?: () => Promise<string | null>;
   onDeepLink?: (cb: (url: string) => void) => () => void;
@@ -1147,7 +1197,7 @@ export interface IScenaElectronBridge {
   isPortable?: () => Promise<{ portable: boolean; dataDir: string }>;
   getStartupNotify?: () => Promise<{ ok: boolean; openAtLogin: boolean; supported: boolean; portable?: boolean }>;
   setStartupNotify?: (enabled: boolean) => Promise<{ ok: boolean; openAtLogin?: boolean; message?: string }>;
-  testEpisodeNotification?: () => Promise<{ ok: boolean; message?: string }>;
+  testEpisodeNotification?: (opts?: { mode?: 'auto' | 'single' | 'multi' }) => Promise<{ ok: boolean; message?: string }>;
   checkCoreUpdate?: () => Promise<{ ok: boolean; state?: ICoreUpdateStatus; message?: string }>;
   downloadCoreUpdate?: () => Promise<{ ok: boolean; state?: ICoreUpdateStatus; message?: string }>;
   installCoreUpdate?: () => Promise<{ ok: boolean; blockedByWatchParty?: boolean; message?: string }>;

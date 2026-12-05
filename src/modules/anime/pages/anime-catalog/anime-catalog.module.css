@@ -768,3 +768,41 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+
+/* Riga sezioni: navigazione a tab con sottolineatura */
+.tabsRow {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border-subtle-color);
+  scrollbar-width: none;
+}
+
+.tabsRow::-webkit-scrollbar {
+  display: none;
+}
+
+.tabBtn {
+  flex: none;
+  height: 38px;
+  padding: 0 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--secondary-text-color);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.tabBtn:hover {
+  color: var(--primary-text-color);
+}
+
+.tabBtnActive {
+  color: var(--primary-text-color);
+  border-bottom-color: var(--primary-color);
+  font-weight: 600;
+}

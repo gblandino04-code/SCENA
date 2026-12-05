@@ -295,6 +295,7 @@ class ScenaBackendServer:
         self.bookmarks = BookmarkManager(
             lambda: self.module_manager.get_adapter("movies_tv"),
             lambda: self.module_manager.get_adapter("anime"),
+            twitch_client=lambda: self.module_manager.get_adapter("twitch"),
         )
         self.wp_session = ScenaWatchPartySession(on_event=self._broadcast_wp_event)
         self.cast_manager = CastManager(self.base_url, self.secret_token)
@@ -508,6 +509,15 @@ class ScenaBackendServer:
             "store_catalog_url": cfg.get("store_catalog_url", ""),
             "store_channel": cfg.get("store_channel", "stable"),
             "bookmarks_check_interval_min": cfg.get("bookmarks_check_interval_min", 15),
+            "notify_enabled": bool(cfg.get("notify_enabled", True)),
+            "notify_on_app_open": bool(cfg.get("notify_on_app_open", True)),
+            "notify_keep_background": bool(cfg.get("notify_keep_background", True)),
+            "notify_sound": bool(cfg.get("notify_sound", True)),
+            "notify_group_mode": cfg.get("notify_group_mode", "grouped") if cfg.get("notify_group_mode") in ("grouped", "individual") else "grouped",
+            "notify_max_series": max(1, min(4, int(cfg.get("notify_max_series", 4) or 4))),
+            "notify_show_counts": bool(cfg.get("notify_show_counts", True)),
+            "notify_types": cfg.get("notify_types", "all") if cfg.get("notify_types") in ("all", "anime", "tv") else "all",
+            "notify_selected_ids": [str(x).strip() for x in (cfg.get("notify_selected_ids") or []) if str(x).strip()][:4],
             "history_enabled": self.watch_history.get_enabled_map(),
         }
 
@@ -763,13 +773,19 @@ class ScenaBackendServer:
                         ch = (qs.get("channel") or [""])[0]
                         qual = (qs.get("quality") or [""])[0]
                         info = app.twitch_adapter.extract_live_stream(ch, preferred_quality=qual)
-                        cb = f"&_ch={urllib.parse.quote(ch)}&_ts={int(time.time() * 1000)}"
-                        info["playback_url"] = app._build_hls_proxy_url(
-                            info["upstream_url"],
-                            referer=info.get("referer", ""),
-                            origin=info.get("origin", ""),
-                            live_edge=True,
-                        ) + cb
+                        up_url = str(info.get("upstream_url") or "")
+                        ts_ms = int(time.time() * 1000)
+                        cb = f"&_ch={urllib.parse.quote(ch)}&_ts={ts_ms}"
+                        if up_url.startswith(("http://127.0.0.1:", "http://localhost:")):
+                            sep = "&" if "?" in up_url else "?"
+                            info["playback_url"] = f"{up_url}{sep}_ch={urllib.parse.quote(ch)}&_ts={ts_ms}"
+                        else:
+                            info["playback_url"] = app._build_hls_proxy_url(
+                                up_url,
+                                referer=info.get("referer", ""),
+                                origin=info.get("origin", ""),
+                                live_edge=True,
+                            ) + cb
                         if info.get("backup_upstream_url"):
                             info["backup_playback_url"] = app._build_hls_proxy_url(
                                 info["backup_upstream_url"],
@@ -805,6 +821,11 @@ class ScenaBackendServer:
                     if path == "/api/v1/twitch/live-extras":
                         ch = (qs.get("channel") or [""])[0]
                         self._send_json(200, app.twitch_chat.get_live_extras(ch))
+                        return
+
+                    if path == "/api/v1/twitch/points":
+                        ch = (qs.get("channel") or [""])[0]
+                        self._send_json(200, app.twitch_adapter.get_channel_points(ch))
                         return
 
                     if path == "/api/v1/twitch/clip/status":
@@ -1009,7 +1030,8 @@ class ScenaBackendServer:
                             if is_m3u8 and up.status_code == 200:
                                 text = up.text
                                 if "#EXTM3U" in text:
-                                    if live_edge:
+                                    is_local_adstripper = "127.0.0.1" in target_url or "localhost" in target_url
+                                    if live_edge and not is_local_adstripper:
                                         text = _trim_live_m3u8_tail(text, keep_segments=8)
                                     rewritten = rewrite_m3u8_for_proxy(
                                         text, target_url, app.media_base_url(), app.secret_token, ref, orig
@@ -1486,6 +1508,86 @@ class ScenaBackendServer:
                         self._send_json(200, app.twitch_adapter.create_clip(ch, title=title, duration_sec=dur))
                         return
 
+                    if path == "/api/v1/twitch/mpv/launch":
+                        ch = str(body.get("channel") or "")
+                        qual = str(body.get("quality") or "")
+                        self._send_json(
+                            200,
+                            app.twitch_adapter.launch_mpv_live(
+                                ch,
+                                preferred_quality=qual,
+                                parent_hwnd=int(body.get("parent_hwnd") or 0),
+                                x=int(body.get("x") or 0),
+                                y=int(body.get("y") or 0),
+                                width=int(body.get("width") or 0),
+                                height=int(body.get("height") or 0),
+                                volume=int(body.get("volume") if body.get("volume") is not None else 100),
+                                muted=bool(body.get("muted", False)),
+                                stream_url=str(body.get("stream_url") or ""),
+                                display_name=str(body.get("display_name") or ""),
+                                paused=bool(body.get("paused", False)),
+                            ),
+                        )
+                        return
+
+                    if path == "/api/v1/twitch/mpv/bounds":
+                        self._send_json(
+                            200,
+                            app.twitch_adapter.set_mpv_bounds(
+                                x=int(body.get("x") or 0),
+                                y=int(body.get("y") or 0),
+                                width=int(body.get("width") or 0),
+                                height=int(body.get("height") or 0),
+                                visible=bool(body.get("visible", True)),
+                            ),
+                        )
+                        return
+
+                    if path == "/api/v1/twitch/mpv/pip":
+                        self._send_json(
+                            200,
+                            app.twitch_adapter.set_mpv_pip(
+                                enabled=bool(body.get("enabled", False)),
+                                width=int(body.get("width") or 448),
+                                height=int(body.get("height") or 252),
+                                title=str(body.get("title") or ""),
+                            ),
+                        )
+                        return
+
+                    if path == "/api/v1/twitch/mpv/command":
+                        self._send_json(
+                            200,
+                            app.twitch_adapter.mpv_command(
+                                action=str(body.get("action") or ""),
+                                value=body.get("value"),
+                            ),
+                        )
+                        return
+
+                    if path == "/api/v1/twitch/mpv/stop":
+                        self._send_json(200, app.twitch_adapter.stop_mpv())
+                        return
+
+                    if path == "/api/v1/twitch/points/claim":
+                        cid = str(body.get("channel_id") or "")
+                        cl_id = str(body.get("claim_id") or "")
+                        self._send_json(200, app.twitch_adapter.claim_channel_points_bonus(cid, cl_id))
+                        return
+
+                    if path == "/api/v1/twitch/points/redeem":
+                        self._send_json(
+                            200,
+                            app.twitch_adapter.redeem_channel_reward(
+                                channel_id=str(body.get("channel_id") or ""),
+                                reward_id=str(body.get("reward_id") or ""),
+                                title=str(body.get("title") or ""),
+                                cost=int(body.get("cost") or 0),
+                                text_input=str(body.get("text_input") or ""),
+                            ),
+                        )
+                        return
+
                     # --- Settings ---
                     if path == "/api/v1/settings":
                         cfg = load_local_config()
@@ -1529,6 +1631,25 @@ class ScenaBackendServer:
                                 cfg["watch_party_custom_broker"] = str(raw_cb or "").strip()
                         if "bookmarks_check_interval_min" in body:
                             cfg["bookmarks_check_interval_min"] = max(5, int(body["bookmarks_check_interval_min"] or 15))
+                        if "notify_enabled" in body:
+                            cfg["notify_enabled"] = bool(body["notify_enabled"])
+                        if "notify_on_app_open" in body:
+                            cfg["notify_on_app_open"] = bool(body["notify_on_app_open"])
+                        if "notify_keep_background" in body:
+                            cfg["notify_keep_background"] = bool(body["notify_keep_background"])
+                        if "notify_sound" in body:
+                            cfg["notify_sound"] = bool(body["notify_sound"])
+                        if "notify_group_mode" in body and body["notify_group_mode"] in ("grouped", "individual"):
+                            cfg["notify_group_mode"] = body["notify_group_mode"]
+                        if "notify_max_series" in body:
+                            cfg["notify_max_series"] = max(1, min(4, int(body["notify_max_series"] or 4)))
+                        if "notify_show_counts" in body:
+                            cfg["notify_show_counts"] = bool(body["notify_show_counts"])
+                        if "notify_types" in body and body["notify_types"] in ("all", "anime", "tv"):
+                            cfg["notify_types"] = body["notify_types"]
+                        if "notify_selected_ids" in body and isinstance(body["notify_selected_ids"], list):
+                            cleaned_ids = list(dict.fromkeys(str(x).strip() for x in body["notify_selected_ids"] if str(x).strip()))[:4]
+                            cfg["notify_selected_ids"] = cleaned_ids
                         if "history_enabled" in body and isinstance(body["history_enabled"], dict):
                             cur_he = dict(app.watch_history.get_enabled_map())
                             for k, v in body["history_enabled"].items():
@@ -1565,6 +1686,16 @@ class ScenaBackendServer:
 
                     if path == "/api/v1/bookmarks/check":
                         self._send_json(200, app.bookmarks.check_releases())
+                        return
+
+                    if path == "/api/v1/bookmarks/simulate-release":
+                        self._send_json(
+                            200,
+                            app.bookmarks.simulate_new_episode(
+                                bm_id=str(body.get("id") or ""),
+                                delta=int(body.get("delta") if body.get("delta") is not None else 1),
+                            ),
+                        )
                         return
 
                     if path == "/api/v1/bookmarks/mark-seen":
@@ -1637,7 +1768,25 @@ class ScenaBackendServer:
 
                     # --- WatchParty ---
                     if path == "/api/v1/watchparty/create":
-                        st = app.wp_session.create_room(nickname=str(body.get("nickname") or "Leader"))
+                        st = app.wp_session.create_room(
+                            nickname=str(body.get("nickname") or "Leader"),
+                            room_mode=str(body.get("room_mode") or "open"),
+                        )
+                        self._send_json(200, st)
+                        return
+
+                    if path == "/api/v1/watchparty/knock/approve":
+                        st = app.wp_session.approve_knock(str(body.get("knock_id") or ""))
+                        self._send_json(200, st)
+                        return
+
+                    if path == "/api/v1/watchparty/knock/reject":
+                        st = app.wp_session.reject_knock(str(body.get("knock_id") or ""))
+                        self._send_json(200, st)
+                        return
+
+                    if path == "/api/v1/watchparty/short-code/regenerate":
+                        st = app.wp_session.regenerate_short_code()
                         self._send_json(200, st)
                         return
                     if path == "/api/v1/watchparty/join":

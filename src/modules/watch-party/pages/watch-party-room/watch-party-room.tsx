@@ -1,7 +1,7 @@
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { Check, Copy, Download, Link2, LogOut, MessageSquare, Play, RefreshCw, Send, Users } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { useSettings } from '@/modules/settings';
+import { useSettings, useSettingsMutations } from '@/modules/settings';
 import { useStoreActions, useStoreOverview } from '@/modules/store';
 import { useWatchPartyActions, useWatchPartyState } from '../../hooks/useWatchParty';
 import { useWatchPartyUiStore } from '../../stores/watchParty.store';
@@ -13,9 +13,11 @@ export function WatchPartyPage() {
   const navigate = useNavigate();
   const { data: state } = useWatchPartyState();
   const { data: settingsData } = useSettings();
+  const { updateSettings } = useSettingsMutations();
+  const lastSavedNickRef = useRef<string>('');
   const { data: storeOverview } = useStoreOverview();
   const { installModule } = useStoreActions();
-  const { createRoom, joinRoom, leaveRoom, reconnectRoom, requestSync, sendChat } = useWatchPartyActions();
+  const { createRoom, joinRoom, leaveRoom, reconnectRoom, requestSync, sendChat, approveKnock, rejectKnock, regenerateShortCode } = useWatchPartyActions();
 
   const nicknameDraft = useWatchPartyUiStore((s) => s.nicknameDraft);
   const inviteDraft = useWatchPartyUiStore((s) => s.inviteDraft);
@@ -25,8 +27,28 @@ export function WatchPartyPage() {
   const setCopiedInvite = useWatchPartyUiStore((s) => s.setCopiedInvite);
   const [chatInput, setChatInput] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
+  const [roomMode, setRoomMode] = useState<'open' | 'private'>('open');
 
   const isInRoom = Boolean(state && state.room_code && state.status !== 'disconnected');
+  const savedNick = String(settingsData?.settings?.watch_party_nickname || '').trim();
+
+  // Sincronizza automaticamente il nickname salvato dalle Impostazioni al menu WatchParty
+  useEffect(() => {
+    if (!savedNick) return;
+    if (savedNick !== lastSavedNickRef.current) {
+      lastSavedNickRef.current = savedNick;
+      setNicknameDraft(savedNick);
+    }
+  }, [savedNick, setNicknameDraft]);
+
+  const persistNicknameIfChanged = (rawNick: string) => {
+    const clean = rawNick.trim().slice(0, 32);
+    if (!clean) return;
+    if (clean !== lastSavedNickRef.current) {
+      lastSavedNickRef.current = clean;
+      updateSettings.mutate({ watch_party_nickname: clean });
+    }
+  };
 
   const handleSendChat = (e: FormEvent) => {
     e.preventDefault();
@@ -38,24 +60,29 @@ export function WatchPartyPage() {
 
   const handleCreate = (e: FormEvent) => {
     e.preventDefault();
-    createRoom.mutate(nicknameDraft.trim() || 'Leader');
+    const nick = nicknameDraft.trim() || savedNick || 'Leader';
+    persistNicknameIfChanged(nick);
+    createRoom.mutate({ nickname: nick, roomMode });
   };
 
   const handleJoin = (e: FormEvent) => {
     e.preventDefault();
     if (!inviteDraft.trim()) return;
+    const nick = nicknameDraft.trim() || savedNick || 'Partecipante';
+    persistNicknameIfChanged(nick);
     joinRoom.mutate({
       invite: inviteDraft.trim(),
-      nickname: nicknameDraft.trim() || 'Partecipante',
+      nickname: nick,
     });
   };
 
   const handleCopyInvite = async () => {
-    if (!state?.invite_token) return;
+    const codeToCopy = state?.short_code || '';
+    if (!codeToCopy) return;
     if (window.scena?.copyText) {
-      await window.scena.copyText(state.invite_token);
+      await window.scena.copyText(codeToCopy);
     } else if (navigator.clipboard) {
-      await navigator.clipboard.writeText(state.invite_token);
+      await navigator.clipboard.writeText(codeToCopy);
     }
     setCopiedInvite(true);
     window.setTimeout(() => setCopiedInvite(false), 1800);
@@ -138,7 +165,7 @@ export function WatchPartyPage() {
                   className="sc-btn-secondary"
                   onClick={() => {
                     const nick = state.peers.find((p) => p.is_leader)?.nick || nicknameDraft.trim() || 'Leader';
-                    createRoom.mutate(nick);
+                    createRoom.mutate({ nickname: nick, roomMode: state.room_mode || roomMode });
                   }}
                   disabled={createRoom.isPending}
                 >
@@ -171,21 +198,83 @@ export function WatchPartyPage() {
           ) : null}
 
           <div className={styles.field}>
-            <span className={styles.label}>Codice invito completo (condividi con gli amici)</span>
+            <span className={styles.label}>
+              {state.short_code
+                ? `Codice stanza (${state.room_mode === 'private' ? 'Privata · Knock-Knock' : 'Aperta'} · valido 10 min)`
+                : 'Stanza WatchParty cifrata E2E'}
+            </span>
             <div className={styles.inviteBox}>
-              <span className={styles.inviteValue}>{state.invite_token}</span>
-              <button type="button" className="sc-btn-primary" onClick={handleCopyInvite}>
-                {copiedInvite ? <Check size={15} /> : <Copy size={15} />}
-                {copiedInvite ? 'Copiato' : 'Copia invito'}
-              </button>
-              {state.is_leader ? (
-                <button type="button" className="sc-btn-secondary" onClick={handleCopyLink}>
-                  {copiedLink ? <Check size={15} /> : <Link2 size={15} />}
-                  {copiedLink ? 'Link copiato' : 'Copia link'}
+              <span
+                className={styles.inviteValue}
+                style={{
+                  fontSize: state.short_code ? 22 : undefined,
+                  fontWeight: 700,
+                  letterSpacing: state.short_code ? '0.18em' : undefined,
+                }}
+              >
+                {state.short_code
+                  ? `${state.short_code.slice(0, 3)} ${state.short_code.slice(3)}`
+                  : 'Connesso tramite invito'}
+              </span>
+              {state.short_code ? (
+                <button type="button" className="sc-btn-primary" onClick={handleCopyInvite}>
+                  {copiedInvite ? <Check size={15} /> : <Copy size={15} />}
+                  {copiedInvite ? 'Copiato' : 'Copia codice'}
                 </button>
+              ) : null}
+              {state.is_leader ? (
+                <>
+                  <button
+                    type="button"
+                    className="sc-btn-secondary"
+                    disabled={regenerateShortCode.isPending}
+                    onClick={() => regenerateShortCode.mutate()}
+                    title="Genera un nuovo codice a 6 cifre valido altri 10 minuti senza chiudere la stanza"
+                  >
+                    <RefreshCw size={15} />
+                    Rigenera
+                  </button>
+                  <button type="button" className="sc-btn-secondary" onClick={handleCopyLink}>
+                    {copiedLink ? <Check size={15} /> : <Link2 size={15} />}
+                    {copiedLink ? 'Link copiato' : 'Copia link'}
+                  </button>
+                </>
               ) : null}
             </div>
           </div>
+
+          {state.is_leader && state.pending_knocks && state.pending_knocks.length > 0 ? (
+            <div className={styles.field}>
+              <span className={styles.label}>Richieste di ingresso (Knock-Knock)</span>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {state.pending_knocks.map((k) => (
+                  <div key={k.id} className={styles.peerItem} style={{ justifyContent: 'space-between' }}>
+                    <span className={styles.peerName}>
+                      <strong>{k.nick}</strong> vuole entrare nella stanza
+                    </span>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button
+                        type="button"
+                        className="sc-btn-primary"
+                        disabled={approveKnock.isPending}
+                        onClick={() => approveKnock.mutate(k.id)}
+                      >
+                        Accetta
+                      </button>
+                      <button
+                        type="button"
+                        className="sc-btn-secondary"
+                        disabled={rejectKnock.isPending}
+                        onClick={() => rejectKnock.mutate(k.id)}
+                      >
+                        Rifiuta
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
 
           {state.current_media?.source && state.current_media?.media_id ? (() => {
             const mediaCheck = checkWatchPartyMediaAccess(state.current_media, storeOverview);
@@ -303,10 +392,30 @@ export function WatchPartyPage() {
                 className={styles.input}
                 value={nicknameDraft}
                 onChange={(e) => setNicknameDraft(e.target.value)}
+                onBlur={(e) => persistNicknameIfChanged(e.target.value)}
                 maxLength={32}
                 placeholder="Es. Marco"
               />
             </label>
+            <div className={styles.field}>
+              <span className={styles.label}>Modalità accesso stanza</span>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className={roomMode === 'open' ? 'sc-btn-primary' : 'sc-btn-secondary'}
+                  onClick={() => setRoomMode('open')}
+                >
+                  Aperta (accesso con codice)
+                </button>
+                <button
+                  type="button"
+                  className={roomMode === 'private' ? 'sc-btn-primary' : 'sc-btn-secondary'}
+                  onClick={() => setRoomMode('private')}
+                >
+                  Privata (Knock-Knock)
+                </button>
+              </div>
+            </div>
             <button type="submit" className="sc-btn-primary" disabled={createRoom.isPending}>
               <Users size={15} />
               {createRoom.isPending ? 'Connessione al broker…' : 'Crea stanza'}
@@ -316,16 +425,16 @@ export function WatchPartyPage() {
           <form className={`ft-card ${styles.card}`} onSubmit={handleJoin}>
             <h2>Entra in stanza</h2>
             <p className={styles.subtitle}>
-              Incolla il codice invito completo ricevuto dal Leader (`SCN-XXXX-...&lt;pubkey&gt;`).
+              Inserisci il codice a 6 cifre del Leader oppure incolla un link invito completo.
             </p>
             <label className={styles.field}>
-              <span className={styles.label}>Codice invito</span>
+              <span className={styles.label}>Codice stanza (6 cifre) o link invito</span>
               <input
                 type="text"
                 className={styles.input}
                 value={inviteDraft}
                 onChange={(e) => setInviteDraft(e.target.value)}
-                placeholder="SCN-XXXX-XXXX-XXXX-XXXX.PUBKEY"
+                placeholder="Es. 482 917 oppure link invito"
                 required
               />
             </label>
@@ -336,12 +445,13 @@ export function WatchPartyPage() {
                 className={styles.input}
                 value={nicknameDraft}
                 onChange={(e) => setNicknameDraft(e.target.value)}
+                onBlur={(e) => persistNicknameIfChanged(e.target.value)}
                 maxLength={32}
                 placeholder="Es. Giulia"
               />
             </label>
             <button type="submit" className="sc-btn-primary" disabled={joinRoom.isPending || !inviteDraft.trim()}>
-              {joinRoom.isPending ? 'Accesso in corso…' : 'Entra in stanza'}
+              {joinRoom.isPending ? 'Connessione / attesa approvazione…' : 'Entra in stanza'}
             </button>
           </form>
         </div>
