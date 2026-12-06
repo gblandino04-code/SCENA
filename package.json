@@ -24,6 +24,9 @@
         "test:e2e": "electron tests/test_electron_phase1.js"
     },
     "dependencies": {
+        "@capacitor/android": "^9.1.0",
+        "@capacitor/cli": "^9.1.0",
+        "@capacitor/core": "^9.1.0",
         "@tanstack/react-query": "^5.108.4",
         "electron-updater": "^6.8.11",
         "hls.js": "^1.5.20",

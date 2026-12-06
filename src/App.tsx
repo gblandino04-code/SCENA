@@ -67,7 +67,7 @@ function ScenaWorkspace() {
       res = await window.scena.getBackendInfo();
     } else if (capBridge?.getBackendInfo) {
       setStartupProgress('Avvio motore Python su Android (Chaquopy)…', 35);
-      for (let attempt = 0; attempt < 40; attempt += 1) {
+      for (let attempt = 0; attempt < 120; attempt += 1) {
         try {
           const info = await capBridge.getBackendInfo();
           if (info?.baseUrl && info?.token) {
@@ -87,7 +87,7 @@ function ScenaWorkspace() {
         } catch {
           // Attende inizializzazione plugin Capacitor
         }
-        setStartupProgress('Avvio motore Python su Android…', Math.min(78, 35 + attempt));
+        setStartupProgress('Avvio motore Python su Android (primo avvio fino a 60s)…', Math.min(78, 35 + Math.floor(attempt / 3)));
         await new Promise((r) => window.setTimeout(r, 500));
       }
       if (!res) {

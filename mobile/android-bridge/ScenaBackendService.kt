@@ -24,7 +24,15 @@ class ScenaBackendService : Service() {
     companion object {
         const val CHANNEL_ID = "scena_backend_channel"
         const val NOTIF_ID = 2101
-        @Volatile var backendPort: Int = 18765
+        @Volatile var backendPort: Int = pickFreePort()
+
+        private fun pickFreePort(): Int {
+            return try {
+                java.net.ServerSocket(0, 0, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            } catch (_: Exception) {
+                18765
+            }
+        }
         @Volatile var backendToken: String = UUID.randomUUID().toString().replace("-", "")
         @Volatile var isRunning: Boolean = false
     }

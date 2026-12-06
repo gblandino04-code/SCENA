@@ -59,7 +59,6 @@ chaquopy {
             install "urllib3>=2.2.0"
             install "certifi>=2024.0.0"
             install "tzdata>=2024.1"
-            install "pycryptodomex>=3.20.0"
             install "cryptography>=42.0.0"
         }
     }
@@ -114,13 +113,23 @@ def install_kotlin_bridge() -> None:
         if "ScenaBridgePlugin.class" not in txt:
             patched = (
                 "package com.scena.app;\n\n"
+                "import android.Manifest;\n"
+                "import android.content.pm.PackageManager;\n"
+                "import android.os.Build;\n"
                 "import android.os.Bundle;\n"
+                "import androidx.core.app.ActivityCompat;\n"
+                "import androidx.core.content.ContextCompat;\n"
                 "import com.getcapacitor.BridgeActivity;\n\n"
                 "public class MainActivity extends BridgeActivity {\n"
                 "    @Override\n"
                 "    public void onCreate(Bundle savedInstanceState) {\n"
                 "        registerPlugin(ScenaBridgePlugin.class);\n"
                 "        super.onCreate(savedInstanceState);\n"
+                "        if (Build.VERSION.SDK_INT >= 33) {\n"
+                "            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {\n"
+                "                ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1001);\n"
+                "            }\n"
+                "        }\n"
                 "    }\n"
                 "}\n"
             )
