@@ -72,7 +72,7 @@ def patch_app_gradle() -> None:
     if "abiFilters" not in txt:
         txt = txt.replace(
             "defaultConfig {",
-            'defaultConfig {\n        ndk { abiFilters "arm64-v8a", "armeabi-v7a" }',
+            'defaultConfig {\n        ndk { abiFilters "arm64-v8a" }',
             1,
         )
     if "kotlinOptions" not in txt:
@@ -193,3 +193,5 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
