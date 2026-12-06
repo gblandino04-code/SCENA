@@ -1,4 +1,4 @@
-﻿"""Configura automaticamente il progetto Android generato da `npx cap add android`:
+"""Configura automaticamente il progetto Android generato da `npx cap add android`:
 - Fissa Gradle 8.11.1 + AGP 8.7.3 + Kotlin 2.0.21 (compatibili con Chaquopy 16.0.0)
 - Aggiunge il plugin Chaquopy (Python 3.12 + pip packages) in android/build.gradle e android/app/build.gradle
 - Configura AndroidManifest.xml (permessi Android 14+ mediaPlayback, MulticastLock, cleartext 127.0.0.1, ScenaBackendService)
@@ -32,6 +32,17 @@ def patch_gradle_wrapper() -> None:
     )
     fp.write_text(txt, encoding="utf-8")
     print(f"OK {fp} -> Gradle 8.11.1")
+
+
+def patch_variables_gradle() -> None:
+    fp = ANDROID_DIR / "variables.gradle"
+    if not fp.is_file():
+        return
+    txt = fp.read_text(encoding="utf-8")
+    txt = re.sub(r"compileSdkVersion\s*=\s*\d+", "compileSdkVersion = 35", txt)
+    txt = re.sub(r"targetSdkVersion\s*=\s*\d+", "targetSdkVersion = 35", txt)
+    fp.write_text(txt, encoding="utf-8")
+    print(f"OK {fp} -> compileSdk/targetSdk = 35")
 
 
 def patch_root_gradle() -> None:
@@ -182,6 +193,7 @@ def sync_python_sources() -> None:
 
 def main() -> int:
     patch_gradle_wrapper()
+    patch_variables_gradle()
     patch_root_gradle()
     patch_app_gradle()
     patch_manifest()
