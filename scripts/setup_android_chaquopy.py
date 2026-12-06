@@ -1,4 +1,4 @@
-"""Configura automaticamente il progetto Android generato da `npx cap add android`:
+﻿"""Configura automaticamente il progetto Android generato da `npx cap add android`:
 - Aggiunge il plugin Chaquopy (Python 3.12 + pip packages) in android/build.gradle e android/app/build.gradle
 - Configura AndroidManifest.xml (permessi Android 14+ mediaPlayback, MulticastLock, cleartext 127.0.0.1, ScenaBackendService)
 - Copia ScenaBackendService.kt e ScenaBridgePlugin.kt + registra il plugin in MainActivity
@@ -40,7 +40,7 @@ def patch_app_gradle() -> None:
     if "com.chaquo.python" not in txt:
         txt = txt.replace(
             "apply plugin: 'com.android.application'",
-            "apply plugin: 'com.android.application'\napply plugin: 'org.jetbrains.kotlin.android'\napply plugin: 'com.chaquo.python'",
+            "apply plugin: 'com.android.application'\napply plugin: 'com.chaquo.python'",
             1,
         )
     if "abiFilters" not in txt:
@@ -161,3 +161,5 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
