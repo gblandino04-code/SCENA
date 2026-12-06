@@ -1,7 +1,8 @@
 """Configura automaticamente il progetto Android generato da `npx cap add android`:
-- Fissa Gradle 8.11.1 + AGP 8.7.3 + Kotlin 2.0.21 (compatibili con Chaquopy 16.0.0)
-- Aggiunge il plugin Chaquopy (Python 3.12 + pip packages) in android/build.gradle e android/app/build.gradle
-- Configura AndroidManifest.xml (permessi Android 14+ mediaPlayback, MulticastLock, cleartext 127.0.0.1, ScenaBackendService)
+- Fissa Gradle 8.11.1 + AGP 8.7.3 + Kotlin 2.0.21 + Java 21 (compatibili con Capacitor 7 e Chaquopy 16.0.0)
+- Imposta minSdk 24, compileSdk 35, targetSdk 35 in android/variables.gradle
+- Aggiunge Chaquopy (Python 3.12 + arm64-v8a + dipendenze pip)
+- Configura AndroidManifest.xml (Android 14+ mediaPlayback, MulticastLock, cleartext 127.0.0.1)
 - Copia ScenaBackendService.kt e ScenaBridgePlugin.kt + registra il plugin in MainActivity
 - Copia backend/ e modules_src/ in android/app/src/main/python/
 """
@@ -39,10 +40,11 @@ def patch_variables_gradle() -> None:
     if not fp.is_file():
         return
     txt = fp.read_text(encoding="utf-8")
+    txt = re.sub(r"minSdkVersion\s*=\s*\d+", "minSdkVersion = 24", txt)
     txt = re.sub(r"compileSdkVersion\s*=\s*\d+", "compileSdkVersion = 35", txt)
     txt = re.sub(r"targetSdkVersion\s*=\s*\d+", "targetSdkVersion = 35", txt)
     fp.write_text(txt, encoding="utf-8")
-    print(f"OK {fp} -> compileSdk/targetSdk = 35")
+    print(f"OK {fp} -> minSdk=24, compileSdk/targetSdk=35")
 
 
 def patch_root_gradle() -> None:
@@ -86,10 +88,10 @@ def patch_app_gradle() -> None:
             'defaultConfig {\n        ndk { abiFilters "arm64-v8a" }',
             1,
         )
-    if "kotlinOptions" not in txt:
+    if "compileOptions" not in txt:
         txt = txt.replace(
             "android {",
-            "android {\n    kotlinOptions { jvmTarget = '17' }",
+            "android {\n    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_21\n        targetCompatibility JavaVersion.VERSION_21\n    }\n    kotlinOptions {\n        jvmTarget = '21'\n    }",
             1,
         )
     if "chaquopy {" not in txt:
@@ -205,5 +207,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-
-
