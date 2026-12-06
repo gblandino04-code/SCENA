@@ -1,8 +1,9 @@
 ﻿"""Configura automaticamente il progetto Android generato da `npx cap add android`:
+- Fissa Gradle 8.11.1 + AGP 8.7.3 + Kotlin 2.0.21 (compatibili con Chaquopy 16.0.0)
 - Aggiunge il plugin Chaquopy (Python 3.12 + pip packages) in android/build.gradle e android/app/build.gradle
 - Configura AndroidManifest.xml (permessi Android 14+ mediaPlayback, MulticastLock, cleartext 127.0.0.1, ScenaBackendService)
 - Copia ScenaBackendService.kt e ScenaBridgePlugin.kt + registra il plugin in MainActivity
-- Copia backend/, modules_src/ e vendor/twixy/ in android/app/src/main/python/
+- Copia backend/ e modules_src/ in android/app/src/main/python/
 """
 
 from __future__ import annotations
@@ -19,19 +20,44 @@ JAVA_PKG_DIR = APP_DIR / "src" / "main" / "java" / "com" / "scena" / "app"
 PY_SRC_DIR = APP_DIR / "src" / "main" / "python"
 
 
+def patch_gradle_wrapper() -> None:
+    fp = ANDROID_DIR / "gradle" / "wrapper" / "gradle-wrapper.properties"
+    if not fp.is_file():
+        raise RuntimeError(f"Non trovato: {fp}")
+    txt = fp.read_text(encoding="utf-8")
+    txt = re.sub(
+        r"distributionUrl=.*",
+        r"distributionUrl=https\://services.gradle.org/distributions/gradle-8.11.1-all.zip",
+        txt,
+    )
+    fp.write_text(txt, encoding="utf-8")
+    print(f"OK {fp} -> Gradle 8.11.1")
+
+
 def patch_root_gradle() -> None:
     fp = ANDROID_DIR / "build.gradle"
     if not fp.is_file():
         raise RuntimeError(f"Non trovato: {fp}. Esegui prima `npx cap add android`.")
     txt = fp.read_text(encoding="utf-8")
+    txt = re.sub(
+        r"com\.android\.tools\.build:gradle:[^'\"]+",
+        "com.android.tools.build:gradle:8.7.3",
+        txt,
+    )
+    if "org.jetbrains.kotlin:kotlin-gradle-plugin" not in txt:
+        txt = txt.replace(
+            "dependencies {",
+            'dependencies {\n        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.0.21"',
+            1,
+        )
     if "com.chaquo.python" not in txt:
         txt = txt.replace(
             "dependencies {",
             'dependencies {\n        classpath "com.chaquo.python:gradle:16.0.0"',
             1,
         )
-        fp.write_text(txt, encoding="utf-8")
-    print(f"OK {fp}")
+    fp.write_text(txt, encoding="utf-8")
+    print(f"OK {fp} -> AGP 8.7.3 + Kotlin 2.0.21 + Chaquopy 16.0.0")
 
 
 def patch_app_gradle() -> None:
@@ -40,13 +66,19 @@ def patch_app_gradle() -> None:
     if "com.chaquo.python" not in txt:
         txt = txt.replace(
             "apply plugin: 'com.android.application'",
-            "apply plugin: 'com.android.application'\napply plugin: 'com.chaquo.python'",
+            "apply plugin: 'com.android.application'\napply plugin: 'org.jetbrains.kotlin.android'\napply plugin: 'com.chaquo.python'",
             1,
         )
     if "abiFilters" not in txt:
         txt = txt.replace(
             "defaultConfig {",
             'defaultConfig {\n        ndk { abiFilters "arm64-v8a", "armeabi-v7a" }',
+            1,
+        )
+    if "kotlinOptions" not in txt:
+        txt = txt.replace(
+            "android {",
+            "android {\n    kotlinOptions { jvmTarget = '17' }",
             1,
         )
     if "chaquopy {" not in txt:
@@ -106,7 +138,6 @@ def install_kotlin_bridge() -> None:
             shutil.copy2(src, JAVA_PKG_DIR / name)
             print(f"OK copied {name}")
 
-    # Registra ScenaBridgePlugin in MainActivity.java (generato da Capacitor)
     ma_java = JAVA_PKG_DIR / "MainActivity.java"
     if ma_java.is_file():
         txt = ma_java.read_text(encoding="utf-8")
@@ -150,6 +181,7 @@ def sync_python_sources() -> None:
 
 
 def main() -> int:
+    patch_gradle_wrapper()
     patch_root_gradle()
     patch_app_gradle()
     patch_manifest()
@@ -161,5 +193,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-
-
