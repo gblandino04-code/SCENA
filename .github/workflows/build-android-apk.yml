@@ -1,0 +1,66 @@
+name: Build SCENA Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'src/**'
+      - 'backend/**'
+      - 'modules_src/**'
+      - 'mobile/**'
+      - 'scripts/setup_android_chaquopy.py'
+      - 'capacitor.config.ts'
+      - '.github/workflows/build-android-apk.yml'
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout SCENA
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install npm deps & Capacitor
+        run: |
+          npm ci
+          npm install @capacitor/core @capacitor/cli @capacitor/android
+
+      - name: Build React/Vite frontend
+        run: npm run build
+
+      - name: Init / Sync Capacitor Android
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Configure Chaquopy, Android 14+ Foreground Service & Bridge
+        run: python3 scripts/setup_android_chaquopy.py
+
+      - name: Build Debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug
+
+      - name: Upload SCENA Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SCENA-Android-APK
+          path: android/app/build/outputs/apk/debug/*.apk

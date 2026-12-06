@@ -1,0 +1,154 @@
+"""Configura automaticamente il progetto Android generato da `npx cap add android`:
+- Aggiunge il plugin Chaquopy (Python 3.12 + pip packages) in android/build.gradle e android/app/build.gradle
+- Configura AndroidManifest.xml (permessi Android 14+ mediaPlayback, MulticastLock, cleartext 127.0.0.1, ScenaBackendService)
+- Copia ScenaBackendService.kt e ScenaBridgePlugin.kt + registra il plugin in MainActivity
+- Copia backend/, modules_src/ e vendor/twixy/ in android/app/src/main/python/
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+ANDROID_DIR = ROOT / "android"
+APP_DIR = ANDROID_DIR / "app"
+JAVA_PKG_DIR = APP_DIR / "src" / "main" / "java" / "com" / "scena" / "app"
+PY_SRC_DIR = APP_DIR / "src" / "main" / "python"
+
+
+def patch_root_gradle() -> None:
+    fp = ANDROID_DIR / "build.gradle"
+    if not fp.is_file():
+        raise RuntimeError(f"Non trovato: {fp}. Esegui prima `npx cap add android`.")
+    txt = fp.read_text(encoding="utf-8")
+    if "com.chaquo.python" not in txt:
+        txt = txt.replace(
+            "dependencies {",
+            'dependencies {\n        classpath "com.chaquo.python:gradle:16.0.0"',
+            1,
+        )
+        fp.write_text(txt, encoding="utf-8")
+    print(f"OK {fp}")
+
+
+def patch_app_gradle() -> None:
+    fp = APP_DIR / "build.gradle"
+    txt = fp.read_text(encoding="utf-8")
+    if "com.chaquo.python" not in txt:
+        txt = txt.replace(
+            "apply plugin: 'com.android.application'",
+            "apply plugin: 'com.android.application'\napply plugin: 'org.jetbrains.kotlin.android'\napply plugin: 'com.chaquo.python'",
+            1,
+        )
+    if "abiFilters" not in txt:
+        txt = txt.replace(
+            "defaultConfig {",
+            'defaultConfig {\n        ndk { abiFilters "arm64-v8a", "armeabi-v7a" }',
+            1,
+        )
+    if "chaquopy {" not in txt:
+        chaquo_block = """
+chaquopy {
+    defaultConfig {
+        version = "3.12"
+        pip {
+            install "requests>=2.32.0"
+            install "urllib3>=2.2.0"
+            install "certifi>=2024.0.0"
+            install "tzdata>=2024.1"
+            install "pycryptodomex>=3.20.0"
+            install "cryptography>=42.0.0"
+        }
+    }
+}
+"""
+        txt = txt + "\n" + chaquo_block
+    fp.write_text(txt, encoding="utf-8")
+    print(f"OK {fp}")
+
+
+def patch_manifest() -> None:
+    fp = APP_DIR / "src" / "main" / "AndroidManifest.xml"
+    txt = fp.read_text(encoding="utf-8")
+    perms = [
+        '<uses-permission android:name="android.permission.INTERNET" />',
+        '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
+        '<uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />',
+        '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
+        '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />',
+        '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+    ]
+    for p in perms:
+        if p not in txt:
+            txt = txt.replace("<application", f"    {p}\n    <application", 1)
+    if "usesCleartextTraffic" not in txt:
+        txt = txt.replace("<application", '<application android:usesCleartextTraffic="true"', 1)
+    if "ScenaBackendService" not in txt:
+        svc = (
+            '        <service\n'
+            '            android:name=".ScenaBackendService"\n'
+            '            android:exported="false"\n'
+            '            android:foregroundServiceType="mediaPlayback" />\n'
+            '    </application>'
+        )
+        txt = txt.replace("</application>", svc, 1)
+    fp.write_text(txt, encoding="utf-8")
+    print(f"OK {fp}")
+
+
+def install_kotlin_bridge() -> None:
+    JAVA_PKG_DIR.mkdir(parents=True, exist_ok=True)
+    for name in ("ScenaBackendService.kt", "ScenaBridgePlugin.kt"):
+        src = ROOT / "mobile" / "android-bridge" / name
+        if src.is_file():
+            shutil.copy2(src, JAVA_PKG_DIR / name)
+            print(f"OK copied {name}")
+
+    # Registra ScenaBridgePlugin in MainActivity.java (generato da Capacitor)
+    ma_java = JAVA_PKG_DIR / "MainActivity.java"
+    if ma_java.is_file():
+        txt = ma_java.read_text(encoding="utf-8")
+        if "ScenaBridgePlugin.class" not in txt:
+            patched = (
+                "package com.scena.app;\n\n"
+                "import android.os.Bundle;\n"
+                "import com.getcapacitor.BridgeActivity;\n\n"
+                "public class MainActivity extends BridgeActivity {\n"
+                "    @Override\n"
+                "    public void onCreate(Bundle savedInstanceState) {\n"
+                "        registerPlugin(ScenaBridgePlugin.class);\n"
+                "        super.onCreate(savedInstanceState);\n"
+                "    }\n"
+                "}\n"
+            )
+            ma_java.write_text(patched, encoding="utf-8")
+            print(f"OK registered ScenaBridgePlugin in {ma_java}")
+
+
+def sync_python_sources() -> None:
+    PY_SRC_DIR.mkdir(parents=True, exist_ok=True)
+    for rel in ("backend", "modules_src"):
+        src = ROOT / rel
+        dst = PY_SRC_DIR / rel
+        if src.is_dir():
+            if dst.exists():
+                shutil.rmtree(dst)
+            shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.exe", "*.dll"))
+            print(f"OK synced {rel} -> {dst}")
+
+
+def main() -> int:
+    patch_root_gradle()
+    patch_app_gradle()
+    patch_manifest()
+    install_kotlin_bridge()
+    sync_python_sources()
+    print("SCENA Android Chaquopy setup COMPLETATO.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

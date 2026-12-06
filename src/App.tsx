@@ -51,12 +51,54 @@ function ScenaWorkspace() {
     setBackendError(null);
     setStartupProgress('Avvio servizi locali SCENA…', 20);
 
-    if (!window.scena?.getBackendInfo) {
-      setBackendError('Bridge Electron non trovato. Avvia SCENA tramite Electron (`npm start`).');
+    const capBridge = (window as unknown as {
+      Capacitor?: {
+        Plugins?: {
+          ScenaBridge?: {
+            getBackendInfo?: () => Promise<{ ok?: boolean; baseUrl?: string; token?: string; ready?: boolean; message?: string }>;
+          };
+        };
+      };
+    }).Capacitor?.Plugins?.ScenaBridge;
+
+    let res: { ok: boolean; baseUrl: string; token: string; message?: string } | null = null;
+
+    if (window.scena?.getBackendInfo) {
+      res = await window.scena.getBackendInfo();
+    } else if (capBridge?.getBackendInfo) {
+      setStartupProgress('Avvio motore Python su Android (Chaquopy)…', 35);
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        try {
+          const info = await capBridge.getBackendInfo();
+          if (info?.baseUrl && info?.token) {
+            // Verifica che il server HTTP locale 127.0.0.1 risponda prima di procedere
+            try {
+              const health = await fetch(`${info.baseUrl.replace(/\/+$/, '')}/api/v1/health`, {
+                headers: { 'X-Scena-Token': info.token },
+              });
+              if (health.ok) {
+                res = { ok: true, baseUrl: info.baseUrl, token: info.token };
+                break;
+              }
+            } catch {
+              // Backend ancora in avvio
+            }
+          }
+        } catch {
+          // Attende inizializzazione plugin Capacitor
+        }
+        setStartupProgress('Avvio motore Python su Android…', Math.min(78, 35 + attempt));
+        await new Promise((r) => window.setTimeout(r, 500));
+      }
+      if (!res) {
+        setBackendError('Timeout avvio backend Python su Android (Chaquopy).');
+        return;
+      }
+    } else {
+      setBackendError('Bridge Electron o Android (Capacitor) non trovato.');
       return;
     }
 
-    const res = await window.scena.getBackendInfo();
     if (!res.ok) {
       setBackendError(res.message || 'Errore avvio backend Python.');
       return;
