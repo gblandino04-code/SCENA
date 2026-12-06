@@ -55,7 +55,17 @@ function ScenaWorkspace() {
       Capacitor?: {
         Plugins?: {
           ScenaBridge?: {
-            getBackendInfo?: () => Promise<{ ok?: boolean; baseUrl?: string; token?: string; ready?: boolean; message?: string }>;
+            getBackendInfo?: () => Promise<{
+              ok?: boolean;
+              baseUrl?: string;
+              port?: number;
+              token?: string;
+              python?: string;
+              ready?: boolean;
+              error?: string;
+              message?: string;
+            }>;
+            restartBackend?: () => Promise<{ ok?: boolean }>;
           };
         };
       };
@@ -67,39 +77,58 @@ function ScenaWorkspace() {
       res = await window.scena.getBackendInfo();
     } else if (capBridge?.getBackendInfo) {
       setStartupProgress('Avvio motore Python su Android (Chaquopy)…', 35);
+      try {
+        const pre = await capBridge.getBackendInfo();
+        if (pre?.error && capBridge.restartBackend) {
+          await capBridge.restartBackend();
+        }
+      } catch { }
+
+      let lastDiag = '';
       for (let attempt = 0; attempt < 120; attempt += 1) {
         try {
           const info = await capBridge.getBackendInfo();
-          if (info?.baseUrl && info?.token) {
+          if (info?.error) {
+            setBackendError(`Errore backend Python: ${info.error}`);
+            return;
+          }
+          if (info?.ready && info?.baseUrl && info?.token) {
             // Verifica che il server HTTP locale 127.0.0.1 risponda prima di procedere
             try {
               const health = await fetch(`${info.baseUrl.replace(/\/+$/, '')}/api/v1/health`, {
                 headers: { 'X-Scena-Token': info.token },
               });
               if (health.ok) {
-                let parsedPort = 18765;
-                try { parsedPort = Number(new URL(info.baseUrl).port) || 18765; } catch { }
+                let parsedPort = Number(info.port) || 0;
+                if (!parsedPort) {
+                  try { parsedPort = Number(new URL(info.baseUrl).port) || 0; } catch { }
+                }
                 res = {
                   ok: true,
                   baseUrl: info.baseUrl,
                   port: parsedPort,
                   token: info.token,
-                  python: 'chaquopy-3.12',
+                  python: info.python || 'chaquopy-3.12',
                 };
                 break;
               }
-            } catch {
-              // Backend ancora in avvio
+              lastDiag = `HTTP ${health.status} su ${info.baseUrl}/api/v1/health`;
+            } catch (err) {
+              lastDiag = `Fetch fallito su ${info.baseUrl}: ${err instanceof Error ? err.message : String(err)}`;
             }
           }
-        } catch {
-          // Attende inizializzazione plugin Capacitor
+        } catch (err) {
+          lastDiag = `Plugin ScenaBridge: ${err instanceof Error ? err.message : String(err)}`;
         }
         setStartupProgress('Avvio motore Python su Android (primo avvio fino a 60s)…', Math.min(78, 35 + Math.floor(attempt / 3)));
         await new Promise((r) => window.setTimeout(r, 500));
       }
       if (!res) {
-        setBackendError('Timeout avvio backend Python su Android (Chaquopy).');
+        setBackendError(
+          lastDiag
+            ? `Timeout avvio backend Python su Android (${lastDiag}).`
+            : 'Timeout avvio backend Python su Android (Chaquopy).'
+        );
         return;
       }
     } else {

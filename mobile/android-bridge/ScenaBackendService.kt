@@ -10,34 +10,35 @@ import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
+import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import java.io.File
 import java.util.UUID
 import kotlin.concurrent.thread
 
 /**
- * Foreground Service (Android 14+ mediaPlayback compliant) che avvia il backend Python di SCENA
- * su 127.0.0.1 e acquisisce WifiManager.MulticastLock per scoperta TV DLNA/SSDP/mDNS.
+ * Foreground Service (Android 14+ mediaPlayback compliant) che avvia ScenaBackendServer
+ * su 127.0.0.1 con porta effimera reale restituita da start(), percorsi scrivibili in filesDir
+ * e WifiManager.MulticastLock per scoperta TV DLNA/SSDP/mDNS.
  */
 class ScenaBackendService : Service() {
 
     companion object {
+        private const val TAG = "ScenaBackend"
         const val CHANNEL_ID = "scena_backend_channel"
         const val NOTIF_ID = 2101
-        @Volatile var backendPort: Int = pickFreePort()
-
-        private fun pickFreePort(): Int {
-            return try {
-                java.net.ServerSocket(0, 0, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
-            } catch (_: Exception) {
-                18765
-            }
-        }
+        @Volatile var backendPort: Int = 0
         @Volatile var backendToken: String = UUID.randomUUID().toString().replace("-", "")
         @Volatile var isRunning: Boolean = false
+        @Volatile var isReady: Boolean = false
+        @Volatile var lastError: String? = null
+        @Volatile var pythonVersion: String = "3.12"
     }
 
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var serverInstance: PyObject? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -68,25 +69,53 @@ class ScenaBackendService : Service() {
     }
 
     private fun startPythonBackend() {
-        if (isRunning) return
+        if (isRunning || isReady) return
         isRunning = true
+        lastError = null
         thread(name = "scena-python-backend", isDaemon = true) {
             try {
                 if (!Python.isStarted()) {
                     Python.start(AndroidPlatform(applicationContext))
                 }
                 val py = Python.getInstance()
+
+                // Directory scrivibili nella memoria interna dell'app (evita scritture negli asset read-only)
+                val dataDir = File(filesDir, "data").apply { mkdirs() }
+                val modulesDir = File(filesDir, "modules").apply { mkdirs() }
+                val configPath = File(filesDir, "config.local.json")
+
                 val osMod = py.getModule("os")
                 val env = osMod["environ"]
-                env?.callAttr("__setitem__", "SCENA_PORT", backendPort.toString())
-                env?.callAttr("__setitem__", "SCENA_TOKEN", backendToken)
-                env?.callAttr("__setitem__", "SCENA_DATA_DIR", filesDir.absolutePath)
+                env?.callAttr("__setitem__", "SCENA_BACKEND_TOKEN", backendToken)
+                env?.callAttr("__setitem__", "SCENA_DATA_DIR", dataDir.absolutePath)
+                env?.callAttr("__setitem__", "SCENA_MODULES_DIR", modulesDir.absolutePath)
+                env?.callAttr("__setitem__", "SCENA_CONFIG_PATH", configPath.absolutePath)
+                env?.callAttr("__setitem__", "SCENA_CORE_VERSION", "2.1.0")
                 env?.callAttr("__setitem__", "SCENA_MOBILE", "android")
 
                 val serverMod = py.getModule("backend.server")
-                serverMod.callAttr("main")
-            } catch (e: Exception) {
-                e.printStackTrace()
+                val srvCls = serverMod["ScenaBackendServer"]
+                    ?: throw IllegalStateException("ScenaBackendServer non trovato in backend.server")
+                val srv = srvCls.call(backendToken, "127.0.0.1", 0)
+                val actualPort = srv.callAttr("start").toInt()
+                if (actualPort <= 0) {
+                    throw IllegalStateException("Porta backend non valida: $actualPort")
+                }
+
+                serverInstance = srv
+                backendPort = actualPort
+                pythonVersion = try {
+                    srv["python_version"]?.toString() ?: "3.12"
+                } catch (_: Exception) {
+                    "3.12"
+                }
+                isReady = true
+                Log.i(TAG, "SCENA backend avviato su 127.0.0.1:$backendPort (Python $pythonVersion)")
+            } catch (e: Throwable) {
+                val msg = "${e.javaClass.simpleName}: ${e.message ?: e.toString()}"
+                Log.e(TAG, "Errore avvio backend Python", e)
+                lastError = msg
+                isReady = false
                 isRunning = false
             }
         }
@@ -120,7 +149,10 @@ class ScenaBackendService : Service() {
     }
 
     override fun onDestroy() {
+        try { serverInstance?.callAttr("shutdown") } catch (_: Exception) { }
+        serverInstance = null
         try { multicastLock?.release() } catch (_: Exception) { }
+        isReady = false
         isRunning = false
         super.onDestroy()
     }
