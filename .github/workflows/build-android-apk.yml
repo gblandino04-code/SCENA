@@ -10,7 +10,7 @@ on:
       - 'modules_src/**'
       - 'mobile/**'
       - 'scripts/setup_android_chaquopy.py'
-      - 'capacitor.config.ts'
+      - 'capacitor.config.json'
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/build-android-apk.yml'
