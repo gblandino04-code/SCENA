@@ -49,6 +49,7 @@ import {
   useTwitchSearch,
 } from '../../hooks/useTwitch';
 import { type TwitchPrimaryTab, useTwitchUiStore } from '../../stores/twitch.store';
+import { copyToClipboard, openExternalUrl } from '@/shared/utils/platformBridge';
 import styles from './twitch-live.module.css';
 
 const PRIMARY_TABS: Array<{ id: TwitchPrimaryTab; label: string }> = [
@@ -170,17 +171,12 @@ export function TwitchPage() {
 
   const handleCopyAndActivate = async () => {
     if (!deviceFlow) return;
-    try {
-      await window.scena?.copyText(deviceFlow.user_code);
+    if (await copyToClipboard(deviceFlow.user_code)) {
       setCopiedCode(true);
       window.setTimeout(() => setCopiedCode(false), 2500);
-    } catch {}
-    const targetUri = deviceFlow.verification_uri || 'https://www.twitch.tv/activate';
-    if (window.scena?.openExternal) {
-      await window.scena.openExternal(targetUri);
-    } else {
-      window.open(targetUri, '_blank', 'noopener,noreferrer');
     }
+    const targetUri = deviceFlow.verification_uri || 'https://www.twitch.tv/activate';
+    await openExternalUrl(targetUri);
   };
 
   const handleManualTokenSubmit = (e: React.FormEvent) => {

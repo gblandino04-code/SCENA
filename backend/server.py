@@ -36,6 +36,7 @@ from .module_manager import ModuleError, ModuleManager
 from .skip_segments import get_skip_segments
 from .watch_history import WatchHistoryManager
 from .watch_party import ScenaWatchPartySession, parse_custom_broker
+from .youtube_service import YouTubeMobileService
 
 
 def _public_custom_broker(raw: Any) -> Dict[str, Any]:
@@ -291,6 +292,7 @@ class ScenaBackendServer:
         self._proxy_tls = threading.local()
 
         self.module_manager = ModuleManager()
+        self.youtube_mobile = YouTubeMobileService()
         self.watch_history = WatchHistoryManager()
         self.bookmarks = BookmarkManager(
             lambda: self.module_manager.get_adapter("movies_tv"),
@@ -1419,6 +1421,78 @@ class ScenaBackendServer:
                         self._send_json(200, app.cast_manager.discover_devices())
                         return
 
+                    # --- YouTube Mobile / Fallback API (GET) ---
+                    if path == "/api/v1/youtube/recommended-home":
+                        tab = (qs.get("tab") or ["videos"])[0]
+                        cont = (qs.get("continuation") or [""])[0]
+                        self._send_json(200, app.youtube_mobile.get_recommended_home(tab=tab, continuation=cont))
+                        return
+                    if path == "/api/v1/youtube/home":
+                        tab = (qs.get("tab") or ["videos"])[0]
+                        self._send_json(200, app.youtube_mobile.get_home(tab=tab))
+                        return
+                    if path == "/api/v1/youtube/search":
+                        q = (qs.get("q") or [""])[0]
+                        tab = (qs.get("tab") or ["videos"])[0]
+                        self._send_json(200, app.youtube_mobile.search(q, tab=tab))
+                        return
+                    if path == "/api/v1/youtube/channel":
+                        cid = (qs.get("id") or [""])[0]
+                        tab = (qs.get("tab") or ["videos"])[0]
+                        self._send_json(200, app.youtube_mobile.get_channel(cid, tab=tab))
+                        return
+                    if path == "/api/v1/youtube/subscriptions/feed":
+                        tab = (qs.get("tab") or ["videos"])[0]
+                        force = (qs.get("force") or ["0"])[0] == "1"
+                        self._send_json(200, app.youtube_mobile.get_subscriptions_feed(tab=tab, force=force))
+                        return
+                    if path == "/api/v1/youtube/state":
+                        self._send_json(200, app.youtube_mobile.get_state())
+                        return
+                    if path == "/api/v1/youtube/auth/status":
+                        self._send_json(200, app.youtube_mobile.get_auth_status())
+                        return
+                    if path == "/api/v1/youtube/stream":
+                        vid = (qs.get("v") or [""])[0]
+                        res = app.youtube_mobile.get_stream(vid)
+                        m_base = app.media_base_url()
+                        tok = urllib.parse.quote(app.secret_token, safe="")
+                        stype = str(res.get("stream_type") or "")
+                        if stype == "hls" and str(res.get("playback_url") or "").startswith("http"):
+                            u_enc = urllib.parse.quote(str(res["playback_url"]), safe="")
+                            res["playback_url"] = f"{m_base}/api/v1/proxy/hls?url={u_enc}&token={tok}"
+                        elif stype in ("mp4", "split"):
+                            if str(res.get("playback_url") or "").startswith("http"):
+                                u_enc = urllib.parse.quote(str(res["playback_url"]), safe="")
+                                res["playback_url"] = f"{m_base}/api/v1/proxy/media?url={u_enc}&token={tok}"
+                            if str(res.get("audio_url") or "").startswith("http"):
+                                a_enc = urllib.parse.quote(str(res["audio_url"]), safe="")
+                                res["audio_url"] = f"{m_base}/api/v1/proxy/media?url={a_enc}&token={tok}"
+                            proxied_q = []
+                            for q_item in (res.get("qualities") or []):
+                                q_copy = dict(q_item)
+                                if str(q_copy.get("url") or "").startswith("http"):
+                                    q_enc = urllib.parse.quote(str(q_copy["url"]), safe="")
+                                    q_copy["url"] = f"{m_base}/api/v1/proxy/media?url={q_enc}&token={tok}"
+                                proxied_q.append(q_copy)
+                            res["qualities"] = proxied_q
+                        self._send_json(200, res)
+                        return
+                    if path == "/api/v1/youtube/engagement":
+                        vid = (qs.get("v") or [""])[0]
+                        self._send_json(200, app.youtube_mobile.get_video_engagement(vid))
+                        return
+                    if path == "/api/v1/youtube/comments":
+                        vid = (qs.get("v") or [""])[0]
+                        self._send_json(200, app.youtube_mobile.get_comments(vid))
+                        return
+                    if path == "/api/v1/youtube/comments/replies":
+                        vid = (qs.get("v") or [""])[0]
+                        cid = (qs.get("comment_id") or [""])[0]
+                        cont = (qs.get("continuation") or [""])[0]
+                        self._send_json(200, app.youtube_mobile.get_comment_replies(vid, cid, continuation=cont))
+                        return
+
                     self._send_json(404, api_error("NOT_FOUND", f"Endpoint sconosciuto: {path}", retryable=False))
                 except ModuleError as exc:
                     status_code = 404 if exc.code == "MODULE_NOT_INSTALLED" else 400
@@ -1947,6 +2021,74 @@ class ScenaBackendServer:
                                 name=str(body.get("name") or ""),
                                 ip=str(body.get("ip") or ""),
                                 port=int(body.get("port") or 5555),
+                            ),
+                        )
+                        return
+
+                    # --- YouTube Mobile / Fallback API (POST) ---
+                    if path == "/api/v1/youtube/auth/device/start":
+                        self._send_json(200, app.youtube_mobile.start_device_auth())
+                        return
+                    if path == "/api/v1/youtube/auth/device/poll":
+                        self._send_json(200, app.youtube_mobile.poll_device_auth())
+                        return
+                    if path == "/api/v1/youtube/auth/token":
+                        self._send_json(200, app.youtube_mobile.login_with_token(str(body.get("raw_input") or "")))
+                        return
+                    if path == "/api/v1/youtube/auth/logout":
+                        self._send_json(200, app.youtube_mobile.logout())
+                        return
+                    if path == "/api/v1/youtube/subscriptions/sync":
+                        self._send_json(200, app.youtube_mobile.sync_account_subscriptions())
+                        return
+                    if path == "/api/v1/youtube/subscriptions/toggle":
+                        self._send_json(200, app.youtube_mobile.toggle_subscription(body.get("channel") or {}))
+                        return
+                    if path == "/api/v1/youtube/playlists/create":
+                        self._send_json(200, app.youtube_mobile.create_playlist(str(body.get("name") or "")))
+                        return
+                    if path == "/api/v1/youtube/playlists/delete":
+                        self._send_json(200, app.youtube_mobile.delete_playlist(str(body.get("id") or "")))
+                        return
+                    if path == "/api/v1/youtube/playlists/toggle-video":
+                        self._send_json(
+                            200,
+                            app.youtube_mobile.toggle_playlist_video(
+                                str(body.get("playlist_id") or ""),
+                                body.get("video") or {},
+                            ),
+                        )
+                        return
+                    if path == "/api/v1/youtube/history/clear":
+                        self._send_json(200, app.youtube_mobile.clear_history(str(body.get("video_id") or "")))
+                        return
+                    if path == "/api/v1/youtube/settings":
+                        self._send_json(200, app.youtube_mobile.update_settings(body.get("patch") or body or {}))
+                        return
+                    if path == "/api/v1/youtube/rate":
+                        self._send_json(
+                            200,
+                            app.youtube_mobile.rate_video(
+                                str(body.get("video_id") or ""),
+                                str(body.get("rating") or "none"),
+                            ),
+                        )
+                        return
+                    if path == "/api/v1/youtube/comments/post":
+                        self._send_json(
+                            200,
+                            app.youtube_mobile.post_comment(
+                                str(body.get("video_id") or ""),
+                                str(body.get("text") or ""),
+                            ),
+                        )
+                        return
+                    if path == "/api/v1/youtube/playback":
+                        self._send_json(
+                            200,
+                            app.youtube_mobile.report_playback(
+                                str(body.get("video_id") or ""),
+                                int(body.get("pos_sec") or 0),
                             ),
                         )
                         return

@@ -153,71 +153,108 @@ def install_kotlin_bridge() -> None:
 
     ma_java = JAVA_PKG_DIR / "MainActivity.java"
     if ma_java.is_file():
-        txt = ma_java.read_text(encoding="utf-8")
-        if "ScenaBridgePlugin.class" not in txt or "WindowInsetsCompat" not in txt:
-            patched = (
-                "package com.scena.app;\n\n"
-                "import android.Manifest;\n"
-                "import android.content.pm.PackageManager;\n"
-                "import android.graphics.Color;\n"
-                "import android.os.Build;\n"
-                "import android.os.Bundle;\n"
-                "import android.view.View;\n"
-                "import androidx.core.app.ActivityCompat;\n"
-                "import androidx.core.content.ContextCompat;\n"
-                "import androidx.core.graphics.Insets;\n"
-                "import androidx.core.view.ViewCompat;\n"
-                "import androidx.core.view.WindowCompat;\n"
-                "import androidx.core.view.WindowInsetsCompat;\n"
-                "import androidx.core.view.WindowInsetsControllerCompat;\n"
-                "import com.getcapacitor.BridgeActivity;\n\n"
-                "public class MainActivity extends BridgeActivity {\n"
-                "    @Override\n"
-                "    public void onCreate(Bundle savedInstanceState) {\n"
-                "        registerPlugin(ScenaBridgePlugin.class);\n"
-                "        super.onCreate(savedInstanceState);\n"
-                "        View decor = getWindow().getDecorView();\n"
-                "        decor.setBackgroundColor(Color.parseColor(\"#141418\"));\n"
-                "        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), decor);\n"
-                "        if (controller != null) {\n"
-                "            controller.setAppearanceLightStatusBars(false);\n"
-                "            controller.setAppearanceLightNavigationBars(false);\n"
-                "        }\n"
-                "        View content = findViewById(android.R.id.content);\n"
-                "        if (content != null) {\n"
-                "            ViewCompat.setOnApplyWindowInsetsListener(content, (v, windowInsets) -> {\n"
-                "                Insets bars = windowInsets.getInsets(\n"
-                "                    WindowInsetsCompat.Type.systemBars()\n"
-                "                        | WindowInsetsCompat.Type.displayCutout()\n"
-                "                        | WindowInsetsCompat.Type.ime()\n"
-                "                );\n"
-                "                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);\n"
-                "                return WindowInsetsCompat.CONSUMED;\n"
-                "            });\n"
-                "            ViewCompat.requestApplyInsets(content);\n"
-                "        }\n"
-                "        if (Build.VERSION.SDK_INT >= 33) {\n"
-                "            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {\n"
-                "                ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1001);\n"
-                "            }\n"
-                "        }\n"
-                "    }\n"
-                "}\n"
-            )
-            ma_java.write_text(patched, encoding="utf-8")
-            print(f"OK updated MainActivity.java with ScenaBridgePlugin + WindowInsetsCompat")
+        patched = (
+            "package com.scena.app;\n\n"
+            "import android.Manifest;\n"
+            "import android.content.pm.PackageManager;\n"
+            "import android.graphics.Color;\n"
+            "import android.os.Build;\n"
+            "import android.os.Bundle;\n"
+            "import android.view.View;\n"
+            "import android.webkit.WebSettings;\n"
+            "import android.webkit.WebView;\n"
+            "import androidx.activity.OnBackPressedCallback;\n"
+            "import androidx.core.app.ActivityCompat;\n"
+            "import androidx.core.content.ContextCompat;\n"
+            "import androidx.core.graphics.Insets;\n"
+            "import androidx.core.view.ViewCompat;\n"
+            "import androidx.core.view.WindowCompat;\n"
+            "import androidx.core.view.WindowInsetsCompat;\n"
+            "import androidx.core.view.WindowInsetsControllerCompat;\n"
+            "import com.getcapacitor.BridgeActivity;\n\n"
+            "public class MainActivity extends BridgeActivity {\n"
+            "    @Override\n"
+            "    public void onCreate(Bundle savedInstanceState) {\n"
+            "        registerPlugin(ScenaBridgePlugin.class);\n"
+            "        super.onCreate(savedInstanceState);\n"
+            "        View decor = getWindow().getDecorView();\n"
+            "        decor.setBackgroundColor(Color.parseColor(\"#141418\"));\n"
+            "        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), decor);\n"
+            "        if (controller != null) {\n"
+            "            controller.setAppearanceLightStatusBars(false);\n"
+            "            controller.setAppearanceLightNavigationBars(false);\n"
+            "        }\n"
+            "        View content = findViewById(android.R.id.content);\n"
+            "        if (content != null) {\n"
+            "            ViewCompat.setOnApplyWindowInsetsListener(content, (v, windowInsets) -> {\n"
+            "                boolean barsVisible = windowInsets.isVisible(WindowInsetsCompat.Type.statusBars());\n"
+            "                if (!barsVisible) {\n"
+            "                    v.setPadding(0, 0, 0, 0);\n"
+            "                    return WindowInsetsCompat.CONSUMED;\n"
+            "                }\n"
+            "                Insets bars = windowInsets.getInsets(\n"
+            "                    WindowInsetsCompat.Type.systemBars()\n"
+            "                        | WindowInsetsCompat.Type.displayCutout()\n"
+            "                        | WindowInsetsCompat.Type.ime()\n"
+            "                );\n"
+            "                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);\n"
+            "                return WindowInsetsCompat.CONSUMED;\n"
+            "            });\n"
+            "            ViewCompat.requestApplyInsets(content);\n"
+            "        }\n"
+            "        if (getBridge() != null && getBridge().getWebView() != null) {\n"
+            "            WebView wv = getBridge().getWebView();\n"
+            "            WebSettings ws = wv.getSettings();\n"
+            "            ws.setMediaPlaybackRequiresUserGesture(false);\n"
+            "            ws.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);\n"
+            "        }\n"
+            "        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {\n"
+            "            @Override\n"
+            "            public void handleOnBackPressed() {\n"
+            "                WebView wv = (getBridge() != null) ? getBridge().getWebView() : null;\n"
+            "                if (wv == null) {\n"
+            "                    moveTaskToBack(true);\n"
+            "                    return;\n"
+            "                }\n"
+            "                wv.evaluateJavascript(\n"
+            "                    \"(function(){try{return window.__scenaHandleAndroidBack ? String(window.__scenaHandleAndroidBack()) : 'exit';}catch(e){return 'exit';}})()\",\n"
+            "                    val -> {\n"
+            "                        if (val != null && val.contains(\"handled\")) {\n"
+            "                            return;\n"
+            "                        }\n"
+            "                        moveTaskToBack(true);\n"
+            "                    }\n"
+            "                );\n"
+            "            }\n"
+            "        });\n"
+            "        if (Build.VERSION.SDK_INT >= 33) {\n"
+            "            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {\n"
+            "                ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1001);\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
+            "}\n"
+        )
+        ma_java.write_text(patched, encoding="utf-8")
+        print(f"OK updated MainActivity.java with ScenaBridgePlugin + WindowInsetsCompat + Back + Autoplay")
 
 
 def sync_python_sources() -> None:
     PY_SRC_DIR.mkdir(parents=True, exist_ok=True)
-    for rel in ("backend", "modules_src"):
-        src = ROOT / rel
-        dst = PY_SRC_DIR / rel
-        if src.is_dir():
-            if dst.exists():
-                shutil.rmtree(dst)
-            shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.exe", "*.dll"))
-            print(f"OK synced {rel} -> {dst}")
+    # Rimuove eventuali vecchi modules_src copiati in precedenza: su Android i moduli
+    # si scaricano dallo Store in filesDir/modules (evita override stale 1.0.7, errore adapter.py e +80MB di APK).
+    stale_mods = PY_SRC_DIR / "modules_src"
+    if stale_mods.exists():
+        shutil.rmtree(stale_mods)
+        print(f"OK removed stale {stale_mods}")
+
+    src = ROOT / "backend"
+    dst = PY_SRC_DIR / "backend"
+    if src.is_dir():
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.exe", "*.dll"))
+        print(f"OK synced backend -> {dst}")
 
 
 def main() -> int:

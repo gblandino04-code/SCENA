@@ -2,6 +2,7 @@ import { type FormEvent, useEffect, useState } from 'react';
 import { Check, Copy, ExternalLink, KeyRound, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { scenaClient } from '@/shared/api-client/scenaClient';
+import { copyToClipboard, openExternalUrl } from '@/shared/utils/platformBridge';
 import type { IYouTubeDeviceAuthStart } from '@/shared/types/scena.types';
 import { youtubeKeys } from '../hooks/youtubeKeys';
 
@@ -84,32 +85,16 @@ export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeA
 
   const handleCopyAndOpen = async () => {
     if (!flow) return;
-    try {
-      if (window.scena?.copyText) {
-        await window.scena.copyText(flow.user_code);
-      } else if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(flow.user_code);
-      }
+    if (await copyToClipboard(flow.user_code)) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2500);
-    } catch {
-      // ignora
     }
     const targetUrl = flow.verification_url || 'https://www.google.com/device';
-    if (window.scena?.openExternal) {
-      await window.scena.openExternal(targetUrl);
-    } else {
-      window.open(targetUrl, '_blank', 'noopener,noreferrer');
-    }
+    await openExternalUrl(targetUrl);
   };
 
   const handleOpenYouTube = () => {
-    const url = 'https://www.youtube.com';
-    if (window.scena?.openExternal) {
-      void window.scena.openExternal(url);
-    } else {
-      window.open(url, '_blank', 'noopener,noreferrer');
-    }
+    void openExternalUrl('https://www.youtube.com');
   };
 
   const handleManualSubmit = async (e: FormEvent) => {

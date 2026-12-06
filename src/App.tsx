@@ -180,6 +180,34 @@ function ScenaWorkspace() {
     };
   }, [bootstrapBackend, setStartupProgress]);
 
+  useEffect(() => {
+    const w = window as unknown as { __scenaHandleAndroidBack?: () => 'handled' | 'exit' };
+    w.__scenaHandleAndroidBack = () => {
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+        return 'handled';
+      }
+      const shellState = useAppShellStore.getState();
+      if (typeof window !== 'undefined' && window.innerWidth <= 768 && shellState.sidebarExpanded) {
+        shellState.setSidebarExpanded(false);
+        return 'handled';
+      }
+      if (location.pathname !== '/') {
+        const st = window.history.state as { idx?: unknown } | null;
+        if (typeof st?.idx === 'number' && st.idx > 0) {
+          navigate(-1);
+        } else {
+          navigate('/');
+        }
+        return 'handled';
+      }
+      return 'exit';
+    };
+    return () => {
+      delete w.__scenaHandleAndroidBack;
+    };
+  }, [location.pathname, navigate]);
+
   // Pulisci la ricerca contestuale quando si cambia sezione principale (tranne redirect da ricerca in-player)
   useEffect(() => {
     const st = location.state as { preserveSearch?: boolean } | null;

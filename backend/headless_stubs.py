@@ -73,9 +73,93 @@ def install_headless_stubs() -> None:
         except Exception:
             sys.modules["customtkinter"] = _make_stub_module("customtkinter", is_pkg=True)
 
-    # 4) PIL.ImageTk (importato a top-level da emote_engine / vazn_gui, ma non usato da SCENA)
+    # 4) PIL / Pillow (importato a top-level da emote_engine / vazn_gui / xtra_gui_core, ma non usato da SCENA headless/mobile)
+    if "PIL" not in sys.modules:
+        try:
+            import PIL  # type: ignore  # noqa: F401
+        except Exception:
+            pil_pkg = _make_stub_module("PIL", is_pkg=True)
+            sys.modules["PIL"] = pil_pkg
+            for sub in ("Image", "ImageTk", "ImageDraw", "ImageFilter", "ImageSequence"):
+                full = f"PIL.{sub}"
+                sub_mod = _make_stub_module(full)
+                setattr(pil_pkg, sub, sub_mod)
+                sys.modules[full] = sub_mod
+
     if "PIL.ImageTk" not in sys.modules:
         try:
             import PIL.ImageTk  # type: ignore  # noqa: F401
         except Exception:
-            sys.modules["PIL.ImageTk"] = _make_stub_module("PIL.ImageTk")
+            imgtk_mod = _make_stub_module("PIL.ImageTk")
+            sys.modules["PIL.ImageTk"] = imgtk_mod
+            if "PIL" in sys.modules:
+                try:
+                    setattr(sys.modules["PIL"], "ImageTk", imgtk_mod)
+                except Exception:
+                    pass
+
+    # 5) winreg (importato da moduli Windows legacy su Linux/Android)
+    if "winreg" not in sys.modules:
+        try:
+            import winreg  # type: ignore  # noqa: F401
+        except Exception:
+            sys.modules["winreg"] = _make_stub_module("winreg")
+
+    # 6) Cryptodome / Crypto AES shim su cryptography (usato da Sport/VAZN su Android senza wheel pycryptodomex)
+    if "Cryptodome.Cipher.AES" not in sys.modules:
+        try:
+            import Cryptodome.Cipher.AES  # type: ignore  # noqa: F401
+        except Exception:
+            _install_cryptodome_aes_shim()
+
+
+def _install_cryptodome_aes_shim() -> None:
+    """Espone Cryptodome.Cipher.AES e Crypto.Cipher.AES usando cryptography (già incluso nel Core e in Chaquopy)."""
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    except Exception:
+        return
+
+    class _AESCipherWrapper:
+        def __init__(self, key: bytes, mode: int, iv: bytes | None = None) -> None:
+            if mode == 2:  # MODE_CBC
+                if iv is None:
+                    raise ValueError("AES MODE_CBC richiede iv")
+                m = modes.CBC(bytes(iv))
+            elif mode == 1:  # MODE_ECB
+                m = modes.ECB()
+            else:
+                raise NotImplementedError(f"Modalità AES shim non supportata: {mode}")
+            self._cipher = Cipher(algorithms.AES(bytes(key)), m)
+
+        def encrypt(self, data: bytes) -> bytes:
+            enc = self._cipher.encryptor()
+            return enc.update(bytes(data)) + enc.finalize()
+
+        def decrypt(self, data: bytes) -> bytes:
+            dec = self._cipher.decryptor()
+            return dec.update(bytes(data)) + dec.finalize()
+
+    def _aes_new(key: bytes, mode: int, *args: Any, **kwargs: Any) -> _AESCipherWrapper:
+        iv = kwargs.get("iv", kwargs.get("IV"))
+        if iv is None and args:
+            iv = args[0]
+        return _AESCipherWrapper(key, mode, iv=iv)
+
+    for root_name in ("Cryptodome", "Crypto"):
+        root_mod = sys.modules.get(root_name) or types.ModuleType(root_name)
+        root_mod.__path__ = []  # type: ignore[attr-defined]
+        cipher_name = f"{root_name}.Cipher"
+        cipher_mod = sys.modules.get(cipher_name) or types.ModuleType(cipher_name)
+        cipher_mod.__path__ = []  # type: ignore[attr-defined]
+        aes_name = f"{root_name}.Cipher.AES"
+        aes_mod = types.ModuleType(aes_name)
+        aes_mod.MODE_ECB = 1  # type: ignore[attr-defined]
+        aes_mod.MODE_CBC = 2  # type: ignore[attr-defined]
+        aes_mod.block_size = 16  # type: ignore[attr-defined]
+        aes_mod.new = _aes_new  # type: ignore[attr-defined]
+        setattr(cipher_mod, "AES", aes_mod)
+        setattr(root_mod, "Cipher", cipher_mod)
+        sys.modules[root_name] = root_mod
+        sys.modules[cipher_name] = cipher_mod
+        sys.modules[aes_name] = aes_mod

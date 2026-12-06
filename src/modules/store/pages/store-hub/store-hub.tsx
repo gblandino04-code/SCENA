@@ -118,16 +118,18 @@ export function StorePage() {
             {checkUpdates.isPending ? 'Controllo…' : 'Controlla aggiornamenti'}
           </button>
 
-          <button
-            type="button"
-            className="sc-btn-secondary"
-            onClick={handleInstallFromZip}
-            disabled={installZip.isPending}
-            title="Installa un pacchetto .zip firmato (.zip + .zip.sig)"
-          >
-            <FolderArchive size={15} />
-            Installa da file (.zip)
-          </button>
+          {window.scena?.pickModuleZip ? (
+            <button
+              type="button"
+              className="sc-btn-secondary"
+              onClick={handleInstallFromZip}
+              disabled={installZip.isPending}
+              title="Installa un pacchetto .zip firmato (.zip + .zip.sig)"
+            >
+              <FolderArchive size={15} />
+              Installa da file (.zip)
+            </button>
+          ) : null}
         </div>
       </header>
 

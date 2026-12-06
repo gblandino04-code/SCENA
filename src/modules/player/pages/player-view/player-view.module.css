@@ -1892,3 +1892,39 @@
     max-height: 460px;
   }
 }
+
+@media (max-width: 768px) {
+  .page {
+    gap: 10px;
+    padding-bottom: 24px;
+  }
+
+  .playerFrame {
+    border-radius: 8px;
+  }
+
+  .controlsBar {
+    padding: 8px;
+    gap: 6px;
+  }
+
+  .controlsRow {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .controlBtn {
+    min-width: 34px;
+    min-height: 34px;
+  }
+
+  .twixyLayout,
+  .stageLayout {
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .twixySidebar {
+    max-height: 380px;
+  }
+}

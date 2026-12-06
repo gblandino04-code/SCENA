@@ -34,6 +34,7 @@ from .config import (
     load_local_config,
     save_local_config,
 )
+from .headless_stubs import install_headless_stubs
 
 # Chiave pubblica Ed25519 (base64, 32 byte raw) del catalogo ufficiale SCENA.
 # Generabile e aggiornabile via `scripts/release_tools.py keygen`; la chiave privata NON sta mai nel repo.
@@ -376,11 +377,19 @@ class ModuleManager:
             raise ModuleError("NOT_INSTALLED", f"Modulo '{module_id}' non installato.")
 
         use_dev_src = False
-        if not IS_FROZEN and self.modules_dir.resolve() == MODULES_DIR.resolve():
+        is_mobile = bool(os.environ.get("SCENA_MOBILE", "").strip())
+        has_custom_mods_dir = bool(os.environ.get("SCENA_MODULES_DIR", "").strip())
+        if not IS_FROZEN and not is_mobile and not has_custom_mods_dir and self.modules_dir.resolve() == MODULES_DIR.resolve():
             dev_dir = PROJECT_ROOT / "modules_src" / module_id
             if (dev_dir / "manifest.json").is_file():
-                mod_dir = dev_dir
-                use_dev_src = True
+                try:
+                    dev_mf = json.loads((dev_dir / "manifest.json").read_text(encoding="utf-8"))
+                    dev_be = str(((dev_mf or {}).get("entry") or {}).get("backend") or "").strip()
+                    if not dev_be or (dev_dir / dev_be).is_file():
+                        mod_dir = dev_dir
+                        use_dev_src = True
+                except Exception:
+                    pass
 
         mf_path = mod_dir / "manifest.json"
         if not mf_path.is_file():
@@ -394,6 +403,7 @@ class ModuleManager:
         backend_entry = manifest["entry"].get("backend") or ""
         adapter_obj: Any = None
         if backend_entry:
+            install_headless_stubs()
             entry_path = (mod_dir / backend_entry).resolve()
             if not entry_path.is_file():
                 raise ModuleError("ENTRY_NOT_FOUND", f"Entry backend mancante: {backend_entry}")

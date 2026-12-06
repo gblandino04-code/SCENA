@@ -1,4 +1,4 @@
-﻿{
+{
   "appId": "com.scena.app",
   "appName": "SCENA",
   "webDir": "dist",
@@ -7,12 +7,14 @@
     "cleartext": true,
     "allowNavigation": [
       "127.0.0.1",
-      "localhost"
+      "localhost",
+      "*.youtube.com",
+      "*.youtube-nocookie.com"
     ]
   },
   "plugins": {
     "CapacitorHttp": {
-      "enabled": true
+      "enabled": false
     }
   }
 }

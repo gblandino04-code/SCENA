@@ -85,6 +85,7 @@ import type {
   YouTubeRating,
 } from '@/shared/types/scena.types';
 import { formatDuration, getSourceLabel } from '@/shared/utils/format';
+import { setNativeFullscreen, setNativeKeepScreenOn } from '@/shared/utils/platformBridge';
 import { CastModal } from '../../components/CastModal';
 import {
   useAnimeEpisodesForPlayer,
@@ -2131,11 +2132,21 @@ export function PlayerPage() {
     [bumpHud, duration, isWpGuest, streamQuery.data?.durationSec, streamQuery.data?.isLive, streamType, useYouTubeIframe, sendYtBridgeCommand]
   );
 
+  // Mantieni lo schermo acceso su Android mentre il player è attivo
+  useEffect(() => {
+    void setNativeKeepScreenOn(isPlayerRoute);
+    return () => {
+      void setNativeKeepScreenOn(false);
+    };
+  }, [isPlayerRoute]);
+
   // Fullscreen & scorciatoie tastiera (attive solo quando si è sulla pagina /player)
   useEffect(() => {
     const onFsChange = () => {
       hudHoveringControlsRef.current = false;
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      const inFs = Boolean(document.fullscreenElement);
+      setIsFullscreen(inFs);
+      void setNativeFullscreen(inFs, inFs);
       bumpHud();
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2501,11 +2512,14 @@ export function PlayerPage() {
       target.source === 'movies_tv' &&
       (target.mediaType === 'tv' || scDetailQuery.data?.title?.type === 'tv' || Boolean(target.episodeId || target.episodeNumber));
     const resolvedTitle =
-      target.source === 'movies_tv'
-        ? scDetailQuery.data?.title?.name || target.title
-        : streamQuery.data?.title || target.title;
+      target.source === 'anime'
+        ? target.title || streamQuery.data?.title || ''
+        : target.source === 'movies_tv'
+          ? scDetailQuery.data?.title?.name || target.title
+          : streamQuery.data?.title || target.title;
     const seasonNum = isTv ? (target.seasonNumber || scDetailQuery.data?.title?.current_season || 1) : undefined;
     const epNum = target.source === 'anime' || isTv ? (target.episodeNumber || 1) : undefined;
+    const effDur = duration > 0 ? Math.round(duration) : Number(streamQuery.data?.durationSec || 0);
 
     scenaClient
       .getSkipSegments({
@@ -2514,14 +2528,19 @@ export function PlayerPage() {
         title: resolvedTitle,
         season: seasonNum,
         episode: epNum,
-        duration: Number(streamQuery.data?.durationSec || 0),
+        duration: effDur,
       })
       .then((res) => {
         if (!alive) return;
-        setSkipSegments(Array.isArray(res?.segments) ? res.segments : []);
+        const nextSegs = Array.isArray(res?.segments) ? res.segments : [];
+        if (nextSegs.length > 0) {
+          setSkipSegments(nextSegs);
+        } else if (target.source !== 'anime') {
+          setSkipSegments([]);
+        }
       })
       .catch(() => {
-        if (alive) setSkipSegments([]);
+        if (alive && target.source !== 'anime') setSkipSegments([]);
       });
 
     return () => {
@@ -2540,6 +2559,7 @@ export function PlayerPage() {
     scDetailQuery.data?.title?.name,
     scDetailQuery.data?.title?.type,
     scDetailQuery.data?.title?.current_season,
+    duration > 0 ? Math.round(duration / 5) * 5 : 0,
   ]);
 
   const activeSkipSegment = useMemo(() => {
@@ -2869,7 +2889,11 @@ export function PlayerPage() {
       let bottomReservePx = 0;
       if (isFullscreen && hudVisible) {
         const deckRect = twixyDeckRef.current?.getBoundingClientRect();
-        bottomReservePx = deckRect && deckRect.height > 20 ? Math.ceil(deckRect.height) : 96;
+        if (deckRect && deckRect.height > 20) {
+          // Sottrai SOLO la porzione che si sovrappone davvero a playerFrame (evita doppio taglio e spostamento in alto)
+          const overlap = Math.max(0, Math.min(rect.bottom, deckRect.bottom) - Math.max(rect.top, deckRect.top));
+          bottomReservePx = Math.ceil(overlap);
+        }
       }
       const x = Math.round(rect.left * dpr);
       const y = Math.round((rect.top + topReservePx) * dpr);
@@ -2888,6 +2912,8 @@ export function PlayerPage() {
     };
 
     pushBounds();
+    const settleT1 = window.setTimeout(pushBounds, 80);
+    const settleT2 = window.setTimeout(pushBounds, 240);
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null;
     if (ro && playerFrameRef.current) ro.observe(playerFrameRef.current);
     window.addEventListener('resize', schedule);
@@ -2895,6 +2921,8 @@ export function PlayerPage() {
     const intervalId = window.setInterval(pushBounds, 400);
 
     return () => {
+      window.clearTimeout(settleT1);
+      window.clearTimeout(settleT2);
       if (rafId) window.cancelAnimationFrame(rafId);
       if (ro) ro.disconnect();
       window.removeEventListener('resize', schedule);
@@ -3450,13 +3478,60 @@ export function PlayerPage() {
               ? styles.miniPlayerStage
               : `${styles.stageLayout} ${isFullscreen ? styles.stageLayoutFullscreen : ''} ${hideFsControls ? styles.stageCursorHidden : ''}`
           }
+          style={
+            !isMiniMode && isFullscreen && isTwitchLive
+              ? {
+                  display: 'flex',
+                  flexDirection: 'row',
+                  alignItems: 'stretch',
+                  width: '100vw',
+                  height: '100vh',
+                  maxWidth: 'none',
+                  margin: 0,
+                  padding: 0,
+                  gap: 0,
+                  background: '#000',
+                }
+              : undefined
+          }
           onMouseMove={!isMiniMode ? bumpHud : undefined}
           onMouseEnter={!isMiniMode ? bumpHud : undefined}
         >
-          <div className={styles.playerColumn}>
+          <div
+            className={styles.playerColumn}
+            style={
+              !isMiniMode && isFullscreen && isTwitchLive
+                ? {
+                    flex: 1,
+                    minWidth: 0,
+                    height: '100%',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'stretch',
+                    justifyContent: 'center',
+                    margin: 0,
+                    padding: 0,
+                  }
+                : undefined
+            }
+          >
             <div
               ref={playerFrameRef}
               className={`${styles.playerFrame} ${hidePlayerCursor ? styles.playerCursorHidden : ''}`}
+              style={
+                !isMiniMode && isFullscreen && isTwitchLive
+                  ? {
+                      flex: 1,
+                      width: '100%',
+                      height: '100%',
+                      maxWidth: 'none',
+                      maxHeight: 'none',
+                      aspectRatio: 'auto',
+                      margin: 0,
+                      borderRadius: 0,
+                    }
+                  : undefined
+              }
               onMouseMove={!isMiniMode ? bumpHud : undefined}
               onMouseEnter={!isMiniMode ? bumpHud : undefined}
               onMouseLeave={() => {

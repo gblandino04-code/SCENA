@@ -799,7 +799,38 @@ export function AppShell({
         </main>
       </div>
 
-
+      {!location.pathname.startsWith('/player') ? (
+        <nav className="sc-mobile-bottom-nav" aria-label="Navigazione rapida">
+          <NavLink
+            to="/"
+            end
+            className={({ isActive }) => `sc-mobile-tab ${isActive ? 'sc-mobile-tab-active' : ''}`}
+          >
+            <Home size={19} strokeWidth={1.85} />
+            <span>Home</span>
+          </NavLink>
+          {UTILITY_NAV.map((item) => {
+            const Icon = item.icon;
+            const showStoreBadge = item.to === '/store' && storeBadgeCount > 0;
+            const showWpDot = item.to === '/watch-party' && wpConnected;
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                className={({ isActive }) => `sc-mobile-tab ${isActive ? 'sc-mobile-tab-active' : ''}`}
+                style={isWpGuest && item.to !== '/watch-party' ? { pointerEvents: 'none', opacity: 0.38 } : undefined}
+              >
+                <span className="sc-mobile-tab-icon">
+                  <Icon size={19} strokeWidth={1.85} />
+                  {showStoreBadge ? <span className="sc-mobile-tab-badge">{storeBadgeCount}</span> : null}
+                  {showWpDot ? <span className="sc-mobile-tab-dot" /> : null}
+                </span>
+                <span>{item.label === 'Impostazioni' ? 'Opzioni' : item.label}</span>
+              </NavLink>
+            );
+          })}
+        </nav>
+      ) : null}
     </div>
   );
 }
