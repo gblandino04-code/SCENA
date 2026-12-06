@@ -1,4 +1,4 @@
-﻿name: Build SCENA Android APK
+name: Build SCENA Android APK
 
 on:
   workflow_dispatch:
@@ -11,6 +11,8 @@ on:
       - 'mobile/**'
       - 'scripts/setup_android_chaquopy.py'
       - 'capacitor.config.ts'
+      - 'package.json'
+      - 'package-lock.json'
       - '.github/workflows/build-android-apk.yml'
 
 jobs:
@@ -40,7 +42,6 @@ jobs:
       - name: Install npm deps & Capacitor
         run: |
           npm ci
-          npm install @capacitor/core @capacitor/cli @capacitor/android
 
       - name: Build React/Vite frontend
         run: npm run build
