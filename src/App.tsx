@@ -61,7 +61,7 @@ function ScenaWorkspace() {
       };
     }).Capacitor?.Plugins?.ScenaBridge;
 
-    let res: { ok: boolean; baseUrl: string; token: string; message?: string } | null = null;
+    let res: Awaited<ReturnType<NonNullable<typeof window.scena>['getBackendInfo']>> | null = null;
 
     if (window.scena?.getBackendInfo) {
       res = await window.scena.getBackendInfo();
@@ -77,7 +77,15 @@ function ScenaWorkspace() {
                 headers: { 'X-Scena-Token': info.token },
               });
               if (health.ok) {
-                res = { ok: true, baseUrl: info.baseUrl, token: info.token };
+                let parsedPort = 18765;
+                try { parsedPort = Number(new URL(info.baseUrl).port) || 18765; } catch { }
+                res = {
+                  ok: true,
+                  baseUrl: info.baseUrl,
+                  port: parsedPort,
+                  token: info.token,
+                  python: 'chaquopy-3.12',
+                };
                 break;
               }
             } catch {
@@ -99,8 +107,8 @@ function ScenaWorkspace() {
       return;
     }
 
-    if (!res.ok) {
-      setBackendError(res.message || 'Errore avvio backend Python.');
+    if (!res || !res.ok) {
+      setBackendError(res?.message || 'Errore avvio backend Python.');
       return;
     }
 
