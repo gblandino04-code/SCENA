@@ -27,9 +27,11 @@ import type {
   ISportMatch,
   ISportMatchDetails,
   ISportStreamPlayback,
+  ISkipSegmentsResponse,
   IStoreOverview,
   ITwitchAuthStatus,
   ITwitchCategory,
+  ITwitchChannelPoints,
   ITwitchChatMessage,
   ITwitchChatSseFrame,
   ITwitchClipBufferStatus,
@@ -48,9 +50,11 @@ import type {
   IYouTubeAuthStatus,
   IYouTubeChannelSummary,
   IYouTubeComment,
+  IYouTubeCommentRepliesResponse,
   IYouTubeCommentsResponse,
   IYouTubeDeviceAuthPoll,
   IYouTubeDeviceAuthStart,
+  IYouTubeDownloadOptionsResponse,
   IYouTubeFreeTubeSettings,
   IYouTubePlaylist,
   IYouTubePost,
@@ -696,6 +700,83 @@ class ScenaApiClient {
     return this.request('POST', '/api/v1/twitch/clip', { channel, title, duration_sec: durationSec });
   }
 
+  public getTwitchChannelPoints(channel: string): Promise<ITwitchChannelPoints> {
+    return this.request('GET', `/api/v1/twitch/points?channel=${encodeURIComponent(channel)}`);
+  }
+
+  public claimTwitchPointsBonus(channelId: string, claimId: string): Promise<{ ok: true; bonus?: number }> {
+    return this.request('POST', '/api/v1/twitch/points/claim', { channel_id: channelId, claim_id: claimId });
+  }
+
+  public redeemTwitchReward(payload: {
+    channel_id: string;
+    reward_id: string;
+    title?: string;
+    cost?: number;
+    text_input?: string;
+  }): Promise<{ ok: true }> {
+    return this.request('POST', '/api/v1/twitch/points/redeem', payload);
+  }
+
+  public launchTwitchMpv(payload: {
+    channel: string;
+    quality?: string;
+    stream_url?: string;
+    display_name?: string;
+    parent_hwnd?: number;
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+    volume?: number;
+    muted?: boolean;
+    paused?: boolean;
+  }): Promise<{ ok: boolean; embedded?: boolean; turbo_level?: number; cancelled?: boolean }> {
+    if (!window.scena) {
+      return Promise.resolve({ ok: false, embedded: false, cancelled: true });
+    }
+    return this.request('POST', '/api/v1/twitch/mpv/launch', payload);
+  }
+
+  public setTwitchMpvBounds(payload: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    visible: boolean;
+  }): Promise<{ ok: boolean; pip?: boolean }> {
+    if (!window.scena || !this.isConfigured()) {
+      return Promise.resolve({ ok: true });
+    }
+    return this.request('POST', '/api/v1/twitch/mpv/bounds', payload);
+  }
+
+  public setTwitchMpvPip(payload: {
+    enabled: boolean;
+    width?: number;
+    height?: number;
+    title?: string;
+  }): Promise<{ ok: boolean; pip?: boolean }> {
+    if (!window.scena || !this.isConfigured()) {
+      return Promise.resolve({ ok: true, pip: false });
+    }
+    return this.request('POST', '/api/v1/twitch/mpv/pip', payload);
+  }
+
+  public sendTwitchMpvCommand(action: string, value?: unknown): Promise<{ ok: boolean }> {
+    if (!window.scena || !this.isConfigured()) {
+      return Promise.resolve({ ok: true });
+    }
+    return this.request('POST', '/api/v1/twitch/mpv/command', { action, value });
+  }
+
+  public stopTwitchMpv(): Promise<{ ok: boolean }> {
+    if (!window.scena || !this.isConfigured()) {
+      return Promise.resolve({ ok: true });
+    }
+    return this.request('POST', '/api/v1/twitch/mpv/stop', {});
+  }
+
   public subscribeTwitchChat(channel: string, onFrame: (frame: ITwitchChatSseFrame) => void): () => void {
     if (!this.isConfigured() || !channel) return () => { };
     const url = `${this.baseUrl}/api/v1/twitch/chat/events?channel=${encodeURIComponent(channel)}&token=${encodeURIComponent(this.token)}`;
@@ -928,6 +1009,60 @@ class ScenaApiClient {
       reset,
       ...(typeof season === 'number' ? { season } : {}),
     });
+  }
+
+  public updateBookmarkProgress(
+    payload: {
+      id: string;
+      progress_sec: number;
+      duration_sec: number;
+      season_number?: number | null;
+      episode_number?: number | null;
+      episode_id?: number | null;
+      completed?: boolean;
+      force?: boolean;
+    },
+    useKeepalive = false
+  ): Promise<IBookmarksResponse & { updated?: boolean }> {
+    if (useKeepalive && this.isConfigured()) {
+      return fetch(`${this.baseUrl}/api/v1/bookmarks/progress`, {
+        method: 'POST',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json', 'X-Scena-Token': this.token },
+        body: JSON.stringify(payload),
+      })
+        .then((r) => r.json())
+        .catch(() => ({ ok: true, items: [], new_releases_count: 0, last_check_ts: 0, checking: false }));
+    }
+    return this.request('POST', '/api/v1/bookmarks/progress', payload);
+  }
+
+  public setBookmarkWatchedState(id: string, watchedState: 'in_progress' | 'watched'): Promise<IBookmarksResponse> {
+    return this.request('POST', '/api/v1/bookmarks/watched-state', { id, watched_state: watchedState });
+  }
+
+  public reorderPinnedBookmark(id: string, direction: 'up' | 'down'): Promise<IBookmarksResponse> {
+    return this.request('POST', '/api/v1/bookmarks/reorder', { id, direction });
+  }
+
+  /* --- Skip Segments (SponsorBlock / AniSkip / IntroDB) --- */
+  public getSkipSegments(params: {
+    source: string;
+    mediaId: string;
+    title?: string;
+    season?: number;
+    episode?: number;
+    duration?: number;
+  }): Promise<ISkipSegmentsResponse> {
+    const qs = new URLSearchParams({
+      source: params.source,
+      media_id: params.mediaId,
+    });
+    if (params.title) qs.set('title', params.title);
+    if (params.season !== undefined) qs.set('season', String(params.season));
+    if (params.episode !== undefined) qs.set('episode', String(params.episode));
+    if (params.duration !== undefined) qs.set('duration', String(params.duration));
+    return this.request('GET', `/api/v1/skip-segments?${qs.toString()}`);
   }
 
   /* --- WatchParty --- */

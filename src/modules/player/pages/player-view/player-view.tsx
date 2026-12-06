@@ -85,7 +85,7 @@ import type {
   YouTubeRating,
 } from '@/shared/types/scena.types';
 import { formatDuration, getSourceLabel } from '@/shared/utils/format';
-import { setNativeFullscreen, setNativeKeepScreenOn } from '@/shared/utils/platformBridge';
+import { isElectronDesktop, setNativeFullscreen, setNativeKeepScreenOn } from '@/shared/utils/platformBridge';
 import { CastModal } from '../../components/CastModal';
 import {
   useAnimeEpisodesForPlayer,
@@ -1096,7 +1096,7 @@ export function PlayerPage() {
   useEffect(() => {
     const videoEl = videoRef.current;
     const audioEl = audioRef.current;
-    const isTwitchLiveMpvOnly = Boolean(target?.source === 'twitch' && !target?.vodId);
+    const isTwitchLiveMpvOnly = Boolean(isElectronDesktop() && target?.source === 'twitch' && !target?.vodId);
     if (!videoEl || !effectiveUrl || useYouTubeIframe || isTwitchLiveMpvOnly) return;
 
     setPlaybackError(null);
@@ -1836,7 +1836,7 @@ export function PlayerPage() {
           }
         }
 
-        if (mpvEmbeddedActiveRef.current || (target?.source === 'twitch' && !target?.vodId)) {
+        if (mpvEmbeddedActiveRef.current || (isElectronDesktop() && target?.source === 'twitch' && !target?.vodId)) {
           const wasPaused = !mpvPlayingRef.current;
           mpvPlayingRef.current = !shouldPause;
           setIsPlaying(!shouldPause);
@@ -2762,7 +2762,7 @@ export function PlayerPage() {
   }, []);
 
   useEffect(() => {
-    if (!isTwitchLiveEarly || !target?.mediaId) {
+    if (!isElectronDesktop() || !isTwitchLiveEarly || !target?.mediaId) {
       setMpvEmbeddedActive(false);
       setMpvNotice('');
       setIsPip(false);

@@ -487,7 +487,14 @@ export function HomePage() {
         </div>
 
         {installedApps.length === 0 ? (
-          <p className={styles.emptyNote}>Nessuna app installata. Apri lo Store dalla barra laterale.</p>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 12 }}>
+            <p className={styles.emptyNote} style={{ margin: 0 }}>
+              Nessuna app installata sul dispositivo. Apri lo Store per scaricare YouTube, Twitch, Anime, Film &amp; Serie TV e Sport.
+            </p>
+            <button type="button" className="sc-btn-primary" onClick={() => navigate('/store')}>
+              Apri lo Store
+            </button>
+          </div>
         ) : (
           <div className={styles.appsGrid}>
             {installedApps.map((mod) => {
