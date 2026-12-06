@@ -205,9 +205,17 @@ export function AppShell({
   const searchInput = useAppShellStore((s) => s.searchInput);
   const committedSearch = useAppShellStore((s) => s.committedSearch);
   const toggleSidebar = useAppShellStore((s) => s.toggleSidebar);
+  const setSidebarExpanded = useAppShellStore((s) => s.setSidebarExpanded);
   const setSearchInput = useAppShellStore((s) => s.setSearchInput);
   const commitSearch = useAppShellStore((s) => s.commitSearch);
   const clearSearch = useAppShellStore((s) => s.clearSearch);
+
+  // Su smartphone chiude automaticamente il drawer laterale quando si cambia schermata
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.innerWidth <= 768) {
+      setSidebarExpanded(false);
+    }
+  }, [location.pathname, setSidebarExpanded]);
 
   // Scorciatoie globali: Ctrl+K, Alt+← / Alt+→ e tasti laterali mouse (4 e 5) — disabilitate per ospite WatchParty
   useEffect(() => {
@@ -691,6 +699,13 @@ export function AppShell({
       </header>
 
       <div className={`${styles.bodyRow} sc-min-body-row`}>
+        {sidebarExpanded ? (
+          <div
+            className="sc-min-mobile-backdrop"
+            aria-hidden="true"
+            onClick={() => setSidebarExpanded(false)}
+          />
+        ) : null}
         <nav
           className={`${styles.sideNav} sc-min-side-nav ${sidebarExpanded ? styles.sideNavExpanded : styles.sideNavHidden}`}
           data-sc-sidebar-open={sidebarExpanded ? 'true' : 'false'}

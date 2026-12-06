@@ -27,7 +27,7 @@ export interface IAppShellUiState {
 const INITIAL_STATE = {
   theme: 'dark' as ScenaTheme,
   playerExitBehavior: 'mini_player' as PlayerExitBehavior,
-  sidebarExpanded: true,
+  sidebarExpanded: typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
   searchInput: '',
   committedSearch: '',
   backendReady: false,

@@ -209,3 +209,21 @@ button {
     transition-duration: 0.01ms !important;
   }
 }
+
+
+@media (max-width: 768px) {
+  * {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .sc-btn-primary,
+  .sc-btn-secondary,
+  .sc-btn-destructive {
+    max-width: 100%;
+    white-space: normal;
+    text-align: center;
+    height: auto;
+    min-height: 36px;
+    padding: 7px 12px;
+  }
+}

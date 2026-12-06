@@ -3,7 +3,7 @@
 - Imposta minSdk 24, compileSdk 35, targetSdk 35 in android/variables.gradle
 - Aggiunge Chaquopy (Python 3.12 + arm64-v8a + dipendenze pip)
 - Configura AndroidManifest.xml (Android 14+ mediaPlayback, MulticastLock, cleartext 127.0.0.1)
-- Copia ScenaBackendService.kt e ScenaBridgePlugin.kt + registra il plugin in MainActivity
+- Copia ScenaBackendService.kt e ScenaBridgePlugin.kt + registra il plugin e gestisce gli insets Android 15 in MainActivity
 - Copia backend/ e modules_src/ in android/app/src/main/python/
 """
 
@@ -154,21 +154,48 @@ def install_kotlin_bridge() -> None:
     ma_java = JAVA_PKG_DIR / "MainActivity.java"
     if ma_java.is_file():
         txt = ma_java.read_text(encoding="utf-8")
-        if "ScenaBridgePlugin.class" not in txt:
+        if "ScenaBridgePlugin.class" not in txt or "WindowInsetsCompat" not in txt:
             patched = (
                 "package com.scena.app;\n\n"
                 "import android.Manifest;\n"
                 "import android.content.pm.PackageManager;\n"
+                "import android.graphics.Color;\n"
                 "import android.os.Build;\n"
                 "import android.os.Bundle;\n"
+                "import android.view.View;\n"
                 "import androidx.core.app.ActivityCompat;\n"
                 "import androidx.core.content.ContextCompat;\n"
+                "import androidx.core.graphics.Insets;\n"
+                "import androidx.core.view.ViewCompat;\n"
+                "import androidx.core.view.WindowCompat;\n"
+                "import androidx.core.view.WindowInsetsCompat;\n"
+                "import androidx.core.view.WindowInsetsControllerCompat;\n"
                 "import com.getcapacitor.BridgeActivity;\n\n"
                 "public class MainActivity extends BridgeActivity {\n"
                 "    @Override\n"
                 "    public void onCreate(Bundle savedInstanceState) {\n"
                 "        registerPlugin(ScenaBridgePlugin.class);\n"
                 "        super.onCreate(savedInstanceState);\n"
+                "        View decor = getWindow().getDecorView();\n"
+                "        decor.setBackgroundColor(Color.parseColor(\"#141418\"));\n"
+                "        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), decor);\n"
+                "        if (controller != null) {\n"
+                "            controller.setAppearanceLightStatusBars(false);\n"
+                "            controller.setAppearanceLightNavigationBars(false);\n"
+                "        }\n"
+                "        View content = findViewById(android.R.id.content);\n"
+                "        if (content != null) {\n"
+                "            ViewCompat.setOnApplyWindowInsetsListener(content, (v, windowInsets) -> {\n"
+                "                Insets bars = windowInsets.getInsets(\n"
+                "                    WindowInsetsCompat.Type.systemBars()\n"
+                "                        | WindowInsetsCompat.Type.displayCutout()\n"
+                "                        | WindowInsetsCompat.Type.ime()\n"
+                "                );\n"
+                "                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);\n"
+                "                return WindowInsetsCompat.CONSUMED;\n"
+                "            });\n"
+                "            ViewCompat.requestApplyInsets(content);\n"
+                "        }\n"
                 "        if (Build.VERSION.SDK_INT >= 33) {\n"
                 "            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {\n"
                 "                ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1001);\n"
@@ -178,7 +205,7 @@ def install_kotlin_bridge() -> None:
                 "}\n"
             )
             ma_java.write_text(patched, encoding="utf-8")
-            print(f"OK registered ScenaBridgePlugin in {ma_java}")
+            print(f"OK updated MainActivity.java with ScenaBridgePlugin + WindowInsetsCompat")
 
 
 def sync_python_sources() -> None:

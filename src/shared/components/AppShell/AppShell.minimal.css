@@ -385,3 +385,60 @@ body {
   margin-left: auto;
   flex-shrink: 0;
 }
+
+
+/* Backdrop mobile (nascosto su desktop) */
+.sc-min-mobile-backdrop {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .sc-min-shell {
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+  }
+
+  .sc-min-body-row {
+    position: relative !important;
+  }
+
+  .sc-min-mobile-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    top: var(--topbar-height, 52px);
+    background: rgba(0, 0, 0, 0.58);
+    z-index: 80;
+  }
+
+  .sc-min-side-nav[data-sc-sidebar-open='true'] {
+    position: fixed !important;
+    top: var(--topbar-height, 52px) !important;
+    left: 0 !important;
+    bottom: 0 !important;
+    height: auto !important;
+    max-height: none !important;
+    width: 248px !important;
+    min-width: 248px !important;
+    max-width: 82vw !important;
+    z-index: 90 !important;
+    box-shadow: 8px 0 32px rgba(0, 0, 0, 0.65) !important;
+    overflow-y: auto !important;
+  }
+
+  .sc-min-side-nav[data-sc-sidebar-open='false'] {
+    position: fixed !important;
+    top: var(--topbar-height, 52px) !important;
+    left: 0 !important;
+    bottom: 0 !important;
+    width: 0 !important;
+    min-width: 0 !important;
+    max-width: 0 !important;
+    z-index: 90 !important;
+  }
+
+  .sc-min-nav-item {
+    min-height: 40px !important;
+    height: 40px !important;
+  }
+}

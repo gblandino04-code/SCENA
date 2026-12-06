@@ -655,3 +655,78 @@
     display: none;
   }
 }
+
+@media (max-width: 768px) {
+  .topBar {
+    --topbar-height: 52px;
+    height: 52px;
+    padding: 0 8px 0 6px;
+    gap: 6px;
+  }
+
+  .navRailGroup {
+    width: auto;
+    padding: 0;
+    gap: 0;
+    border-right: none;
+  }
+
+  .navRailDivider,
+  .historyGroup,
+  .shortcutBadge {
+    display: none;
+  }
+
+  .hamburgerBtn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .topMainArea {
+    display: flex;
+    align-items: center;
+    padding-left: 2px;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .breadcrumb {
+    display: none;
+  }
+
+  .searchForm {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: none;
+    height: 36px;
+    padding: 0 4px 0 10px;
+  }
+
+  .topRight {
+    flex-shrink: 0;
+    gap: 6px;
+  }
+
+  .iconActionBtn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .updatesPopover {
+    position: fixed;
+    top: 58px;
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-width: none;
+    max-height: 75dvh;
+  }
+
+  .bodyRow {
+    min-height: calc(100dvh - 52px);
+  }
+
+  .contentArea {
+    padding: 12px 12px 24px;
+  }
+}
