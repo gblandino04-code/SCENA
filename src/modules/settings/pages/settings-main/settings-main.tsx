@@ -9,9 +9,11 @@ import {
   RotateCcw,
   ShieldCheck,
   Sparkles,
+  Trash2,
+  Trophy,
   Users,
 } from 'lucide-react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useBookmarks } from '@/modules/bookmarks';
 import { useWatchPartyUiStore } from '@/modules/watch-party';
 import { scenaClient } from '@/shared/api-client/scenaClient';
@@ -23,6 +25,7 @@ import styles from './settings-main.module.css';
 type SettingsSectionId =
   | 'appearance'
   | 'bookmarks'
+  | 'sport'
   | 'notifications'
   | 'history_downloads'
   | 'watchparty_store'
@@ -37,12 +40,20 @@ const SETTINGS_NAV: Array<{
 }> = [
   { id: 'appearance', label: 'Aspetto & Player', desc: 'Tema, uscita video e scorciatoie', icon: Palette },
   { id: 'bookmarks', label: 'Bookmarks', desc: 'Stato live Twitch, frequenza e ordine', icon: Bookmark },
+  { id: 'sport', label: 'Sport', desc: 'Filtro Italia/Tutti, cache SWR e loghi', icon: Trophy },
   { id: 'notifications', label: 'Notifiche', desc: 'Nuovi episodi, background e anteprima', icon: Bell },
   { id: 'history_downloads', label: 'Cronologia & Download', desc: 'Cache visualizzazioni e cartella', icon: Download },
   { id: 'watchparty_store', label: 'WatchParty & Store', desc: 'Nickname, broker TLS e catalogo', icon: Users },
   { id: 'sources', label: 'Sorgenti & Dominio', desc: 'StreamingCommunity e stato moduli', icon: Globe },
   { id: 'system', label: 'Sistema & Update', desc: 'Versione Core SCENA e aggiornamenti', icon: ShieldCheck },
 ];
+
+function formatCacheBytes(bytes = 0): string {
+  if (!bytes || bytes <= 0) return '0 KB';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 const HISTORY_SOURCES: Array<{ id: string; label: string }> = [
   { id: 'movies_tv', label: 'Film & Serie TV' },
@@ -97,6 +108,13 @@ export function SettingsPage() {
   const sources = settingsData?.sources || {};
   const { updateSettings, resetSettingsSection, refreshDomainFromTelegram } = useSettingsMutations();
   const [sectionNotice, setSectionNotice] = useState('');
+  const [sportCacheBusy, setSportCacheBusy] = useState<'logos' | 'data' | null>(null);
+  const sportCacheQuery = useQuery({
+    queryKey: ['sport', 'cache-status'],
+    queryFn: () => scenaClient.getSportCacheStatus(),
+    enabled: activeSection === 'sport',
+    staleTime: 10_000,
+  });
   const [brokerHost, setBrokerHost] = useState('');
   const [brokerPort, setBrokerPort] = useState('8883');
   const [brokerUser, setBrokerUser] = useState('');
@@ -614,6 +632,169 @@ export function SettingsPage() {
                   </label>
                 </div>
               </details>
+            </section>
+          ) : null}
+
+          {activeSection === 'sport' ? (
+            <section className={`ft-card ${styles.section}`}>
+              <div className={styles.sectionHeaderRow}>
+                <div>
+                  <h2>Sport · Velocità Home, Live &amp; Cache</h2>
+                  <p className={styles.hint}>
+                    Configura filtro geografico predefinito, frequenza di aggiornamento dei punteggi live, precaricamento e cache su disco.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="sc-btn-secondary"
+                  disabled={resetSettingsSection.isPending}
+                  onClick={() => {
+                    setSectionNotice('');
+                    resetSettingsSection.mutate('sport', {
+                      onSuccess: () => {
+                        setSectionNotice('Impostazioni Sport ripristinate ai valori predefiniti.');
+                      },
+                    });
+                  }}
+                >
+                  <RotateCcw size={14} />
+                  <span>Ripristina predefiniti</span>
+                </button>
+              </div>
+
+              {sectionNotice ? <p className={styles.notice}>{sectionNotice}</p> : null}
+
+              <div className={styles.selectGrid}>
+                <label className={styles.fieldBox}>
+                  <span>
+                    Filtro predefinito all&apos;apertura <span className={styles.scopePillB}>Sincronizzata · Tipo B</span>
+                  </span>
+                  <select
+                    className={styles.selectInput}
+                    value={settingsData?.settings?.sport_default_filter || 'italy'}
+                    onChange={(e) =>
+                      updateSettings.mutate({ sport_default_filter: e.target.value as 'italy' | 'all' })
+                    }
+                  >
+                    <option value="italy">Italia — squadre, serie e atleti italiani (predefinito)</option>
+                    <option value="all">Tutti — tutte le competizioni internazionali</option>
+                  </select>
+                </label>
+
+                <label className={styles.fieldBox}>
+                  <span>
+                    Intervallo aggiornamento match live <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                  </span>
+                  <select
+                    className={styles.selectInput}
+                    value={settingsData?.settings?.sport_live_refresh_sec ?? 30}
+                    disabled={settingsData?.settings?.sport_auto_refresh === false}
+                    onChange={(e) =>
+                      updateSettings.mutate({ sport_live_refresh_sec: Number(e.target.value) as 15 | 30 | 60 })
+                    }
+                  >
+                    <option value={15}>Ogni 15 secondi</option>
+                    <option value={30}>Ogni 30 secondi (predefinito)</option>
+                    <option value={60}>Ogni 1 minuto</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className={styles.toggleStack}>
+                <label className={styles.toggleRow}>
+                  <div>
+                    <strong>
+                      Aggiornamento automatico <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                    </strong>
+                    <span>Aggiorna automaticamente in background i punteggi e i minuti dei match in diretta con priorità.</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settingsData?.settings?.sport_auto_refresh !== false}
+                    onChange={(e) => updateSettings.mutate({ sport_auto_refresh: e.target.checked })}
+                  />
+                </label>
+
+                <label className={styles.toggleRow}>
+                  <div>
+                    <strong>
+                      Precarica Sport all&apos;avvio <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                    </strong>
+                    <span>Riscalda indice loghi e cache SWR in background appena apri SCENA per un&apos;apertura istantanea.</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settingsData?.settings?.sport_prewarm_on_startup !== false}
+                    onChange={(e) => updateSettings.mutate({ sport_prewarm_on_startup: e.target.checked })}
+                  />
+                </label>
+              </div>
+
+              <div className={styles.sourcesList}>
+                <div className={styles.sourceRow}>
+                  <div className={styles.sourceInfo}>
+                    <strong>
+                      Cache dei loghi <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                    </strong>
+                    <span className={styles.helper}>
+                      Dimensione attuale: <strong>{formatCacheBytes(sportCacheQuery.data?.logos_total_bytes)}</strong> (
+                      {sportCacheQuery.data?.logos_lookup_entries || 0} lookup salvati incl. negative-hit ·{' '}
+                      {sportCacheQuery.data?.logos_http_files || 0} stemmi remoti su disco)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="sc-btn-secondary"
+                    disabled={sportCacheBusy !== null}
+                    onClick={async () => {
+                      setSportCacheBusy('logos');
+                      setSectionNotice('');
+                      try {
+                        await scenaClient.clearSportCache('logos');
+                        await sportCacheQuery.refetch();
+                        setSectionNotice('Cache dei loghi Sport svuotata.');
+                      } finally {
+                        setSportCacheBusy(null);
+                      }
+                    }}
+                  >
+                    <Trash2 size={14} />
+                    <span>{sportCacheBusy === 'logos' ? 'Svuotamento…' : 'Svuota cache'}</span>
+                  </button>
+                </div>
+
+                <div className={styles.sourceRow}>
+                  <div className={styles.sourceInfo}>
+                    <strong>
+                      Cache dei dati sport (SWR) <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                    </strong>
+                    <span className={styles.helper}>
+                      Dimensione attuale: <strong>{formatCacheBytes(sportCacheQuery.data?.data_bytes)}</strong> (
+                      {sportCacheQuery.data?.data_matches || 0} partite indicizzate su disco)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="sc-btn-secondary"
+                    disabled={sportCacheBusy !== null}
+                    onClick={async () => {
+                      setSportCacheBusy('data');
+                      setSectionNotice('');
+                      try {
+                        await scenaClient.clearSportCache('data');
+                        queryClient.invalidateQueries({ queryKey: ['sport'] });
+                        await sportCacheQuery.refetch();
+                        setSectionNotice('Cache SWR dei dati Sport svuotata.');
+                      } finally {
+                        setSportCacheBusy(null);
+                      }
+                    }}
+                  >
+                    <Trash2 size={14} />
+                    <span>{sportCacheBusy === 'data' ? 'Svuotamento…' : 'Svuota'}</span>
+                  </button>
+                </div>
+              </div>
             </section>
           ) : null}
 

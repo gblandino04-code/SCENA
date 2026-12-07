@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BarChart2,
@@ -6,6 +6,7 @@ import {
   BellRing,
   ChevronDown,
   ChevronUp,
+  Clock,
   Globe,
   Play,
   RefreshCw,
@@ -14,21 +15,34 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { useBookmarkMutations, useBookmarks } from '@/modules/bookmarks';
 import { buildPlayerUrl } from '@/modules/player';
+import { useSettings } from '@/modules/settings/hooks/useSettings';
 import { scenaClient } from '@/shared/api-client/scenaClient';
 import { ErrorCard } from '@/shared/components/ErrorCard';
 import { SkeletonGrid } from '@/shared/components/SkeletonGrid';
 import { SportFlagImg, SportMatchCard, SportTeamCrest } from '@/shared/components/SportMatchCard';
 import { useAppShellStore } from '@/shared/store/appShell.store';
 import type { ISportMatch, ISportMatchDetails } from '@/shared/types/scena.types';
-import { useSportMatches } from '../../hooks/useSport';
+import { useSportCatalog } from '../../hooks/useSport';
 import { useSportUiStore } from '../../stores/sport.store';
 import styles from './sport-matches.module.css';
 
 type MatchStatusFilter = 'all' | 'live' | 'upcoming' | 'finished';
 type MatchSortBy = 'default' | 'time' | 'league';
 
+const CHUNK_SIZE = 36;
 const IT_WEEKDAYS = ['Dom', 'Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab'];
 const IT_MONTHS = ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'];
+
+function formatUpdatedAgo(updatedAtSec?: number, nowMs = Date.now()): string {
+  if (!updatedAtSec || updatedAtSec <= 0) return '';
+  const diffSec = Math.max(0, Math.floor(nowMs / 1000) - updatedAtSec);
+  if (diffSec < 10) return 'pochi secondi fa';
+  if (diffSec < 60) return `${diffSec}s fa`;
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m fa`;
+  const hrs = Math.floor(mins / 60);
+  return `${hrs}h ${mins % 60}m fa`;
+}
 
 function formatUpcomingDay(matchDateMs: number): string {
   if (!matchDateMs) return 'Oggi';
@@ -52,14 +66,32 @@ export function SportPage() {
   const italyOnly = useSportUiStore((s) => s.italyOnly);
   const setSelectedSportType = useSportUiStore((s) => s.setSelectedSportType);
   const setItalyOnly = useSportUiStore((s) => s.setItalyOnly);
+  const syncDefaultFilter = useSportUiStore((s) => s.syncDefaultFilter);
+
+  const { data: settingsResp } = useSettings();
+  const sportDefaultFilter = settingsResp?.settings?.sport_default_filter === 'all' ? 'all' : 'italy';
+  const sportAutoRefresh = settingsResp?.settings?.sport_auto_refresh !== false;
+  const sportLiveRefreshSec = settingsResp?.settings?.sport_live_refresh_sec ?? 30;
+
+  useEffect(() => {
+    syncDefaultFilter(sportDefaultFilter);
+  }, [sportDefaultFilter, syncDefaultFilter]);
 
   const [statusFilter, setStatusFilter] = useState<MatchStatusFilter>('all');
   const [selectedLeague, setSelectedLeague] = useState('');
   const [sortBy, setSortBy] = useState<MatchSortBy>('default');
   const [upcomingLimit, setUpcomingLimit] = useState(12);
+  const [visibleCount, setVisibleCount] = useState(CHUNK_SIZE);
+  const [nowClockMs, setNowClockMs] = useState(() => Date.now());
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
   const [detailsMatch, setDetailsMatch] = useState<ISportMatch | null>(null);
   const [detailsData, setDetailsData] = useState<ISportMatchDetails | null>(null);
   const [detailsLoading, setDetailsLoading] = useState(false);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowClockMs(Date.now()), 5000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const openDetails = (m: ISportMatch) => {
     setDetailsMatch(m);
@@ -72,18 +104,40 @@ export function SportPage() {
       .finally(() => setDetailsLoading(false));
   };
 
-  const { data, isLoading, error, refetch, isFetching } = useSportMatches(
-    selectedSportType,
-    italyOnly,
-    committedSearch,
-    statusFilter === 'live'
-  );
+  const { data, isLoading, error, refetch, isFetching, isLiveRefreshing, forceRefresh } = useSportCatalog({
+    autoRefresh: sportAutoRefresh,
+    liveRefreshSec: sportLiveRefreshSec,
+  });
   const { data: bookmarksData } = useBookmarks();
   const { upsert, remove } = useBookmarkMutations();
   const savedIds = new Set((bookmarksData?.items || []).map((b) => b.id));
 
-  const rawMatches = data?.matches ?? [];
+  const catalogMatches = data?.matches ?? [];
   const sports = data?.sports ?? [];
+  const qNorm = committedSearch.trim().toLowerCase();
+
+  // Filtro Tutti / Italia + Sport + Ricerca lato client (equivalente al 100% a italy_only=1 sul backend, 0 chiamate HTTP al cambio tab)
+  const { rawMatches, italianCount, allCount } = useMemo(() => {
+    const scopeList = catalogMatches.filter((m) => {
+      if (statusFilter === 'live' && !m.is_live) return false;
+      if (selectedSportType > 0 && m.sport_type !== selectedSportType) return false;
+      if (qNorm) {
+        const hay = `${m.home_name || ''} ${m.away_name || ''} ${m.league_name || ''} ${m.event_title || ''} ${m.country_name || ''}`.toLowerCase();
+        if (!hay.includes(qNorm)) return false;
+      }
+      return true;
+    });
+    const itaList = scopeList.filter((m) => Boolean(m.is_italian));
+    return {
+      rawMatches: italyOnly ? itaList : scopeList,
+      italianCount: itaList.length,
+      allCount: scopeList.length,
+    };
+  }, [catalogMatches, statusFilter, selectedSportType, qNorm, italyOnly]);
+
+  useEffect(() => {
+    setVisibleCount(CHUNK_SIZE);
+  }, [italyOnly, selectedSportType, statusFilter, selectedLeague, sortBy, qNorm]);
 
   const leagues = useMemo(() => {
     const set = new Set<string>();
@@ -125,6 +179,25 @@ export function SportPage() {
   const liveCount = useMemo(() => matches.filter((m) => m.is_live).length, [matches]);
   const showUpcomingSection = !committedSearch && statusFilter === 'all' && upcomingEvents.length > 0;
   const visibleUpcoming = upcomingEvents.slice(0, upcomingLimit);
+  const visibleMatches = useMemo(() => matches.slice(0, visibleCount), [matches, visibleCount]);
+  const effectiveUpdatedAt = Math.max(data?.live_updated_at || 0, data?.updated_at || 0);
+  const updatedAgoText = formatUpdatedAgo(effectiveUpdatedAt, nowClockMs);
+  const isBgSyncing = isFetching || isLiveRefreshing || Boolean(data?.refreshing);
+
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || visibleCount >= matches.length) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisibleCount((prev) => Math.min(matches.length, prev + CHUNK_SIZE));
+        }
+      },
+      { rootMargin: '320px 0px' }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [visibleCount, matches.length]);
 
   const handleWatch = (m: ISportMatch) => {
     navigate(
@@ -158,7 +231,16 @@ export function SportPage() {
   return (
     <div className={styles.page}>
       <div className={styles.headerRow}>
-        <h1>{committedSearch ? `Sport · «${committedSearch}»` : 'Sport'}</h1>
+        <div className={styles.titleBlock}>
+          <h1>{committedSearch ? `Sport · «${committedSearch}»` : 'Sport'}</h1>
+          {updatedAgoText ? (
+            <span className={styles.swrStatusBadge} title="Cache SWR locale + aggiornamento prioritario punteggi LIVE">
+              <Clock size={12} aria-hidden="true" />
+              <span>Aggiornato {updatedAgoText}</span>
+              {isBgSyncing ? <span className={styles.swrSyncDot}>· sync live…</span> : null}
+            </span>
+          ) : null}
+        </div>
 
         <div className={styles.controls}>
           {(['all', 'live', 'upcoming', 'finished'] as const).map((st) => (
@@ -208,8 +290,8 @@ export function SportPage() {
           <button
             type="button"
             className="sc-btn-secondary"
-            onClick={() => refetch()}
-            disabled={isFetching}
+            onClick={() => void forceRefresh()}
+            disabled={isFetching || isLiveRefreshing}
           >
             <RefreshCw size={14} />
             Aggiorna
@@ -264,9 +346,7 @@ export function SportPage() {
               <span />
             </span>
             <span>ITALIA</span>
-            {typeof data?.italian_count === 'number' ? (
-              <span className={styles.italyCount}>({data.italian_count})</span>
-            ) : null}
+            <span className={styles.italyCount}>({italianCount})</span>
           </button>
           <button
             type="button"
@@ -280,9 +360,7 @@ export function SportPage() {
           >
             <Globe size={13} />
             <span>Tutti</span>
-            {typeof data?.all_count === 'number' ? (
-              <span className={styles.italyCount}>({data.all_count})</span>
-            ) : null}
+            <span className={styles.italyCount}>({allCount})</span>
           </button>
         </div>
       </div>
@@ -508,7 +586,7 @@ export function SportPage() {
             </div>
 
             <div className={styles.grid}>
-              {matches.map((match) => (
+              {visibleMatches.map((match) => (
                 <SportMatchCard
                   key={match.match_id}
                   match={match}
@@ -519,6 +597,20 @@ export function SportPage() {
                 />
               ))}
             </div>
+            {visibleCount < matches.length ? (
+              <div ref={sentinelRef} className={styles.chunkFooter}>
+                <button
+                  type="button"
+                  className="sc-btn-secondary"
+                  onClick={() => setVisibleCount((prev) => Math.min(matches.length, prev + CHUNK_SIZE))}
+                >
+                  <ChevronDown size={14} />
+                  <span>
+                    Mostra altri eventi ({matches.length - visibleCount} rimanenti)
+                  </span>
+                </button>
+              </div>
+            ) : null}
           </section>
         </>
       )}

@@ -23,6 +23,7 @@ import type {
   IScenaApiError,
   ISettingsData,
   ISettingsResponse,
+  ISportCacheStatus,
   ISportCategory,
   ISportMatch,
   ISportMatchDetails,
@@ -795,7 +796,14 @@ class ScenaApiClient {
   }
 
   /* --- Sport --- */
-  public getSportMatches(opts: { sportType?: number; italyOnly?: boolean; query?: string; liveOnly?: boolean; force?: boolean } = {}): Promise<{
+  public getSportMatches(opts: {
+    sportType?: number;
+    italyOnly?: boolean;
+    query?: string;
+    liveOnly?: boolean;
+    force?: boolean;
+    liveRefresh?: boolean;
+  } = {}): Promise<{
     ok: true;
     counts: Record<string, number>;
     italian_count?: number;
@@ -803,6 +811,11 @@ class ScenaApiClient {
     sports: ISportCategory[];
     matches: ISportMatch[];
     total: number;
+    updated_at?: number;
+    live_updated_at?: number;
+    from_cache?: boolean;
+    is_stale?: boolean;
+    refreshing?: boolean;
   }> {
     const params = new URLSearchParams();
     if (opts.sportType) params.set('sport_type', String(opts.sportType));
@@ -810,8 +823,17 @@ class ScenaApiClient {
     if (opts.query) params.set('q', opts.query);
     if (opts.liveOnly) params.set('live_only', '1');
     if (opts.force) params.set('force', '1');
+    if (opts.liveRefresh) params.set('live_refresh', '1');
     const qs = params.toString();
     return this.request('GET', `/api/v1/sport/matches${qs ? `?${qs}` : ''}`);
+  }
+
+  public getSportCacheStatus(): Promise<ISportCacheStatus> {
+    return this.request('GET', '/api/v1/sport/cache/status');
+  }
+
+  public clearSportCache(target: 'logos' | 'data' | 'all'): Promise<ISportCacheStatus> {
+    return this.request('POST', '/api/v1/sport/cache/clear', { target });
   }
 
   public getSportMatchDetails(matchId: number, sportType = 1): Promise<ISportMatchDetails> {

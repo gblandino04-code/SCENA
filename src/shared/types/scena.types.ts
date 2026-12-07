@@ -524,6 +524,19 @@ export interface ISportMatch {
   is_italian?: boolean;
 }
 
+export interface ISportCacheStatus {
+  ok: true;
+  logos_lookup_bytes: number;
+  logos_lookup_entries: number;
+  logos_http_bytes: number;
+  logos_http_files: number;
+  logos_total_bytes: number;
+  data_bytes: number;
+  data_matches: number;
+  updated_at: number;
+  live_updated_at: number;
+}
+
 export interface ISportMatchDetails {
   ok: true;
   match: ISportMatch | null;

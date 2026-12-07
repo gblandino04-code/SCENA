@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import threading
+import time
 import types
 import unicodedata
 import zipfile
@@ -16,7 +18,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from backend.config import PROJECT_ROOT, RESOURCES_DIR, VENDOR_VAZN_DIR, ensure_vendor_paths
+from backend.config import DATA_DIR, PROJECT_ROOT, RESOURCES_DIR, VENDOR_VAZN_DIR, ensure_vendor_paths
 from backend.headless_stubs import _DummyAttr, install_headless_stubs
 
 MODULE_DIR = Path(__file__).resolve().parent
@@ -372,8 +374,16 @@ _ITA_TAG_RX = re.compile(r"[\(\[\{]\s*ita\s*[\)\]\}]|\bitalia\b", re.I)
 class SportAdapter:
     """Espone eventi sportivi live/in programma, loghi locali VAZN logos_clean, categoria ITALIA e dettagli match."""
 
-    def __init__(self) -> None:
+    SWR_FRESH_SEC = 45
+    SWR_FULL_REVALIDATE_SEC = 180
+    SWR_MAX_STALE_SEC = 21600  # 6 ore
+
+    def __init__(self, cache_dir: Optional[Path] = None) -> None:
         self._lock = threading.Lock()
+        self._swr_lock = threading.RLock()
+        self._cache_dir = Path(cache_dir) if cache_dir is not None else DATA_DIR
+        self._swr_disk_path = self._cache_dir / "sport_matches_swr.json"
+        self._logo_cache_disk_path = self._cache_dir / "sport_logo_lookup_cache.json"
         self._engine: Any = None
         self._logos: Any = None
         self._logos_root: Optional[Path] = None
@@ -387,8 +397,72 @@ class SportAdapter:
         self._vazn_is_italian_fn: Any = None
         self._cached_matches: Dict[int, Dict[str, Any]] = {}
         self._logo_rel_cache: Dict[Tuple[str, ...], str] = {}
+        self._logo_cache_dirty = False
+        self._logo_cache_loaded = False
+        self._swr_snapshot: Optional[Dict[str, Any]] = None
+        self._swr_loaded_from_disk = False
+        self._bg_refresh_running = False
         self._sport_team_maps: Dict[str, Dict[str, str]] = {}
         self._athlete_nationalities: Dict[str, str] = {}
+        self._load_logo_cache_from_disk()
+        self._load_swr_from_disk()
+
+    def _load_logo_cache_from_disk(self) -> None:
+        with self._swr_lock:
+            if self._logo_cache_loaded:
+                return
+            self._logo_cache_loaded = True
+            if not self._logo_cache_disk_path.is_file():
+                return
+            try:
+                raw = json.loads(self._logo_cache_disk_path.read_text(encoding="utf-8"))
+                entries = raw.get("entries") if isinstance(raw, dict) else None
+                if isinstance(entries, dict):
+                    for k_str, val in entries.items():
+                        if isinstance(k_str, str) and isinstance(val, str):
+                            self._logo_rel_cache[tuple(k_str.split("\x1f"))] = val
+            except Exception:
+                pass
+
+    def _flush_logo_cache_to_disk(self) -> None:
+        with self._swr_lock:
+            if not self._logo_cache_dirty:
+                return
+            self._logo_cache_dirty = False
+            snapshot_entries = {"\x1f".join(k): v for k, v in self._logo_rel_cache.items()}
+        try:
+            self._cache_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self._logo_cache_disk_path.with_suffix(".json.tmp")
+            tmp.write_text(
+                json.dumps({"version": 1, "updated_at": int(time.time()), "entries": snapshot_entries}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            os.replace(tmp, self._logo_cache_disk_path)
+        except Exception:
+            pass
+
+    def _load_swr_from_disk(self) -> None:
+        with self._swr_lock:
+            if self._swr_loaded_from_disk:
+                return
+            self._swr_loaded_from_disk = True
+            if not self._swr_disk_path.is_file():
+                return
+            try:
+                raw = json.loads(self._swr_disk_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and isinstance(raw.get("matches"), list):
+                    self._swr_snapshot = raw
+            except Exception:
+                self._swr_snapshot = None
+
+    def _save_swr_to_disk(self, snapshot: Dict[str, Any]) -> None:
+        try:
+            self._cache_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self._swr_disk_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(snapshot, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self._swr_disk_path)
+        except Exception:
+            pass
 
     @staticmethod
     def _harden_engine_http(eng: Any) -> None:
@@ -770,8 +844,9 @@ class SportAdapter:
             if iso2:
                 res_url = f"https://flagcdn.com/w40/{iso2}.png"
 
-        if len(self._logo_rel_cache) < 6000:
+        if len(self._logo_rel_cache) < 12000:
             self._logo_rel_cache[ck] = res_url
+            self._logo_cache_dirty = True
         return res_url
 
     def resolve_clean_logo_rel(
@@ -867,8 +942,9 @@ class SportAdapter:
         except Exception:
             rel = ""
 
-        if len(self._logo_rel_cache) < 6000:
+        if len(self._logo_rel_cache) < 12000:
             self._logo_rel_cache[ck] = rel
+            self._logo_cache_dirty = True
         return rel
 
     def get_site_origin(self) -> str:
@@ -1079,14 +1155,7 @@ class SportAdapter:
         except Exception as exc:
             return {"ok": False, "engine": "VAZN FctvEngine", "error": str(exc)}
 
-    def get_matches(
-        self,
-        sport_type: Optional[int] = None,
-        query: str = "",
-        live_only: bool = False,
-        italy_only: bool = False,
-        force: bool = False,
-    ) -> Dict[str, Any]:
+    def _build_full_snapshot(self, force: bool = False) -> Dict[str, Any]:
         try:
             eng = self._ensure_engine()
             counts, raw_matches = eng.fetch_all_catalog_matches(lang_id=8, include_schedule=True, force=force)
@@ -1099,7 +1168,6 @@ class SportAdapter:
                 if mid:
                     self._cached_matches[mid] = m
 
-        # Ranking VAZN se disponibile (porta in cima i big match e le dirette)
         ordered_raw = list(raw_matches)
         if callable(self._ranker_fn):
             try:
@@ -1109,62 +1177,356 @@ class SportAdapter:
             except Exception:
                 pass
 
-        q = str(query or "").strip().lower()
-        filtered: List[Dict[str, Any]] = []
         sports_seen: Dict[int, str] = {}
-        italian_total = 0
-        all_scope_total = 0
-
+        serialized_all: List[Dict[str, Any]] = []
         for idx, m in enumerate(ordered_raw):
             st = int(m.get("sport_type") or 1)
             sn = str(m.get("sport_name") or "Sport")
             if st not in sports_seen:
                 sports_seen[st] = sn
-
-            if live_only and not m.get("is_live"):
-                continue
-            if sport_type is not None and sport_type > 0 and st != sport_type:
-                continue
-            if q:
-                blob = str(m.get("search_blob") or "").lower()
-                title = f"{(m.get('home') or {}).get('name', '')} {(m.get('away') or {}).get('name', '')} {m.get('league_name', '')} {m.get('event_title', '')}".lower()
-                if q not in blob and q not in title:
-                    continue
-
             is_ita = self.is_italian_match(m)
-            all_scope_total += 1
-            if is_ita:
-                italian_total += 1
-
-            if italy_only and not is_ita:
-                continue
-
             ser = self._serialize_match(m)
             ser["is_italian"] = is_ita
             ser["_rank_idx"] = idx
-            filtered.append(ser)
+            blob = str(m.get("search_blob") or "").lower()
+            title_blob = (
+                f"{(m.get('home') or {}).get('name', '')} "
+                f"{(m.get('away') or {}).get('name', '')} "
+                f"{m.get('league_name', '')} {m.get('event_title', '')}"
+            ).lower()
+            ser["_search_blob"] = f"{blob} {title_blob}".strip()
+            serialized_all.append(ser)
 
-        # Priorità VAZN: Live prima, poi importanza VAZN (Serie A/Champions/Serie B/C/D...), poi orario
-        filtered.sort(
+        serialized_all.sort(
             key=lambda x: (
                 0 if x["is_live"] else (1 if not x["is_finished"] else 2),
                 x.get("_rank_idx", 999999),
                 x["match_date_ms"] or 0,
             )
         )
-        for x in filtered:
+        for rank_pos, x in enumerate(serialized_all):
+            x["_canonical_order"] = rank_pos
             x.pop("_rank_idx", None)
 
+        now_ts = int(time.time())
         sports = [{"sport_type": k, "name": v} for k, v in sorted(sports_seen.items())]
+        snapshot = {
+            "version": 1,
+            "updated_at": now_ts,
+            "live_updated_at": now_ts,
+            "counts": counts or {},
+            "sports": sports,
+            "matches": serialized_all[:2500],
+        }
+        with self._swr_lock:
+            self._swr_snapshot = snapshot
+        self._save_swr_to_disk(snapshot)
+        self._flush_logo_cache_to_disk()
+        return snapshot
+
+    def refresh_live_priority(self) -> Optional[Dict[str, Any]]:
+        """Aggiorna con priorità punteggi, minuti e stato dei match LIVE (~0.9s) fondendoli nello snapshot SWR."""
+        with self._swr_lock:
+            snap = self._swr_snapshot
+        if not isinstance(snap, dict) or not isinstance(snap.get("matches"), list):
+            return None
+        try:
+            eng = self._ensure_engine()
+            live_raw = eng.fetch_live_matches(sport_type=0, lang_id=8) or []
+        except Exception:
+            return snap
+        if not isinstance(live_raw, list):
+            return snap
+
+        live_by_id: Dict[int, Dict[str, Any]] = {}
+        with self._lock:
+            for m in live_raw:
+                if isinstance(m, dict):
+                    mid = int(m.get("match_id") or 0)
+                    if mid:
+                        live_by_id[mid] = m
+                        self._cached_matches[mid] = m
+
+        with self._swr_lock:
+            cur_snap = self._swr_snapshot
+            if not isinstance(cur_snap, dict):
+                return None
+            existing_list = [dict(x) for x in (cur_snap.get("matches") or [])]
+            seen_ids: Set[int] = set()
+            for item in existing_list:
+                mid = int(item.get("match_id") or 0)
+                seen_ids.add(mid)
+                raw_live = live_by_id.get(mid)
+                if raw_live is not None:
+                    streams = raw_live.get("streams") or []
+                    item["is_live"] = True
+                    item["is_finished"] = bool(raw_live.get("is_finished", False))
+                    if raw_live.get("home_score") is not None:
+                        item["home_score"] = raw_live.get("home_score")
+                    if raw_live.get("away_score") is not None:
+                        item["away_score"] = raw_live.get("away_score")
+                    if raw_live.get("minute_str") is not None:
+                        item["minute_str"] = str(raw_live.get("minute_str") or "")
+                    if streams:
+                        item["streams_count"] = len(streams)
+                        item["has_stream"] = True
+                elif item.get("is_live") and live_by_id:
+                    # Se un match era live ma non compare più nell'endpoint live, segna non-live
+                    item["is_live"] = False
+
+            next_order = len(existing_list)
+            for mid, raw_live in live_by_id.items():
+                if mid not in seen_ids:
+                    is_ita = self.is_italian_match(raw_live)
+                    ser = self._serialize_match(raw_live)
+                    ser["is_italian"] = is_ita
+                    ser["_canonical_order"] = next_order
+                    next_order += 1
+                    ser["_search_blob"] = (
+                        f"{str(raw_live.get('search_blob') or '')} "
+                        f"{ser.get('home_name', '')} {ser.get('away_name', '')} "
+                        f"{ser.get('league_name', '')} {ser.get('event_title', '')}"
+                    ).lower().strip()
+                    existing_list.append(ser)
+
+            existing_list.sort(
+                key=lambda x: (
+                    0 if x.get("is_live") else (1 if not x.get("is_finished") else 2),
+                    int(x.get("_canonical_order", 999999)),
+                    int(x.get("match_date_ms") or 0),
+                )
+            )
+            now_ts = int(time.time())
+            new_snap = {
+                **cur_snap,
+                "live_updated_at": now_ts,
+                "matches": existing_list[:2500],
+            }
+            self._swr_snapshot = new_snap
+
+        self._save_swr_to_disk(new_snap)
+        self._flush_logo_cache_to_disk()
+        return new_snap
+
+    def _trigger_background_refresh(self, need_full: bool = False) -> None:
+        with self._swr_lock:
+            if self._bg_refresh_running:
+                return
+            self._bg_refresh_running = True
+
+        def _worker() -> None:
+            try:
+                # 1) Priorità assoluta ai punteggi e stati dei match LIVE (~0.9s)
+                self.refresh_live_priority()
+                # 2) Poi rivalidazione catalogo completo se scaduto
+                if need_full:
+                    self._build_full_snapshot(force=True)
+            except Exception:
+                pass
+            finally:
+                with self._swr_lock:
+                    self._bg_refresh_running = False
+
+        threading.Thread(target=_worker, daemon=True, name="scena-sport-swr-refresh").start()
+
+    def prewarm(self) -> None:
+        """Pre-riscalda in background indice loghi e cache SWR Sport all'avvio dell'app."""
+        try:
+            self._ensure_logos()
+            now_ts = int(time.time())
+            with self._swr_lock:
+                snap = self._swr_snapshot
+            if not isinstance(snap, dict) or (now_ts - int(snap.get("updated_at") or 0)) > self.SWR_FULL_REVALIDATE_SEC:
+                self._build_full_snapshot(force=False)
+            else:
+                self.refresh_live_priority()
+        except Exception:
+            pass
+
+    def get_cache_stats(self) -> Dict[str, Any]:
+        logos_bytes = self._logo_cache_disk_path.stat().st_size if self._logo_cache_disk_path.is_file() else 0
+        data_bytes = self._swr_disk_path.stat().st_size if self._swr_disk_path.is_file() else 0
+        with self._swr_lock:
+            logos_entries = len(self._logo_rel_cache)
+            snap = self._swr_snapshot
+            data_matches = len(snap.get("matches") or []) if isinstance(snap, dict) else 0
+            updated_at = int((snap or {}).get("updated_at") or 0) if isinstance(snap, dict) else 0
+            live_updated_at = int((snap or {}).get("live_updated_at") or updated_at) if isinstance(snap, dict) else 0
+        return {
+            "logos_lookup_bytes": logos_bytes,
+            "logos_lookup_entries": logos_entries,
+            "data_bytes": data_bytes,
+            "data_matches": data_matches,
+            "updated_at": updated_at,
+            "live_updated_at": live_updated_at,
+        }
+
+    def clear_cache(self, target: str = "all") -> Dict[str, Any]:
+        tgt = str(target or "all").strip().lower()
+        if tgt in ("all", "logos"):
+            with self._swr_lock:
+                self._logo_rel_cache.clear()
+                self._logo_cache_dirty = False
+            try:
+                if self._logo_cache_disk_path.is_file():
+                    self._logo_cache_disk_path.unlink()
+            except Exception:
+                pass
+        if tgt in ("all", "data"):
+            with self._swr_lock:
+                self._swr_snapshot = None
+            with self._lock:
+                self._cached_matches.clear()
+            try:
+                if self._swr_disk_path.is_file():
+                    self._swr_disk_path.unlink()
+            except Exception:
+                pass
+        return self.get_cache_stats()
+
+    @staticmethod
+    def _filter_snapshot(
+        snapshot: Dict[str, Any],
+        sport_type: Optional[int] = None,
+        query: str = "",
+        live_only: bool = False,
+        italy_only: bool = False,
+        from_cache: bool = False,
+        is_stale: bool = False,
+        refreshing: bool = False,
+    ) -> Dict[str, Any]:
+        q = str(query or "").strip().lower()
+        filtered: List[Dict[str, Any]] = []
+        italian_total = 0
+        all_scope_total = 0
+
+        for m in (snapshot.get("matches") or []):
+            if live_only and not m.get("is_live"):
+                continue
+            st = int(m.get("sport_type") or 1)
+            if sport_type is not None and sport_type > 0 and st != sport_type:
+                continue
+            if q:
+                s_blob = str(m.get("_search_blob") or "").lower()
+                if not s_blob:
+                    s_blob = f"{m.get('home_name', '')} {m.get('away_name', '')} {m.get('league_name', '')} {m.get('event_title', '')}".lower()
+                if q not in s_blob:
+                    continue
+
+            is_ita = bool(m.get("is_italian"))
+            all_scope_total += 1
+            if is_ita:
+                italian_total += 1
+            if italy_only and not is_ita:
+                continue
+
+            clean_m = {k: v for k, v in m.items() if not k.startswith("_")}
+            filtered.append(clean_m)
+
+        updated_at = int(snapshot.get("updated_at") or 0)
+        live_updated_at = int(snapshot.get("live_updated_at") or updated_at)
         return {
             "ok": True,
-            "counts": counts or {},
+            "counts": snapshot.get("counts") or {},
             "italian_count": italian_total,
             "all_count": all_scope_total,
-            "sports": sports,
-            "matches": filtered[:400],
+            "sports": snapshot.get("sports") or [],
+            "matches": filtered,
             "total": len(filtered),
+            "updated_at": updated_at,
+            "live_updated_at": live_updated_at,
+            "from_cache": bool(from_cache),
+            "is_stale": bool(is_stale),
+            "refreshing": bool(refreshing),
         }
+
+    def get_matches(
+        self,
+        sport_type: Optional[int] = None,
+        query: str = "",
+        live_only: bool = False,
+        italy_only: bool = False,
+        force: bool = False,
+        live_refresh: bool = False,
+    ) -> Dict[str, Any]:
+        now_ts = int(time.time())
+        with self._swr_lock:
+            snap = self._swr_snapshot
+            bg_running = self._bg_refresh_running
+
+        if force:
+            fresh_snap = self._build_full_snapshot(force=True)
+            return self._filter_snapshot(
+                fresh_snap,
+                sport_type=sport_type,
+                query=query,
+                live_only=live_only,
+                italy_only=italy_only,
+                from_cache=False,
+                is_stale=False,
+                refreshing=False,
+            )
+
+        if live_refresh and isinstance(snap, dict):
+            updated_snap = self.refresh_live_priority() or snap
+            need_full = (now_ts - int(updated_snap.get("updated_at") or 0)) > self.SWR_FULL_REVALIDATE_SEC
+            if need_full:
+                self._trigger_background_refresh(need_full=True)
+            return self._filter_snapshot(
+                updated_snap,
+                sport_type=sport_type,
+                query=query,
+                live_only=live_only,
+                italy_only=italy_only,
+                from_cache=True,
+                is_stale=False,
+                refreshing=self._bg_refresh_running,
+            )
+
+        if isinstance(snap, dict):
+            age_full = max(0, now_ts - int(snap.get("updated_at") or 0))
+            age_live = max(0, now_ts - int(snap.get("live_updated_at") or snap.get("updated_at") or 0))
+            if age_full <= self.SWR_MAX_STALE_SEC:
+                is_stale = age_live > self.SWR_FRESH_SEC
+                if is_stale:
+                    self._trigger_background_refresh(need_full=(age_full > self.SWR_FULL_REVALIDATE_SEC))
+                return self._filter_snapshot(
+                    snap,
+                    sport_type=sport_type,
+                    query=query,
+                    live_only=live_only,
+                    italy_only=italy_only,
+                    from_cache=True,
+                    is_stale=is_stale,
+                    refreshing=bool(self._bg_refresh_running or is_stale),
+                )
+
+        # Nessuna cache SWR valida su disco/RAM: primo caricamento sincrono (salvato subito su disco per le aperture successive)
+        try:
+            fresh_snap = self._build_full_snapshot(force=False)
+            return self._filter_snapshot(
+                fresh_snap,
+                sport_type=sport_type,
+                query=query,
+                live_only=live_only,
+                italy_only=italy_only,
+                from_cache=False,
+                is_stale=False,
+                refreshing=False,
+            )
+        except Exception:
+            if isinstance(snap, dict):
+                return self._filter_snapshot(
+                    snap,
+                    sport_type=sport_type,
+                    query=query,
+                    live_only=live_only,
+                    italy_only=italy_only,
+                    from_cache=True,
+                    is_stale=True,
+                    refreshing=False,
+                )
+            raise
 
     def get_match_details(self, match_id: int, sport_type: int = 1) -> Dict[str, Any]:
         """Extra VAZN: recupera dettagli evento, statistiche, cronaca live e formazioni."""

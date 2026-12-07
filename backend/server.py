@@ -24,6 +24,7 @@ from .cast_manager import CastManager
 from .config import (
     CONFIG_SCHEMA_VERSION,
     CORE_VERSION,
+    DATA_DIR,
     DEFAULT_WP_LINK_BASE_URL,
     PROJECT_ROOT,
     SETTINGS_SCHEMA,
@@ -295,6 +296,8 @@ class ScenaBackendServer:
         self._wp_sse_clients: List["queue.Queue[Dict[str, Any]]"] = []
         self._img_lock = threading.Lock()
         self._img_cache: Dict[str, Tuple[bytes, str]] = {}
+        self._img_neg_cache: Dict[str, float] = {}
+        self._img_disk_dir = DATA_DIR / "sport_http_logos"
         self._proxy_tls = threading.local()
 
         self.module_manager = ModuleManager()
@@ -579,10 +582,78 @@ class ScenaBackendServer:
         out["history_enabled"] = self.watch_history.get_enabled_map()
         return out
 
+    def _start_sport_prewarm(self) -> None:
+        cfg = load_local_config()
+        if not bool(cfg.get("sport_prewarm_on_startup", True)):
+            return
+        if not self.module_manager.is_installed("sport"):
+            return
+
+        def _worker() -> None:
+            time.sleep(1.0)
+            try:
+                ad = self.module_manager.get_adapter("sport")
+                if ad is not None and callable(getattr(ad, "prewarm", None)):
+                    ad.prewarm()
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True, name="scena-sport-prewarm").start()
+
+    def _get_sport_cache_status(self) -> Dict[str, Any]:
+        stats = {
+            "logos_lookup_bytes": 0,
+            "logos_lookup_entries": 0,
+            "logos_http_bytes": 0,
+            "logos_http_files": 0,
+            "logos_total_bytes": 0,
+            "data_bytes": 0,
+            "data_matches": 0,
+            "updated_at": 0,
+            "live_updated_at": 0,
+        }
+        try:
+            ad = self.module_manager.get_adapter("sport")
+            if ad is not None and callable(getattr(ad, "get_cache_stats", None)):
+                stats.update(ad.get_cache_stats())
+        except Exception:
+            pass
+        try:
+            if self._img_disk_dir.is_dir():
+                files = [f for f in self._img_disk_dir.iterdir() if f.is_file() and not f.name.endswith(".meta")]
+                stats["logos_http_files"] = len(files)
+                stats["logos_http_bytes"] = sum(f.stat().st_size for f in files)
+        except Exception:
+            pass
+        stats["logos_total_bytes"] = int(stats.get("logos_lookup_bytes", 0)) + int(stats.get("logos_http_bytes", 0))
+        return {"ok": True, **stats}
+
+    def _clear_sport_cache(self, target: str = "all") -> Dict[str, Any]:
+        tgt = str(target or "all").strip().lower()
+        try:
+            ad = self.module_manager.get_adapter("sport")
+            if ad is not None and callable(getattr(ad, "clear_cache", None)):
+                ad.clear_cache(tgt)
+        except Exception:
+            pass
+        if tgt in ("all", "logos"):
+            with self._img_lock:
+                self._img_cache.clear()
+                self._img_neg_cache.clear()
+            try:
+                if self._img_disk_dir.is_dir():
+                    for f in self._img_disk_dir.iterdir():
+                        if f.is_file():
+                            f.unlink(missing_ok=True)
+            except Exception:
+                pass
+        return self._get_sport_cache_status()
+
     def start(self) -> int:
         app = self
         self.bookmarks.start_background_checker()
         self._start_catalog_poller()
+        self._start_sport_prewarm()
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -638,6 +709,12 @@ class ScenaBackendServer:
                                 "sport": app._safe_source_health("sport", "Sport"),
                             },
                         })
+                        return
+
+                    # --- Sport Cache ---
+                    if path == "/api/v1/sport/cache/clear":
+                        tgt = str(body.get("target") or "all").strip().lower()
+                        self._send_json(200, app._clear_sport_cache(tgt))
                         return
 
                     # --- Settings ---
@@ -937,12 +1014,17 @@ class ScenaBackendServer:
                         return
 
                     # --- Sport (VAZN + logos_clean.zip + ITALIA + match details) ---
+                    if path == "/api/v1/sport/cache/status":
+                        self._send_json(200, app._get_sport_cache_status())
+                        return
+
                     if path == "/api/v1/sport/logo":
                         rel = (qs.get("rel") or [""])[0].replace("\\", "/").lstrip("/")
                         logo_res = app.sport_adapter.read_logo_bytes(rel) if rel else None
                         if not logo_res:
                             self.send_response(404)
                             self._cors_headers()
+                            self.send_header("Cache-Control", "public, max-age=1800")
                             self.send_header("Content-Length", "0")
                             self.end_headers()
                             return
@@ -963,8 +1045,14 @@ class ScenaBackendServer:
                         live_only = (qs.get("live_only") or ["0"])[0] == "1"
                         italy_only = (qs.get("italy_only") or ["0"])[0] == "1"
                         force = (qs.get("force") or ["0"])[0] == "1"
+                        live_refresh = (qs.get("live_refresh") or ["0"])[0] == "1"
                         payload = app.sport_adapter.get_matches(
-                            sport_type=st_id, query=q, live_only=live_only, italy_only=italy_only, force=force
+                            sport_type=st_id,
+                            query=q,
+                            live_only=live_only,
+                            italy_only=italy_only,
+                            force=force,
+                            live_refresh=live_refresh,
                         )
                         payload["matches"] = [app._wrap_sport_match_images(m) for m in payload.get("matches") or []]
                         self._send_json(200, payload)
@@ -1020,28 +1108,68 @@ class ScenaBackendServer:
                             return
 
                         cache_key = hashlib.sha256(target_url.encode("utf-8")).hexdigest()
+                        now_img = time.time()
                         with app._img_lock:
                             cached = app._img_cache.get(cache_key)
+                            neg_ts = app._img_neg_cache.get(cache_key, 0.0)
                         if cached is not None:
                             img_bytes, ct = cached
                             self.send_response(200)
                             self._cors_headers()
                             self.send_header("Content-Type", ct)
                             self.send_header("Content-Length", str(len(img_bytes)))
-                            self.send_header("Cache-Control", "public, max-age=86400")
+                            self.send_header("Cache-Control", "public, max-age=604800")
                             self.end_headers()
                             self.wfile.write(img_bytes)
                             return
+                        if neg_ts > 0 and (now_img - neg_ts) < 1800.0:
+                            self.send_response(404)
+                            self._cors_headers()
+                            self.send_header("Cache-Control", "public, max-age=1800")
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+                            return
+
+                        # Disk cache lookup
+                        disk_bin = app._img_disk_dir / f"{cache_key}.bin"
+                        disk_meta = app._img_disk_dir / f"{cache_key}.meta"
+                        if disk_bin.is_file():
+                            try:
+                                img_bytes = disk_bin.read_bytes()
+                                ct = disk_meta.read_text(encoding="utf-8").strip() if disk_meta.is_file() else "image/png"
+                                if img_bytes:
+                                    with app._img_lock:
+                                        if len(app._img_cache) >= 600:
+                                            app._img_cache.pop(next(iter(app._img_cache)))
+                                        app._img_cache[cache_key] = (img_bytes, ct)
+                                    self.send_response(200)
+                                    self._cors_headers()
+                                    self.send_header("Content-Type", ct)
+                                    self.send_header("Content-Length", str(len(img_bytes)))
+                                    self.send_header("Cache-Control", "public, max-age=604800")
+                                    self.end_headers()
+                                    self.wfile.write(img_bytes)
+                                    return
+                            except Exception:
+                                pass
 
                         u_parts = urllib.parse.urlsplit(target_url)
                         hdrs = {
                             "Accept": "image/avif,image/webp,image/png,image/svg+xml,image/*,*/*;q=0.8",
                             "Referer": ref or f"{u_parts.scheme}://{u_parts.netloc}/",
                         }
-                        up = app._get_proxy_http().get(target_url, headers=hdrs, timeout=(4.0, 8.0))
-                        if up.status_code != 200 or not up.content:
+                        try:
+                            up = app._get_proxy_http().get(target_url, headers=hdrs, timeout=(3.5, 7.0))
+                        except Exception:
+                            up = None
+                        if up is None or up.status_code != 200 or not up.content:
+                            with app._img_lock:
+                                if len(app._img_neg_cache) >= 2000:
+                                    app._img_neg_cache.pop(next(iter(app._img_neg_cache)))
+                                app._img_neg_cache[cache_key] = now_img
                             self.send_response(404)
                             self._cors_headers()
+                            self.send_header("Cache-Control", "public, max-age=1800")
                             self.send_header("Content-Length", "0")
                             self.end_headers()
                             return
@@ -1054,12 +1182,18 @@ class ScenaBackendServer:
                             if len(app._img_cache) >= 600:
                                 app._img_cache.pop(next(iter(app._img_cache)))
                             app._img_cache[cache_key] = (img_bytes, ct)
+                        try:
+                            app._img_disk_dir.mkdir(parents=True, exist_ok=True)
+                            disk_bin.write_bytes(img_bytes)
+                            disk_meta.write_text(ct, encoding="utf-8")
+                        except Exception:
+                            pass
 
                         self.send_response(200)
                         self._cors_headers()
                         self.send_header("Content-Type", ct)
                         self.send_header("Content-Length", str(len(img_bytes)))
-                        self.send_header("Cache-Control", "public, max-age=86400")
+                        self.send_header("Cache-Control", "public, max-age=604800")
                         self.end_headers()
                         self.wfile.write(img_bytes)
                         return
@@ -1723,6 +1857,12 @@ class ScenaBackendServer:
                                 text_input=str(body.get("text_input") or ""),
                             ),
                         )
+                        return
+
+                    # --- Sport Cache ---
+                    if path == "/api/v1/sport/cache/clear":
+                        tgt = str(body.get("target") or "all").strip().lower()
+                        self._send_json(200, app._clear_sport_cache(tgt))
                         return
 
                     # --- Settings ---
