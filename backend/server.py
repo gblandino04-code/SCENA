@@ -875,6 +875,10 @@ class ScenaBackendServer:
                         self._send_json(200, app.twitch_adapter.get_auth_status())
                         return
 
+                    if path == "/api/v1/twitch/adblock/status":
+                        self._send_json(200, app.twitch_adapter.get_adblock_diagnostics())
+                        return
+
                     if path == "/api/v1/twitch/followed":
                         self._send_json(200, app.twitch_adapter.get_followed_streams())
                         return
@@ -1872,6 +1876,14 @@ class ScenaBackendServer:
                         reset_keys = reset_settings_section(cfg, section_id)
                         save_local_config(cfg)
                         cfg = load_local_config()
+                        if section_id == "twitch":
+                            try:
+                                tw_b = app.module_manager.get_adapter("twitch")
+                                tw_ad = getattr(tw_b, "adapter", tw_b) if tw_b is not None else None
+                                if tw_ad is not None and callable(getattr(tw_ad, "apply_runtime_mpv_settings", None)):
+                                    tw_ad.apply_runtime_mpv_settings(cfg)
+                            except Exception:
+                                pass
                         self._send_json(200, {
                             "ok": True,
                             "section": section_id,
@@ -1922,6 +1934,14 @@ class ScenaBackendServer:
                                 cfg["streaming_community_override"] = str(body["streaming_community_override"] or "").strip()
                                 save_local_config(cfg)
                         cfg = load_local_config()
+                        if any(k.startswith("twitch_") for k in body.keys()):
+                            try:
+                                tw_b = app.module_manager.get_adapter("twitch")
+                                tw_ad = getattr(tw_b, "adapter", tw_b) if tw_b is not None else None
+                                if tw_ad is not None and callable(getattr(tw_ad, "apply_runtime_mpv_settings", None)):
+                                    tw_ad.apply_runtime_mpv_settings(cfg)
+                            except Exception:
+                                pass
                         self._send_json(200, {
                             "ok": True,
                             "settings": app._serialize_settings(cfg),

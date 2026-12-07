@@ -30,6 +30,7 @@ import type {
   ISportStreamPlayback,
   ISkipSegmentsResponse,
   IStoreOverview,
+  ITwitchAdblockDiagnostics,
   ITwitchAuthStatus,
   ITwitchCategory,
   ITwitchChannelPoints,
@@ -780,6 +781,10 @@ class ScenaApiClient {
       return Promise.resolve({ ok: true });
     }
     return this.request('POST', '/api/v1/twitch/mpv/stop', {});
+  }
+
+  public getTwitchAdblockStatus(): Promise<ITwitchAdblockDiagnostics> {
+    return this.request('GET', '/api/v1/twitch/adblock/status');
   }
 
   public subscribeTwitchChat(channel: string, onFrame: (frame: ITwitchChatSseFrame) => void): () => void {

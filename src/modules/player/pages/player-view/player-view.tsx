@@ -55,6 +55,7 @@ import {
 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { bookmarkKeys, useBookmarkMutations, useBookmarks } from '@/modules/bookmarks';
+import { useSettings } from '@/modules/settings/hooks/useSettings';
 import { TwitchChatPanel, TwixySettingsModal, useTwitchFavorites, useTwitchFollowed, useTwitchMutations } from '@/modules/twitch';
 import {
   YouTubeAuthModal,
@@ -272,6 +273,10 @@ export function PlayerPage() {
   volumeRef.current = volume;
   mutedRef.current = muted;
   const [showTwixySettings, setShowTwixySettings] = useState(false);
+  const { data: globalSettingsResp } = useSettings();
+  const twitchVideoFit = globalSettingsResp?.settings?.twitch_video_fit === 'fill' ? 'fill' : 'fit';
+  const twitchPlaybackProfile =
+    globalSettingsResp?.settings?.twitch_playback_profile === 'low_latency' ? 'low_latency' : 'stable_anti_ad';
   const [showYtAuthModal, setShowYtAuthModal] = useState(false);
   const [ytAuthModalReason, setYtAuthModalReason] = useState<string | undefined>(undefined);
   const [showCastModal, setShowCastModal] = useState(false);
@@ -1367,6 +1372,11 @@ export function PlayerPage() {
     if (!mpvEmbeddedActive) return;
     scenaClient.sendTwitchMpvCommand('mute', muted).catch(() => { });
   }, [mpvEmbeddedActive, muted]);
+
+  useEffect(() => {
+    if (!mpvEmbeddedActive) return;
+    scenaClient.sendTwitchMpvCommand('video_fit', twitchVideoFit).catch(() => { });
+  }, [mpvEmbeddedActive, twitchVideoFit]);
 
   useEffect(() => {
     if (!mpvEmbeddedActive) return;
@@ -2857,6 +2867,7 @@ export function PlayerPage() {
     streamQuery.data?.twitchDisplayName,
     preferredTwitchQuality,
     twixyTurboLevel,
+    twitchPlaybackProfile,
   ]);
 
   // Sincronizza al pixel posizione/dimensione e visibilità della finestra figlia MPV con .playerFrame

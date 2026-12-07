@@ -339,6 +339,18 @@ export interface ITwitchStreamPlayback {
   backup_playback_url?: string;
 }
 
+export interface ITwitchAdblockDiagnostics {
+  ok: true;
+  enabled: boolean;
+  status: 'active' | 'disabled' | 'error';
+  port: number;
+  ads_blocked_count: number;
+  active_channel: string;
+  is_cloudfront_fallback: boolean;
+  last_error: string;
+  logs: string[];
+}
+
 export interface ITwixySettings {
   stream_mode: 'proxy_first' | 'direct_embed' | 'xtra_direct';
   default_quality: string;

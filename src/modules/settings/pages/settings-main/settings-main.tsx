@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Bell,
   Bookmark,
   Download,
@@ -11,6 +12,7 @@ import {
   Sparkles,
   Trash2,
   Trophy,
+  Tv,
   Users,
 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -19,6 +21,7 @@ import { useWatchPartyUiStore } from '@/modules/watch-party';
 import { scenaClient } from '@/shared/api-client/scenaClient';
 import { applyThemeToDocument, useAppShellStore } from '@/shared/store/appShell.store';
 import type { ICoreUpdateStatus, PlayerExitBehavior, ScenaTheme } from '@/shared/types/scena.types';
+import { isElectronDesktop } from '@/shared/utils/platformBridge';
 import { useSettings, useSettingsMutations } from '../../hooks/useSettings';
 import styles from './settings-main.module.css';
 
@@ -26,6 +29,7 @@ type SettingsSectionId =
   | 'appearance'
   | 'bookmarks'
   | 'sport'
+  | 'twitch'
   | 'notifications'
   | 'history_downloads'
   | 'watchparty_store'
@@ -41,6 +45,7 @@ const SETTINGS_NAV: Array<{
   { id: 'appearance', label: 'Aspetto & Player', desc: 'Tema, uscita video e scorciatoie', icon: Palette },
   { id: 'bookmarks', label: 'Bookmarks', desc: 'Stato live Twitch, frequenza e ordine', icon: Bookmark },
   { id: 'sport', label: 'Sport', desc: 'Filtro Italia/Tutti, cache SWR e loghi', icon: Trophy },
+  { id: 'twitch', label: 'Twitch', desc: 'Adatta/Riempi, profili MPV e blocco ad', icon: Tv },
   { id: 'notifications', label: 'Notifiche', desc: 'Nuovi episodi, background e anteprima', icon: Bell },
   { id: 'history_downloads', label: 'Cronologia & Download', desc: 'Cache visualizzazioni e cartella', icon: Download },
   { id: 'watchparty_store', label: 'WatchParty & Store', desc: 'Nickname, broker TLS e catalogo', icon: Users },
@@ -114,6 +119,13 @@ export function SettingsPage() {
     queryFn: () => scenaClient.getSportCacheStatus(),
     enabled: activeSection === 'sport',
     staleTime: 10_000,
+  });
+  const isDesktopPlatform = isElectronDesktop();
+  const twitchAdblockQuery = useQuery({
+    queryKey: ['twitch', 'adblock-status'],
+    queryFn: () => scenaClient.getTwitchAdblockStatus(),
+    enabled: activeSection === 'twitch' && isDesktopPlatform,
+    refetchInterval: activeSection === 'twitch' && isDesktopPlatform ? 6_000 : false,
   });
   const [brokerHost, setBrokerHost] = useState('');
   const [brokerPort, setBrokerPort] = useState('8883');
@@ -632,6 +644,251 @@ export function SettingsPage() {
                   </label>
                 </div>
               </details>
+            </section>
+          ) : null}
+
+          {activeSection === 'twitch' ? (
+            <section className={`ft-card ${styles.section}`}>
+              <div className={styles.sectionHeaderRow}>
+                <div>
+                  <h2>Twitch &amp; Riproduzione Live</h2>
+                  <p className={styles.hint}>
+                    Adattamento 16:9 senza tagli, profili di latenza MPV, qualità predefinita e proxy locale anti-pubblicità.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="sc-btn-secondary"
+                  disabled={resetSettingsSection.isPending}
+                  onClick={() => {
+                    setSectionNotice('');
+                    resetSettingsSection.mutate('twitch', {
+                      onSuccess: () => {
+                        void twitchAdblockQuery.refetch();
+                        setSectionNotice('Impostazioni Twitch ripristinate ai valori predefiniti.');
+                      },
+                    });
+                  }}
+                >
+                  <RotateCcw size={14} />
+                  <span>Ripristina predefiniti</span>
+                </button>
+              </div>
+
+              {sectionNotice ? <p className={styles.notice}>{sectionNotice}</p> : null}
+
+              <div className={styles.selectGrid}>
+                {isDesktopPlatform ? (
+                  <>
+                    <label className={styles.fieldBox}>
+                      <span>
+                        Adattamento video <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                      </span>
+                      <select
+                        className={styles.selectInput}
+                        value={settingsData?.settings?.twitch_video_fit || 'fit'}
+                        onChange={(e) =>
+                          updateSettings.mutate({ twitch_video_fit: e.target.value as 'fit' | 'fill' })
+                        }
+                      >
+                        <option value="fit">Adatta — mostra sempre l&apos;intero 16:9 senza tagli (predefinito)</option>
+                        <option value="fill">Riempi — riempie il riquadro ritagliando i bordi (panscan)</option>
+                      </select>
+                    </label>
+
+                    <label className={styles.fieldBox}>
+                      <span>
+                        Profilo di riproduzione MPV <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                      </span>
+                      <select
+                        className={styles.selectInput}
+                        value={settingsData?.settings?.twitch_playback_profile || 'stable_anti_ad'}
+                        onChange={(e) =>
+                          updateSettings.mutate({
+                            twitch_playback_profile: e.target.value as 'stable_anti_ad' | 'low_latency',
+                          })
+                        }
+                      >
+                        <option value="stable_anti_ad">Stabile anti-ad — cuscinetto anti-scatti (~4.7 s, predefinito)</option>
+                        <option value="low_latency">Bassa latenza — vicino al tempo reale (~1.8 s)</option>
+                      </select>
+                    </label>
+                  </>
+                ) : null}
+
+                <label className={styles.fieldBox}>
+                  <span>
+                    Qualità predefinita <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                  </span>
+                  <select
+                    className={styles.selectInput}
+                    value={settingsData?.settings?.twitch_default_quality ?? ''}
+                    onChange={(e) => updateSettings.mutate({ twitch_default_quality: e.target.value })}
+                  >
+                    <option value="">Auto (migliore disponibile)</option>
+                    <option value="source">Sorgente (Source / 1080p60)</option>
+                    <option value="1080p">1080p</option>
+                    <option value="720p">720p</option>
+                    <option value="480p">480p</option>
+                  </select>
+                </label>
+              </div>
+
+              {isDesktopPlatform ? (
+                <>
+                  <div className={styles.toggleStack}>
+                    <label className={styles.toggleRow}>
+                      <div>
+                        <strong>
+                          Catch-up automatico della velocità <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                        </strong>
+                        <span>Recupera dolcemente il ritardo accumulato senza saltare fotogrammi né alterare il tono della voce.</span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={settingsData?.settings?.twitch_auto_speed_catchup !== false}
+                        onChange={(e) => updateSettings.mutate({ twitch_auto_speed_catchup: e.target.checked })}
+                      />
+                    </label>
+
+                    <label className={styles.toggleRow}>
+                      <div>
+                        <strong>
+                          Blocco pubblicità (AdStripper locale) <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                        </strong>
+                        <span>
+                          Filtra gli spot HLS tramite proxy locale{' · '}
+                          {twitchAdblockQuery.data?.status === 'active' ? (
+                            <strong className={styles.statusPillOk}>
+                              Attivo (127.0.0.1:{twitchAdblockQuery.data.port} · {twitchAdblockQuery.data.ads_blocked_count} spot filtrati)
+                            </strong>
+                          ) : twitchAdblockQuery.data?.status === 'error' ? (
+                            <strong className={styles.statusPillErr}>
+                              Errore: {twitchAdblockQuery.data.last_error || 'proxy non avviato'}
+                            </strong>
+                          ) : (
+                            <strong className={styles.helper}>Disattivato</strong>
+                          )}
+                        </span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={settingsData?.settings?.twitch_ad_stripper_enabled !== false}
+                        onChange={(e) =>
+                          updateSettings.mutate(
+                            { twitch_ad_stripper_enabled: e.target.checked },
+                            { onSuccess: () => void twitchAdblockQuery.refetch() }
+                          )
+                        }
+                      />
+                    </label>
+                  </div>
+
+                  <details className={styles.advancedBox}>
+                    <summary className={styles.advancedSummary}>Avanzate (buffer MPV, catch-up e log anti-ad)</summary>
+                    <div className={styles.advancedBody}>
+                      <div className={styles.warningBanner}>
+                        <AlertTriangle size={15} />
+                        <span>Cambiarle può causare scatti o buffering su connessioni instabili.</span>
+                        <button
+                          type="button"
+                          className="sc-btn-secondary"
+                          style={{ marginLeft: 'auto', height: 28, padding: '0 10px', fontSize: 12 }}
+                          onClick={() =>
+                            updateSettings.mutate({
+                              twitch_mpv_cache_secs: 12,
+                              twitch_mpv_demuxer_max_mb: 48,
+                              twitch_max_catchup_speed: 1.08,
+                            })
+                          }
+                        >
+                          Ripristina predefiniti
+                        </button>
+                      </div>
+
+                      <div className={styles.selectGrid}>
+                        <label className={styles.fieldBox}>
+                          <span>
+                            Dimensione cache MPV (secondi) <span className={styles.scopePillA}>Tipo A</span>
+                          </span>
+                          <select
+                            className={styles.selectInput}
+                            value={settingsData?.settings?.twitch_mpv_cache_secs ?? 12}
+                            onChange={(e) =>
+                              updateSettings.mutate({ twitch_mpv_cache_secs: Number(e.target.value) })
+                            }
+                          >
+                            <option value={4}>4 s (minima, rischio scatti)</option>
+                            <option value={6}>6 s (bassa latenza)</option>
+                            <option value={12}>12 s (predefinito equilibrato)</option>
+                            <option value={20}>20 s (rete instabile)</option>
+                            <option value={30}>30 s (massima stabilità)</option>
+                          </select>
+                        </label>
+
+                        <label className={styles.fieldBox}>
+                          <span>
+                            Buffer readahead demuxer MPV (MB) <span className={styles.scopePillA}>Tipo A</span>
+                          </span>
+                          <select
+                            className={styles.selectInput}
+                            value={settingsData?.settings?.twitch_mpv_demuxer_max_mb ?? 48}
+                            onChange={(e) =>
+                              updateSettings.mutate({ twitch_mpv_demuxer_max_mb: Number(e.target.value) })
+                            }
+                          >
+                            <option value={24}>24 MB</option>
+                            <option value={48}>48 MB (predefinito)</option>
+                            <option value={96}>96 MB</option>
+                            <option value={128}>128 MB</option>
+                          </select>
+                        </label>
+
+                        <label className={styles.fieldBox}>
+                          <span>
+                            Velocità massima catch-up <span className={styles.scopePillA}>Tipo A</span>
+                          </span>
+                          <select
+                            className={styles.selectInput}
+                            value={String(settingsData?.settings?.twitch_max_catchup_speed ?? 1.08)}
+                            disabled={settingsData?.settings?.twitch_auto_speed_catchup === false}
+                            onChange={(e) =>
+                              updateSettings.mutate({ twitch_max_catchup_speed: Number(e.target.value) })
+                            }
+                          >
+                            <option value="1.04">1.04x (impercettibile)</option>
+                            <option value="1.08">1.08x (predefinito)</option>
+                            <option value="1.12">1.12x (rapido)</option>
+                            <option value="1.18">1.18x (aggressivo)</option>
+                          </select>
+                        </label>
+                      </div>
+
+                      <label className={styles.toggleRow}>
+                        <div>
+                          <strong>
+                            Mostra log blocco pubblicità <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                          </strong>
+                          <span>Visualizza gli eventi del proxy HLS locale senza esporre token o credenziali.</span>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(settingsData?.settings?.twitch_show_adblock_logs)}
+                          onChange={(e) => updateSettings.mutate({ twitch_show_adblock_logs: e.target.checked })}
+                        />
+                      </label>
+
+                      {settingsData?.settings?.twitch_show_adblock_logs ? (
+                        <pre className={styles.diagLogBox}>
+                          {(twitchAdblockQuery.data?.logs || []).length > 0
+                            ? twitchAdblockQuery.data!.logs.join('\n')
+                            : 'Nessun evento registrato in questa sessione.'}
+                        </pre>
+                      ) : null}
+                    </div>
+                  </details>
+                </>
+              ) : null}
             </section>
           ) : null}
 
