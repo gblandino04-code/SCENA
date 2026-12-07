@@ -713,6 +713,26 @@ export function SettingsPage() {
                         <option value="low_latency">Bassa latenza — vicino al tempo reale (~1.8 s)</option>
                       </select>
                     </label>
+
+                    <label className={styles.fieldBox}>
+                      <span>
+                        Nascondi controlli dopo <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                      </span>
+                      <select
+                        className={styles.selectInput}
+                        value={settingsData?.settings?.twitch_controls_hide_delay_ms ?? 2500}
+                        onChange={(e) =>
+                          updateSettings.mutate({
+                            twitch_controls_hide_delay_ms: Number(e.target.value) as 1000 | 2500 | 5000 | 0,
+                          })
+                        }
+                      >
+                        <option value={1000}>1 secondo</option>
+                        <option value={2500}>2,5 secondi (predefinito)</option>
+                        <option value={5000}>5 secondi</option>
+                        <option value={0}>Mai (sempre visibili)</option>
+                      </select>
+                    </label>
                   </>
                 ) : null}
 
@@ -737,6 +757,41 @@ export function SettingsPage() {
               {isDesktopPlatform ? (
                 <>
                   <div className={styles.toggleStack}>
+                    <label className={styles.toggleRow}>
+                      <div>
+                        <strong>
+                          Controlli sopra il video a schermo intero (sperimentale){' '}
+                          <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                        </strong>
+                        <span>
+                          Mostra la barra controlli in una finestra overlay trasparente sopra MPV senza mai spostare né ridimensionare la live. Disattivala per tornare al comportamento classico.
+                        </span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={settingsData?.settings?.twitch_overlay_controls_mode !== false}
+                        onChange={(e) =>
+                          updateSettings.mutate({ twitch_overlay_controls_mode: e.target.checked })
+                        }
+                      />
+                    </label>
+
+                    <label className={styles.toggleRow}>
+                      <div>
+                        <strong>
+                          Nascondi il cursore quando inattivo <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                        </strong>
+                        <span>Nasconde automaticamente il puntatore del mouse insieme ai controlli durante la visione.</span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={settingsData?.settings?.twitch_hide_cursor_on_idle !== false}
+                        onChange={(e) =>
+                          updateSettings.mutate({ twitch_hide_cursor_on_idle: e.target.checked })
+                        }
+                      />
+                    </label>
+
                     <label className={styles.toggleRow}>
                       <div>
                         <strong>

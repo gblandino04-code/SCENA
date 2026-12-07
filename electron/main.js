@@ -168,6 +168,9 @@ function callYouTubeModule(method, ...args) {
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 let mainWindow = null;
+let mpvOverlayWindow = null;
+let mpvOverlayReady = false;
+let mpvOverlayLastState = null;
 let pyProc = null;
 let backendReadyPromise = null;
 let backendInfo = null;
@@ -2643,11 +2646,262 @@ function createMainWindow(forceShow = false) {
     } catch (_) { }
   });
 
+  mainWindow.on('minimize', () => {
+    if (mpvOverlayWindow && !mpvOverlayWindow.isDestroyed()) {
+      mpvOverlayWindow.hide();
+    }
+  });
+
+  mainWindow.on('leave-full-screen', () => {
+    if (mpvOverlayWindow && !mpvOverlayWindow.isDestroyed()) {
+      mpvOverlayWindow.setIgnoreMouseEvents(true);
+      mpvOverlayWindow.hide();
+    }
+  });
+
   mainWindow.on('closed', () => {
+    destroyMpvOverlayWindow();
     stopNativePipWatchdog();
     ytNativePipActive = false;
     mainWindow = null;
   });
+}
+
+const MPV_OVERLAY_HTML = `<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; user-select: none; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: transparent; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .wrap {
+    width: 100%; height: 100%;
+    display: flex; align-items: flex-end;
+    padding: 0 18px 12px;
+    background: linear-gradient(to top, rgba(8, 8, 12, 0.90) 0%, rgba(8, 8, 12, 0.56) 62%, rgba(8, 8, 12, 0.0) 100%);
+    opacity: 1;
+    transition: opacity 200ms ease;
+  }
+  .wrap.hidden { opacity: 0; pointer-events: none; }
+  .wrap.hide-cursor { cursor: none; }
+  .bar {
+    width: 100%; height: 52px;
+    display: flex; align-items: center; gap: 10px;
+    padding: 0 14px;
+    border-radius: 12px;
+    background: rgba(18, 18, 26, 0.88);
+    border: 1px solid rgba(139, 92, 246, 0.34);
+    color: #f4f4f5;
+  }
+  button, select {
+    height: 32px; border-radius: 8px;
+    border: 1px solid rgba(255,255,255,0.14);
+    background: rgba(255,255,255,0.07);
+    color: #f4f4f5; font-size: 12.5px; font-weight: 600;
+    padding: 0 11px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  button:hover, select:hover { background: rgba(139, 92, 246, 0.25); border-color: rgba(139, 92, 246, 0.55); }
+  select option { background: #181822; color: #f4f4f5; }
+  .live-pill {
+    background: rgba(235, 4, 0, 0.22);
+    border-color: rgba(235, 4, 0, 0.55);
+    color: #ff6b6b; font-weight: 700; letter-spacing: 0.04em;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #eb0400; display: inline-block; }
+  .title {
+    flex: 1; min-width: 0; font-size: 13px; font-weight: 600;
+    color: #e4e4e7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    margin: 0 6px;
+  }
+  .vol { width: 84px; accent-color: #8b5cf6; cursor: pointer; }
+</style>
+</head>
+<body>
+  <div id="wrap" class="wrap">
+    <div id="bar" class="bar">
+      <button id="btnLive" class="live-pill" title="Clicca per riagganciare il live edge"><span class="dot"></span>LIVE</button>
+      <button id="btnPlay" title="Pausa / Riprendi">⏸ Pausa</button>
+      <button id="btnMute" title="Audio On/Off">🔊</button>
+      <input id="rngVol" class="vol" type="range" min="0" max="100" value="100" title="Volume" />
+      <span id="txtTitle" class="title">Twitch Live</span>
+      <button id="btnFit" title="Adattamento video 16:9">Adatta</button>
+      <select id="selQual" title="Qualità stream"></select>
+      <button id="btnChat" title="Mostra / Nascondi chat Twitch">Chat</button>
+      <button id="btnExitFs" title="Esci da schermo intero (Esc)">⤡ Esci</button>
+    </div>
+  </div>
+<script>
+  const api = window.scenaMpvOverlay;
+  const wrap = document.getElementById('wrap');
+  const bar = document.getElementById('bar');
+  const btnLive = document.getElementById('btnLive');
+  const btnPlay = document.getElementById('btnPlay');
+  const btnMute = document.getElementById('btnMute');
+  const rngVol = document.getElementById('rngVol');
+  const txtTitle = document.getElementById('txtTitle');
+  const btnFit = document.getElementById('btnFit');
+  const selQual = document.getElementById('selQual');
+  const btnChat = document.getElementById('btnChat');
+  const btnExitFs = document.getElementById('btnExitFs');
+  let lastMoveSent = 0;
+
+  window.addEventListener('mousemove', () => {
+    const now = Date.now();
+    if (now - lastMoveSent > 140) {
+      lastMoveSent = now;
+      api.sendCommand({ type: 'mouseMove' });
+    }
+  });
+  bar.addEventListener('mouseenter', () => api.sendCommand({ type: 'hoverChange', hovering: true }));
+  bar.addEventListener('mouseleave', () => api.sendCommand({ type: 'hoverChange', hovering: false }));
+  btnLive.addEventListener('click', () => api.sendCommand({ type: 'reloadLive' }));
+  btnPlay.addEventListener('click', () => api.sendCommand({ type: 'togglePause' }));
+  btnMute.addEventListener('click', () => api.sendCommand({ type: 'toggleMute' }));
+  rngVol.addEventListener('input', (e) => api.sendCommand({ type: 'setVolume', value: Number(e.target.value) }));
+  btnFit.addEventListener('click', () => api.sendCommand({ type: 'toggleFit' }));
+  selQual.addEventListener('change', (e) => api.sendCommand({ type: 'setQuality', value: e.target.value }));
+  btnChat.addEventListener('click', () => api.sendCommand({ type: 'toggleChat' }));
+  btnExitFs.addEventListener('click', () => api.sendCommand({ type: 'exitFullscreen' }));
+
+  api.onState((st) => {
+    if (!st) return;
+    wrap.classList.toggle('hidden', !st.visible);
+    wrap.classList.toggle('hide-cursor', Boolean(!st.visible && st.hideCursor));
+    btnPlay.textContent = st.paused ? '▶ Riprendi' : '⏸ Pausa';
+    btnMute.textContent = st.muted || st.volume <= 0 ? '🔇' : '🔊';
+    if (document.activeElement !== rngVol) {
+      rngVol.value = String(Math.round(st.volume ?? 100));
+    }
+    txtTitle.textContent = st.title || st.channel || 'Twitch Live';
+    btnFit.textContent = st.videoFit === 'fill' ? 'Riempi' : 'Adatta';
+    btnChat.textContent = st.chatOpen ? 'Chat ✓' : 'Chat';
+    const quals = Array.isArray(st.qualities) ? st.qualities : [];
+    const curSig = quals.join('|');
+    if (selQual.dataset.sig !== curSig) {
+      selQual.dataset.sig = curSig;
+      selQual.innerHTML = '';
+      for (const q of quals) {
+        const opt = document.createElement('option');
+        opt.value = q;
+        opt.textContent = q;
+        selQual.appendChild(opt);
+      }
+    }
+    selQual.style.display = quals.length > 0 ? '' : 'none';
+    if (st.quality && quals.includes(st.quality) && document.activeElement !== selQual) {
+      selQual.value = st.quality;
+    }
+  });
+</script>
+</body>
+</html>`;
+
+function destroyMpvOverlayWindow() {
+  mpvOverlayReady = false;
+  mpvOverlayLastState = null;
+  if (mpvOverlayWindow && !mpvOverlayWindow.isDestroyed()) {
+    try {
+      mpvOverlayWindow.destroy();
+    } catch (_) {}
+  }
+  mpvOverlayWindow = null;
+}
+
+async function ensureMpvOverlayWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return null;
+  if (mpvOverlayWindow && !mpvOverlayWindow.isDestroyed()) {
+    return mpvOverlayWindow;
+  }
+  mpvOverlayReady = false;
+  mpvOverlayWindow = new BrowserWindow({
+    parent: mainWindow,
+    x: 0,
+    y: 0,
+    width: 640,
+    height: 88,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    closable: false,
+    focusable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    show: false,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, 'mpvOverlayPreload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+  mpvOverlayWindow.setIgnoreMouseEvents(true, { forward: true });
+  mpvOverlayWindow.on('closed', () => {
+    mpvOverlayWindow = null;
+    mpvOverlayReady = false;
+  });
+  await mpvOverlayWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(MPV_OVERLAY_HTML));
+  mpvOverlayReady = true;
+  if (mpvOverlayLastState && mpvOverlayWindow && !mpvOverlayWindow.isDestroyed()) {
+    mpvOverlayWindow.webContents.send('scena:mpv-overlay-state', mpvOverlayLastState);
+  }
+  return mpvOverlayWindow;
+}
+
+async function syncMpvOverlayWindow(state) {
+  mpvOverlayLastState = state || null;
+  if (!state || !state.active || !mainWindow || mainWindow.isDestroyed() || mainWindow.isMinimized()) {
+    if (mpvOverlayWindow && !mpvOverlayWindow.isDestroyed()) {
+      mpvOverlayWindow.setIgnoreMouseEvents(true);
+      mpvOverlayWindow.hide();
+    }
+    return { ok: true, shown: false };
+  }
+  const win = await ensureMpvOverlayWindow();
+  if (!win || win.isDestroyed() || !mainWindow || mainWindow.isDestroyed()) {
+    return { ok: false, shown: false };
+  }
+  const cb = mainWindow.getContentBounds();
+  const rel = state.bounds || {};
+  const overlayH = 88;
+  const relLeft = Math.max(0, Math.round(Number(rel.left) || 0));
+  const relWidth = Math.max(200, Math.min(cb.width - relLeft, Math.round(Number(rel.width) || cb.width)));
+  const relBottom = Math.max(overlayH, Math.min(cb.height, Math.round(Number(rel.bottom) || cb.height)));
+  const targetBounds = {
+    x: cb.x + relLeft,
+    y: cb.y + relBottom - overlayH,
+    width: relWidth,
+    height: overlayH,
+  };
+  const cur = win.getBounds();
+  if (
+    cur.x !== targetBounds.x ||
+    cur.y !== targetBounds.y ||
+    cur.width !== targetBounds.width ||
+    cur.height !== targetBounds.height
+  ) {
+    win.setBounds(targetBounds, false);
+  }
+  if (state.visible) {
+    win.setIgnoreMouseEvents(false);
+  } else {
+    win.setIgnoreMouseEvents(true, { forward: true });
+  }
+  if (!win.isVisible()) {
+    win.showInactive();
+  }
+  if (mpvOverlayReady) {
+    win.webContents.send('scena:mpv-overlay-state', state);
+  }
+  return { ok: true, shown: true, visible: Boolean(state.visible) };
 }
 
 function registerIpc() {
@@ -3026,9 +3280,27 @@ function registerIpc() {
   ipcMain.handle('scena:set-window-fullscreen', (_ev, fsFlag) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setFullScreen(Boolean(fsFlag));
+      if (!fsFlag && mpvOverlayWindow && !mpvOverlayWindow.isDestroyed()) {
+        mpvOverlayWindow.setIgnoreMouseEvents(true);
+        mpvOverlayWindow.hide();
+      }
       return mainWindow.isFullScreen();
     }
     return false;
+  });
+
+  ipcMain.handle('scena:mpv-overlay-sync', async (_ev, state) => {
+    try {
+      return await syncMpvOverlayWindow(state);
+    } catch (err) {
+      return { ok: false, message: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.on('scena:mpv-overlay-action', (_ev, payload) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('scena:mpv-overlay-cmd', payload || {});
+    }
   });
 
   ipcMain.handle('scena:consume-deep-link', () => {

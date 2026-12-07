@@ -277,6 +277,9 @@ export function PlayerPage() {
   const twitchVideoFit = globalSettingsResp?.settings?.twitch_video_fit === 'fill' ? 'fill' : 'fit';
   const twitchPlaybackProfile =
     globalSettingsResp?.settings?.twitch_playback_profile === 'low_latency' ? 'low_latency' : 'stable_anti_ad';
+  const overlayControlsMode = globalSettingsResp?.settings?.twitch_overlay_controls_mode !== false;
+  const controlsHideDelayMs = globalSettingsResp?.settings?.twitch_controls_hide_delay_ms ?? 2500;
+  const hideCursorOnIdle = globalSettingsResp?.settings?.twitch_hide_cursor_on_idle !== false;
   const [showYtAuthModal, setShowYtAuthModal] = useState(false);
   const [ytAuthModalReason, setYtAuthModalReason] = useState<string | undefined>(undefined);
   const [showCastModal, setShowCastModal] = useState(false);
@@ -876,12 +879,14 @@ export function PlayerPage() {
       window.clearTimeout(hudTimerRef.current);
       hudTimerRef.current = null;
     }
-    hudTimerRef.current = window.setTimeout(() => {
-      if (!hudHoveringControlsRef.current) {
-        setHudVisible(false);
-      }
-    }, 2000);
-  }, []);
+    if (controlsHideDelayMs > 0) {
+      hudTimerRef.current = window.setTimeout(() => {
+        if (!hudHoveringControlsRef.current) {
+          setHudVisible(false);
+        }
+      }, controlsHideDelayMs);
+    }
+  }, [controlsHideDelayMs]);
 
   const sendYtBridgeCommand = useCallback(
     (payload: {
@@ -2898,10 +2903,12 @@ export function PlayerPage() {
       const dpr = window.devicePixelRatio || 1;
       const topReservePx = isMiniMode ? 34 : 0;
       let bottomReservePx = 0;
-      if (isFullscreen && hudVisible) {
+      // Fix 4c: con overlayControlsMode attivo (default) bottomReservePx è SEMPRE 0 ->
+      // la live non si sposta né ridimensiona mai e i mouse move producono ZERO SetWindowPos sull'HWND di MPV.
+      // Se overlayControlsMode viene spento dall'utente, resta attivo il fallback classico.
+      if (!overlayControlsMode && isFullscreen && hudVisible) {
         const deckRect = twixyDeckRef.current?.getBoundingClientRect();
         if (deckRect && deckRect.height > 20) {
-          // Sottrai SOLO la porzione che si sovrappone davvero a playerFrame (evita doppio taglio e spostamento in alto)
           const overlap = Math.max(0, Math.min(rect.bottom, deckRect.bottom) - Math.max(rect.top, deckRect.top));
           bottomReservePx = Math.ceil(overlap);
         }
@@ -2940,7 +2947,149 @@ export function PlayerPage() {
       window.removeEventListener('scroll', schedule, true);
       window.clearInterval(intervalId);
     };
-  }, [mpvEmbeddedActive, mpvOverlayBlocked, isPip, isMiniMode, miniPlayerPos, isFullscreen, hudVisible, sidebarExpanded, showTwitchChat, theaterMode]);
+  }, [
+    mpvEmbeddedActive,
+    mpvOverlayBlocked,
+    isPip,
+    isMiniMode,
+    miniPlayerPos,
+    isFullscreen,
+    overlayControlsMode,
+    overlayControlsMode ? false : hudVisible,
+    sidebarExpanded,
+    showTwitchChat,
+    theaterMode,
+  ]);
+
+  const useNativeMpvFsOverlay =
+    isElectronDesktop() && mpvEmbeddedActive && isFullscreen && !isMiniMode && !isPip && !mpvOverlayBlocked && overlayControlsMode;
+
+  // Sincronizza BrowserWindow overlay trasparente sopra l'HWND di MPV a schermo intero (senza mai spostare MPV)
+  useEffect(() => {
+    if (!isElectronDesktop() || !window.scena?.syncMpvOverlay) return;
+    if (!useNativeMpvFsOverlay) {
+      window.scena.syncMpvOverlay({ active: false }).catch(() => { });
+      return;
+    }
+    const pushOverlay = () => {
+      const el = playerFrameRef.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      window.scena
+        ?.syncMpvOverlay?.({
+          active: true,
+          visible: hudVisible || !isPlaying,
+          hideCursor: hideCursorOnIdle,
+          bounds: {
+            left: Math.round(r.left),
+            top: Math.round(r.top),
+            bottom: Math.round(r.bottom),
+            width: Math.round(r.width),
+            height: Math.round(r.height),
+          },
+          paused: !isPlaying,
+          muted,
+          volume: Math.round(volume * 100),
+          channel: target?.mediaId || '',
+          title: streamQuery.data?.title || streamQuery.data?.twitchDisplayName || target?.title || '',
+          quality: preferredTwitchQuality || streamQuery.data?.activeQualityValue || '',
+          qualities: (streamQuery.data?.explicitQualities || []).map((q) => q.value).filter(Boolean),
+          videoFit: twitchVideoFit,
+          chatOpen: showTwitchChat,
+        })
+        .catch(() => { });
+    };
+    pushOverlay();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(pushOverlay) : null;
+    if (ro && playerFrameRef.current) ro.observe(playerFrameRef.current);
+    window.addEventListener('resize', pushOverlay);
+    return () => {
+      if (ro) ro.disconnect();
+      window.removeEventListener('resize', pushOverlay);
+    };
+  }, [
+    useNativeMpvFsOverlay,
+    hudVisible,
+    hideCursorOnIdle,
+    isPlaying,
+    muted,
+    volume,
+    target?.mediaId,
+    target?.title,
+    streamQuery.data?.title,
+    streamQuery.data?.twitchDisplayName,
+    streamQuery.data?.activeQualityValue,
+    streamQuery.data?.explicitQualities,
+    preferredTwitchQuality,
+    twitchVideoFit,
+    showTwitchChat,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      window.scena?.syncMpvOverlay?.({ active: false }).catch(() => { });
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isElectronDesktop() || !window.scena?.onMpvOverlayCommand) return;
+    return window.scena.onMpvOverlayCommand((cmd) => {
+      if (!cmd?.type) return;
+      switch (cmd.type) {
+        case 'mouseMove':
+          bumpHud();
+          break;
+        case 'hoverChange':
+          hudHoveringControlsRef.current = Boolean(cmd.hovering);
+          if (cmd.hovering) setHudVisible(true);
+          else bumpHud();
+          break;
+        case 'togglePause':
+          handleTogglePlay();
+          break;
+        case 'reloadLive':
+          if (!isWpGuest) snapToLiveEdge(true);
+          break;
+        case 'toggleMute':
+          setMuted(!mutedRef.current);
+          bumpHud();
+          break;
+        case 'setVolume': {
+          const vPct = Math.max(0, Math.min(100, Number(cmd.value ?? 100)));
+          setVolume(vPct / 100);
+          setMuted(vPct <= 0);
+          bumpHud();
+          break;
+        }
+        case 'toggleFit': {
+          const nextFit = twitchVideoFit === 'fill' ? 'fit' : 'fill';
+          scenaClient
+            .updateSettings({ twitch_video_fit: nextFit })
+            .then(() => queryClient.invalidateQueries({ queryKey: ['settings'] }))
+            .catch(() => { });
+          bumpHud();
+          break;
+        }
+        case 'setQuality':
+          setPreferredTwitchQuality(String(cmd.value || ''));
+          bumpHud();
+          break;
+        case 'toggleChat':
+          setShowTwitchChat((prev) => !prev);
+          bumpHud();
+          break;
+        case 'exitFullscreen':
+          if (document.fullscreenElement) {
+            document.exitFullscreen().catch(() => { });
+          } else {
+            void setNativeFullscreen(false, false);
+          }
+          break;
+        default:
+          break;
+      }
+    });
+  }, [bumpHud, handleTogglePlay, isWpGuest, queryClient, setMuted, setPreferredTwitchQuality, setShowTwitchChat, setVolume, snapToLiveEdge, twitchVideoFit]);
 
   // Se non siamo su /player e non c'è nessun video attivo in background, non montare nulla
   if (!isPlayerRoute && !target) {
@@ -3391,6 +3540,7 @@ export function PlayerPage() {
     handleToggleTwitchVods();
   };
   const hidePlayerCursor =
+    hideCursorOnIdle &&
     !isMiniMode &&
     !hudVisible &&
     !showTwixySettings &&
@@ -4098,7 +4248,7 @@ export function PlayerPage() {
             {!isMiniMode && isTwitchLive ? (
               <div
                 ref={twixyDeckRef}
-                className={`${styles.twixyDeck} ${hideFsControls ? styles.controlsBarHidden : ''}`}
+                className={`${styles.twixyDeck} ${hideFsControls || useNativeMpvFsOverlay ? styles.controlsBarHidden : ''}`}
                 onMouseEnter={() => {
                   hudHoveringControlsRef.current = true;
                   setHudVisible(true);

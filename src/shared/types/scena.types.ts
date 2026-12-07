@@ -1269,6 +1269,22 @@ export interface IScenaElectronBridge {
   notifyRendererReady?: () => Promise<boolean>;
   getNativeWindowHandle?: () => Promise<{ ok: boolean; hwnd: number; dpr: number }>;
   setWindowFullscreen?: (fs: boolean) => Promise<boolean>;
+  syncMpvOverlay?: (state: {
+    active: boolean;
+    visible?: boolean;
+    hideCursor?: boolean;
+    bounds?: { left: number; top: number; bottom: number; width: number; height: number };
+    paused?: boolean;
+    muted?: boolean;
+    volume?: number;
+    channel?: string;
+    title?: string;
+    quality?: string;
+    qualities?: string[];
+    videoFit?: 'fit' | 'fill';
+    chatOpen?: boolean;
+  }) => Promise<{ ok: boolean; shown?: boolean; visible?: boolean }>;
+  onMpvOverlayCommand?: (cb: (cmd: { type: string; value?: unknown; hovering?: boolean }) => void) => () => void;
   consumeDeepLink?: () => Promise<string | null>;
   onDeepLink?: (cb: (url: string) => void) => () => void;
   reloadElectronModules?: () => Promise<{ ok: boolean; youtubeLoaded?: boolean }>;

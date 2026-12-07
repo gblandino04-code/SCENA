@@ -409,7 +409,7 @@ SETTINGS_SCHEMA: Dict[str, Dict[str, Any]] = {
         "platform": "desktop",
     },
     "twitch_overlay_controls_mode": {
-        "default": False,
+        "default": True,
         "type": "bool",
         "section": "twitch",
         "scope": "device",
