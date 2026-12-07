@@ -20566,646 +20566,165 @@ class TwitchAdapter:
 
 
 
-    def get_channels_bookmark_info(self, logins: List[str]) -> Dict[str, Dict[str, Any]]:
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        """Batch GQL per Bookmark: restituisce sempre avatar profilo (on/offline) + stato live, spettatori, titolo, categoria e started_at."""
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        clean = list(dict.fromkeys(str(x).strip().lower() for x in (logins or []) if str(x).strip()))
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        if not clean:
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            return {}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        out: Dict[str, Dict[str, Any]] = {}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        try:
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            # Batch GQL a blocchi di 20 canali per singolo round-trip
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            for idx in range(0, len(clean), 20):
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                chunk = clean[idx : idx + 20]
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                parts = []
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                for j, lg in enumerate(chunk):
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                    safe_lg = lg.replace('"', "").replace("\\", "")
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                    parts.append(
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                        f'u{j}: user(login: "{safe_lg}") {{ '
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                        f'login displayName profileImageURL(width: 150) '
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                        f'stream {{ title viewersCount createdAt game {{ displayName }} }} }}'
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                    )
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                gql_q = "query { " + " ".join(parts) + " }"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                data = self._gql_query(gql_q, use_auth=False, timeout=8)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                for j, lg in enumerate(chunk):
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                    u_node = data.get(f"u{j}")
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                    if not isinstance(u_node, dict):
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                        continue
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                    st_node = u_node.get("stream") if isinstance(u_node.get("stream"), dict) else None
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                    game_node = st_node.get("game") if (st_node and isinstance(st_node.get("game"), dict)) else {}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                    out[lg] = {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                        "login": str(u_node.get("login") or lg).strip().lower(),
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                        "display_name": str(u_node.get("displayName") or lg).strip(),
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                        "avatar_url": str(u_node.get("profileImageURL") or "").strip(),
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                        "is_live": bool(st_node),
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                        "viewers": int(st_node.get("viewersCount") or 0) if st_node else 0,
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                        "stream_title": str(st_node.get("title") or "").strip() if st_node else "",
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                        "category": str(game_node.get("displayName") or "").strip() if st_node else "",
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                        "started_at": str(st_node.get("createdAt") or "").strip() if st_node else "",
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                    }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        except Exception:
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            pass
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        return out
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    def get_channels_bookmark_info(self, logins: List[Any]) -> Dict[str, Dict[str, Any]]:
+        """Batch stato canali per Bookmark: primario self._gql (con user_id immutabile + started_at) e fallback automatico eng.get_channels_status().
+        Non trasforma mai errori di rete o risposte vuote/corrotte in 'offline'."""
+        targets: List[Dict[str, str]] = []
+        seen_t = set()
+        for raw in (logins or []):
+            if isinstance(raw, dict):
+                uid = str(raw.get("user_id") or "").strip()
+                if not uid.isdigit():
+                    uid = ""
+                lg = str(raw.get("login") or "").strip().lower()
+                key = str(raw.get("key") or (f"id:{uid}" if uid else lg)).strip()
+            else:
+                uid = ""
+                lg = str(raw or "").strip().lower()
+                key = lg
+            if not uid and not lg:
+                continue
+            dedup_sig = (uid, lg, key)
+            if dedup_sig in seen_t:
+                continue
+            seen_t.add(dedup_sig)
+            targets.append({"key": key, "user_id": uid, "login": lg})
+
+        if not targets:
+            return {}
+
+        out: Dict[str, Dict[str, Any]] = {}
+        unresolved: List[Dict[str, str]] = []
+        gql_error: Optional[Exception] = None
+
+        def _store_entry(t: Dict[str, str], info: Dict[str, Any]) -> None:
+            if t.get("key"):
+                out[t["key"]] = info
+            if t.get("login"):
+                out[t["login"]] = info
+            r_lg = str(info.get("login") or "").strip().lower()
+            if r_lg:
+                out[r_lg] = info
+            r_uid = str(info.get("user_id") or "").strip()
+            if r_uid:
+                out[f"id:{r_uid}"] = info
+
+        # 1) Percorso primario: Batch GQL a blocchi di 35 (supporta >100 canali senza limiti Helix/GQL)
+        for idx in range(0, len(targets), 35):
+            chunk = targets[idx : idx + 35]
+            parts = []
+            valid_chunk: List[Dict[str, str]] = []
+            for t in chunk:
+                j = len(valid_chunk)
+                if t["user_id"]:
+                    parts.append(
+                        f'u{j}: user(id: "{t["user_id"]}") {{ '
+                        f'id login displayName profileImageURL(width: 150) '
+                        f'stream {{ id title viewersCount createdAt game {{ displayName }} }} }}'
+                    )
+                    valid_chunk.append(t)
+                else:
+                    safe_lg = re.sub(r'[^a-z0-9_]', "", t["login"])
+                    if not safe_lg:
+                        continue
+                    parts.append(
+                        f'u{j}: user(login: "{safe_lg}") {{ '
+                        f'id login displayName profileImageURL(width: 150) '
+                        f'stream {{ id title viewersCount createdAt game {{ displayName }} }} }}'
+                    )
+                    valid_chunk.append(t)
+            if not parts:
+                continue
+            gql_q = "query { " + " ".join(parts) + " }"
+            try:
+                resp = self._gql(gql_q, use_auth=False)
+                data = resp.get("data") if isinstance(resp, dict) else None
+                has_gql_errors = bool(isinstance(resp, dict) and resp.get("errors"))
+                if not isinstance(data, dict) or (not data and has_gql_errors):
+                    gql_error = TwitchAdapterError("TWITCH_GQL_INVALID", "Risposta GQL vuota o con errori.")
+                    unresolved.extend(valid_chunk)
+                    continue
+                for j, t in enumerate(valid_chunk):
+                    alias = f"u{j}"
+                    if alias not in data:
+                        unresolved.append(t)
+                        continue
+                    u_node = data.get(alias)
+                    if not isinstance(u_node, dict):
+                        if t["login"] and (t["user_id"] or has_gql_errors):
+                            unresolved.append(t)
+                        continue
+                    resolved_uid = str(u_node.get("id") or t["user_id"] or "").strip()
+                    resolved_lg = str(u_node.get("login") or t["login"] or "").strip().lower()
+                    if not resolved_lg and not resolved_uid:
+                        unresolved.append(t)
+                        continue
+                    if "stream" not in u_node:
+                        unresolved.append(t)
+                        continue
+                    st_raw = u_node.get("stream")
+                    st_node = st_raw if isinstance(st_raw, dict) else None
+                    game_node = st_node.get("game") if (st_node and isinstance(st_node.get("game"), dict)) else {}
+                    info = {
+                        "user_id": resolved_uid,
+                        "login": resolved_lg,
+                        "display_name": str(u_node.get("displayName") or resolved_lg).strip(),
+                        "avatar_url": str(u_node.get("profileImageURL") or "").strip(),
+                        "is_live": bool(st_node),
+                        "viewers": int(st_node.get("viewersCount") or 0) if st_node else 0,
+                        "stream_title": str(st_node.get("title") or "").strip() if st_node else "",
+                        "category": str(game_node.get("displayName") or "").strip() if st_node else "",
+                        "started_at": str(st_node.get("createdAt") or "").strip() if st_node else "",
+                        "source_path": "gql",
+                    }
+                    _store_entry(t, info)
+            except Exception as exc:
+                gql_error = exc
+                unresolved.extend(valid_chunk)
+
+        # 2) Fallback automatico su eng.get_channels_status() per i canali non risolti da GQL
+        fb_targets = [t for t in unresolved if t.get("login") and t["key"] not in out and t["login"] not in out]
+        fb_error: Optional[Exception] = None
+        if fb_targets:
+            fb_logins = list(dict.fromkeys(t["login"] for t in fb_targets if t.get("login")))
+            try:
+                eng = self._ensure_engine()
+                for idx in range(0, len(fb_logins), 50):
+                    sub_lgs = fb_logins[idx : idx + 50]
+                    rows = eng.get_channels_status(sub_lgs) or []
+                    row_by_lg: Dict[str, Dict[str, Any]] = {}
+                    for r in rows:
+                        if isinstance(r, dict) and r.get("login"):
+                            row_by_lg[str(r["login"]).strip().lower()] = r
+                    for t in fb_targets:
+                        r = row_by_lg.get(t["login"])
+                        if not isinstance(r, dict) or "is_live" not in r:
+                            continue
+                        is_live = bool(r.get("is_live", False))
+                        info = {
+                            "user_id": t.get("user_id") or "",
+                            "login": str(r.get("login") or t["login"]).strip().lower(),
+                            "display_name": str(r.get("display_name") or t["login"]).strip(),
+                            "avatar_url": str(r.get("avatar_url") or "").strip(),
+                            "is_live": is_live,
+                            "viewers": int(r.get("viewers") or 0) if is_live else 0,
+                            "stream_title": str(r.get("title") or "").strip() if is_live else "",
+                            "category": str(r.get("game") or "").strip() if is_live else "",
+                            "started_at": "",
+                            "source_path": "engine_fallback",
+                        }
+                        _store_entry(t, info)
+            except Exception as exc:
+                fb_error = exc
+
+        if not out and (gql_error is not None or fb_error is not None):
+            err = fb_error or gql_error
+            raise TwitchAdapterError(
+                "TWITCH_BOOKMARK_STATUS_FAILED",
+                f"Impossibile verificare lo stato live Twitch: {err}",
+            )
+        return out
+
     def get_favorites(self) -> Dict[str, Any]:
 
 

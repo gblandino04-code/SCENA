@@ -821,6 +821,8 @@ export interface IBookmarkItem {
   release_badge: string;
   pinned?: boolean;
   pin_order?: number;
+  twitch_user_id?: string;
+  twitch_login?: string;
   twitch_avatar_url?: string;
   twitch_display_name?: string;
   twitch_is_live?: boolean;
@@ -828,6 +830,8 @@ export interface IBookmarkItem {
   twitch_stream_title?: string;
   twitch_category?: string;
   twitch_started_at?: string;
+  twitch_status_pending?: boolean;
+  twitch_status_stale?: boolean;
   extra: Record<string, unknown>;
   created_at: number;
   updated_at: number;
@@ -842,6 +846,7 @@ export interface IBookmarksResponse {
   in_progress_count?: number;
   last_check_ts: number;
   checking: boolean;
+  twitch_last_error?: string;
 }
 
 /* --- WatchParty --- */
@@ -989,7 +994,16 @@ export interface IWatchHistoryResponse {
 }
 
 /* --- Settings --- */
+export interface ISettingSchemaMeta {
+  default: unknown;
+  section: string;
+  scope: 'device' | 'user_pref';
+  tipo: 'A' | 'B';
+  platform: 'all' | 'desktop' | 'android';
+}
+
 export interface ISettingsData {
+  config_schema_version?: number;
   theme: ScenaTheme;
   player_exit_behavior?: PlayerExitBehavior;
   download_dir?: string;
@@ -1009,6 +1023,49 @@ export interface ISettingsData {
   store_catalog_url?: string;
   store_channel?: 'stable' | 'beta';
   bookmarks_check_interval_min: number;
+  bookmarks_twitch_v2?: boolean;
+  bookmarks_twitch_refresh_sec?: 30 | 60 | 300 | 0;
+  bookmarks_twitch_live_on_top?: boolean;
+  bookmarks_twitch_show_stale_badge?: boolean;
+  sport_default_filter?: 'all' | 'italy';
+  sport_auto_refresh?: boolean;
+  sport_live_refresh_sec?: 15 | 30 | 60;
+  sport_prewarm_on_startup?: boolean;
+  twitch_video_fit?: 'fit' | 'fill';
+  twitch_playback_profile?: 'low_latency' | 'stable_anti_ad';
+  twitch_auto_speed_catchup?: boolean;
+  twitch_max_catchup_speed?: number;
+  twitch_default_quality?: '' | 'source' | '1080p' | '720p' | '480p' | string;
+  twitch_ad_stripper_enabled?: boolean;
+  twitch_show_adblock_logs?: boolean;
+  twitch_mpv_cache_secs?: number;
+  twitch_mpv_demuxer_max_mb?: number;
+  twitch_overlay_controls_mode?: boolean;
+  twitch_controls_hide_delay_ms?: 1000 | 2500 | 5000 | 0;
+  twitch_hide_cursor_on_idle?: boolean;
+  twitch_chat_show_timestamps?: boolean;
+  twitch_chat_show_badges?: boolean;
+  twitch_chat_enable_third_party_emotes?: boolean;
+  twitch_chat_font_size?: number;
+  youtube_android_auth_method?: 'device_flow' | 'cookie_manual';
+  youtube_diagnostic_logs_enabled?: boolean;
+  supabase_url?: string;
+  supabase_anon_key?: string;
+  sync_auto_enabled?: boolean;
+  sync_manga_progress?: boolean;
+  sync_watch_history?: boolean;
+  sync_wifi_only?: boolean;
+  sync_poll_interval_sec?: number;
+  manga_enabled_sites?: Record<string, boolean>;
+  manga_custom_sites?: Array<Record<string, unknown>>;
+  manga_read_scroll_ratio?: number;
+  manga_read_dwell_sec?: number;
+  manga_history_delay_sec?: number;
+  manga_auto_track_saved?: boolean;
+  manga_adblock_enabled?: boolean;
+  manga_metadata_providers?: string[];
+  manga_notify_new_chapters?: boolean;
+  manga_notify_interval_min?: number;
   notify_enabled?: boolean;
   notify_on_app_open?: boolean;
   notify_keep_background?: boolean;
@@ -1083,6 +1140,7 @@ export interface ISourceHealth {
 export interface ISettingsResponse {
   ok: true;
   settings: ISettingsData;
+  schema?: Record<string, ISettingSchemaMeta>;
   sources?: Record<string, ISourceHealth>;
 }
 

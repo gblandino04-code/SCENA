@@ -15,13 +15,13 @@ function sortBookmarks(items: IBookmarkItem[]): IBookmarkItem[] {
   });
 }
 
-export function useBookmarks(enabled = true) {
+export function useBookmarks(enabled = true, refetchIntervalMs: number | false = 60_000) {
   return useQuery({
     queryKey: bookmarkKeys.list(),
     queryFn: () => scenaClient.getBookmarks(),
     enabled,
-    staleTime: 30_000,
-    refetchInterval: 60_000,
+    staleTime: 25_000,
+    refetchInterval: refetchIntervalMs,
   });
 }
 

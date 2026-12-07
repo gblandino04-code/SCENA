@@ -1,10 +1,12 @@
 import { type FormEvent, useEffect, useState } from 'react';
 import {
   Bell,
+  Bookmark,
   Download,
   Globe,
   Palette,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   Users,
@@ -20,6 +22,7 @@ import styles from './settings-main.module.css';
 
 type SettingsSectionId =
   | 'appearance'
+  | 'bookmarks'
   | 'notifications'
   | 'history_downloads'
   | 'watchparty_store'
@@ -33,6 +36,7 @@ const SETTINGS_NAV: Array<{
   icon: typeof Palette;
 }> = [
   { id: 'appearance', label: 'Aspetto & Player', desc: 'Tema, uscita video e scorciatoie', icon: Palette },
+  { id: 'bookmarks', label: 'Bookmarks', desc: 'Stato live Twitch, frequenza e ordine', icon: Bookmark },
   { id: 'notifications', label: 'Notifiche', desc: 'Nuovi episodi, background e anteprima', icon: Bell },
   { id: 'history_downloads', label: 'Cronologia & Download', desc: 'Cache visualizzazioni e cartella', icon: Download },
   { id: 'watchparty_store', label: 'WatchParty & Store', desc: 'Nickname, broker TLS e catalogo', icon: Users },
@@ -91,7 +95,8 @@ export function SettingsPage() {
   const { data: settingsData } = useSettings();
   const { data: bookmarksData } = useBookmarks(true);
   const sources = settingsData?.sources || {};
-  const { updateSettings, refreshDomainFromTelegram } = useSettingsMutations();
+  const { updateSettings, resetSettingsSection, refreshDomainFromTelegram } = useSettingsMutations();
+  const [sectionNotice, setSectionNotice] = useState('');
   const [brokerHost, setBrokerHost] = useState('');
   const [brokerPort, setBrokerPort] = useState('8883');
   const [brokerUser, setBrokerUser] = useState('');
@@ -477,6 +482,141 @@ export function SettingsPage() {
         </nav>
 
         <div className={styles.content}>
+          {activeSection === 'bookmarks' ? (
+            <section className={`ft-card ${styles.section}`}>
+              <div className={styles.sectionHeaderRow}>
+                <div>
+                  <h2>Bookmarks &amp; Stato Live Twitch</h2>
+                  <p className={styles.hint}>
+                    Gestisci controllo live Twitch, frequenza di aggiornamento e ordinamento nella scheda Bookmark. Le modifiche sono immediate.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="sc-btn-secondary"
+                  disabled={resetSettingsSection.isPending}
+                  onClick={() => {
+                    setSectionNotice('');
+                    resetSettingsSection.mutate('bookmarks', {
+                      onSuccess: () => {
+                        queryClient.invalidateQueries({ queryKey: ['bookmarks'] });
+                        setSectionNotice('Impostazioni Bookmarks ripristinate ai valori predefiniti.');
+                      },
+                    });
+                  }}
+                >
+                  <RotateCcw size={14} />
+                  <span>Ripristina predefiniti</span>
+                </button>
+              </div>
+
+              {sectionNotice ? <p className={styles.notice}>{sectionNotice}</p> : null}
+
+              <div className={styles.toggleStack}>
+                <label className={styles.toggleRow}>
+                  <div>
+                    <strong>
+                      Controllo stato live Twitch <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                    </strong>
+                    <span>Verifica in batch lo stato live, gli spettatori e da quanto tempo gli streamer salvati sono in diretta.</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settingsData?.settings?.bookmarks_twitch_v2 !== false}
+                    onChange={(e) =>
+                      updateSettings.mutate(
+                        { bookmarks_twitch_v2: e.target.checked },
+                        { onSuccess: () => queryClient.invalidateQueries({ queryKey: ['bookmarks'] }) }
+                      )
+                    }
+                  />
+                </label>
+
+                <label className={styles.toggleRow}>
+                  <div>
+                    <strong>
+                      Streamer in live in cima <span className={styles.scopePillB}>Sincronizzata · Tipo B</span>
+                    </strong>
+                    <span>Mostra automaticamente gli streamer in diretta subito sotto i contenuti pinnati, lasciando gli offline confermati in fondo.</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settingsData?.settings?.bookmarks_twitch_live_on_top !== false}
+                    onChange={(e) =>
+                      updateSettings.mutate(
+                        { bookmarks_twitch_live_on_top: e.target.checked },
+                        { onSuccess: () => queryClient.invalidateQueries({ queryKey: ['bookmarks'] }) }
+                      )
+                    }
+                  />
+                </label>
+
+                <label className={styles.toggleRow}>
+                  <div>
+                    <strong>
+                      Mostra badge &laquo;Stato non aggiornato&raquo; <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                    </strong>
+                    <span>Avvisa quando la rete o Twitch non rispondono e viene mostrato l&apos;ultimo stato noto senza segnare falsi offline.</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settingsData?.settings?.bookmarks_twitch_show_stale_badge !== false}
+                    onChange={(e) =>
+                      updateSettings.mutate({ bookmarks_twitch_show_stale_badge: e.target.checked })
+                    }
+                  />
+                </label>
+              </div>
+
+              <div className={styles.selectGrid}>
+                <label className={styles.fieldBox}>
+                  <span>
+                    Frequenza aggiornamento live <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                  </span>
+                  <select
+                    className={styles.selectInput}
+                    value={settingsData?.settings?.bookmarks_twitch_refresh_sec ?? 60}
+                    disabled={settingsData?.settings?.bookmarks_twitch_v2 === false}
+                    onChange={(e) =>
+                      updateSettings.mutate(
+                        { bookmarks_twitch_refresh_sec: Number(e.target.value) as 30 | 60 | 300 | 0 },
+                        { onSuccess: () => queryClient.invalidateQueries({ queryKey: ['bookmarks'] }) }
+                      )
+                    }
+                  >
+                    <option value={30}>Ogni 30 secondi</option>
+                    <option value={60}>Ogni 1 minuto (predefinito)</option>
+                    <option value={300}>Ogni 5 minuti</option>
+                    <option value={0}>Solo manuale (pulsante Controlla ora)</option>
+                  </select>
+                </label>
+              </div>
+
+              <details className={styles.advancedBox}>
+                <summary className={styles.advancedSummary}>Avanzate</summary>
+                <div className={styles.advancedBody}>
+                  <label className={styles.fieldBox}>
+                    <span>
+                      Intervallo controllo automatico nuovi episodi serie/anime <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                    </span>
+                    <select
+                      className={styles.selectInput}
+                      value={checkIntervalMin}
+                      onChange={(e) =>
+                        updateSettings.mutate({ bookmarks_check_interval_min: Number(e.target.value) })
+                      }
+                    >
+                      <option value={5}>Ogni 5 minuti</option>
+                      <option value={15}>Ogni 15 minuti (predefinito)</option>
+                      <option value={30}>Ogni 30 minuti</option>
+                      <option value={60}>Ogni 60 minuti</option>
+                    </select>
+                  </label>
+                </div>
+              </details>
+            </section>
+          ) : null}
+
           {activeSection === 'appearance' ? (
             <>
               <section className={`ft-card ${styles.section}`}>

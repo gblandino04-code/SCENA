@@ -110,6 +110,7 @@ class BookmarkManager:
         self._zero_backfill_running: bool = False
         self._twitch_status_cache: Dict[str, Dict[str, Any]] = {}
         self._twitch_status_ts: float = 0.0
+        self._twitch_last_error: str = ""
         self._stop_ev = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._load()
@@ -124,7 +125,8 @@ class BookmarkManager:
 
     @property
     def _tw(self) -> Any:
-        return self._tw_ref() if callable(self._tw_ref) else self._tw_ref
+        raw = self._tw_ref() if callable(self._tw_ref) else self._tw_ref
+        return getattr(raw, "adapter", raw) if raw is not None else None
 
     def _load(self) -> None:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -448,65 +450,193 @@ class BookmarkManager:
 
         threading.Thread(target=_worker, daemon=True, name="scena-bm-zero-backfill").start()
 
-    def _enrich_twitch_bookmarks(self, items: List[Dict[str, Any]], force: bool = False) -> None:
-        tw_logins: List[str] = []
+    TWITCH_FRESH_TTL_SEC = 30.0
+    TWITCH_STALE_TTL_SEC = 900.0  # 15 minuti
+
+    def _lookup_twitch_cache(self, uid: str, login: str) -> Optional[Dict[str, Any]]:
+        if uid:
+            hit = self._twitch_status_cache.get(f"id:{uid}")
+            if isinstance(hit, dict):
+                return hit
+        if login:
+            hit = self._twitch_status_cache.get(login)
+            if isinstance(hit, dict):
+                return hit
+        return None
+
+    def _enrich_twitch_bookmarks(
+        self,
+        items: List[Dict[str, Any]],
+        force: bool = False,
+        cfg: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        active_cfg = cfg if isinstance(cfg, dict) else load_local_config()
+        v2_enabled = bool(active_cfg.get("bookmarks_twitch_v2", True))
+        refresh_sec = int(active_cfg.get("bookmarks_twitch_refresh_sec", 60) or 0)
+
+        targets: List[Dict[str, str]] = []
+        streamer_items: List[Dict[str, Any]] = []
         for it in items:
             if str(it.get("source") or "").lower() != "twitch":
                 continue
             extra = it.get("extra") if isinstance(it.get("extra"), dict) else {}
             if extra.get("vodId"):
                 continue
-            lg = str(it.get("media_id") or it.get("slug") or "").strip().lower()
-            if lg:
-                tw_logins.append(lg)
-        tw_logins = list(dict.fromkeys(tw_logins))
-        if not tw_logins:
+            uid = str(extra.get("twitch_user_id") or "").strip()
+            if not uid.isdigit():
+                uid = ""
+            lg = str(extra.get("twitch_login") or it.get("media_id") or it.get("slug") or "").strip().lower()
+            if not uid and not lg:
+                continue
+            streamer_items.append(it)
+            key = f"id:{uid}" if uid else lg
+            targets.append({"key": key, "user_id": uid, "login": lg})
+
+        if not streamer_items:
+            return
+
+        if not v2_enabled:
+            # Fallback legacy / controllo disattivato: nessuna chiamata di rete, non forza offline
+            for it in streamer_items:
+                it["twitch_status_pending"] = True
+                it["twitch_status_stale"] = False
             return
 
         now = time.time()
-        missing = [lg for lg in tw_logins if lg not in self._twitch_status_cache]
-        if force or missing or (now - self._twitch_status_ts) > 30.0:
+        missing_or_expired = False
+        for t in targets:
+            cached = self._lookup_twitch_cache(t["user_id"], t["login"])
+            if not isinstance(cached, dict):
+                missing_or_expired = True
+                break
+            fetched_at = float(cached.get("_fetched_at") or 0.0)
+            if (now - fetched_at) > self.TWITCH_FRESH_TTL_SEC:
+                missing_or_expired = True
+                break
+
+        allow_auto_fetch = refresh_sec > 0
+        should_fetch = force or (allow_auto_fetch and (missing_or_expired or (now - self._twitch_status_ts) > self.TWITCH_FRESH_TTL_SEC))
+        fetch_failed = False
+
+        if should_fetch:
             tw = self._tw
             if tw is not None and hasattr(tw, "get_channels_bookmark_info"):
                 try:
-                    fetched = tw.get_channels_bookmark_info(tw_logins) or {}
+                    fetched = tw.get_channels_bookmark_info(targets)
                     if isinstance(fetched, dict) and fetched:
-                        self._twitch_status_cache.update(fetched)
-                        self._twitch_status_ts = now
-                except Exception:
-                    pass
+                        stamp_now = time.time()
+                        for k, v in fetched.items():
+                            if isinstance(v, dict):
+                                entry = dict(v)
+                                entry["_fetched_at"] = stamp_now
+                                self._twitch_status_cache[k] = entry
+                        self._twitch_status_ts = stamp_now
+                        self._twitch_last_error = ""
+                    else:
+                        fetch_failed = True
+                        self._twitch_last_error = "Risposta Twitch vuota"
+                except Exception as exc:
+                    fetch_failed = True
+                    self._twitch_last_error = str(exc)
+            else:
+                fetch_failed = True
+                self._twitch_last_error = "Modulo Twitch non disponibile"
 
-        for it in items:
-            if str(it.get("source") or "").lower() != "twitch":
-                continue
-            extra = it.get("extra") if isinstance(it.get("extra"), dict) else {}
-            if extra.get("vodId"):
-                continue
-            lg = str(it.get("media_id") or it.get("slug") or "").strip().lower()
-            info = self._twitch_status_cache.get(lg)
+        now_after = time.time()
+        persist_needed = False
+
+        for it in streamer_items:
+            extra = dict(it.get("extra")) if isinstance(it.get("extra"), dict) else {}
+            uid = str(extra.get("twitch_user_id") or "").strip()
+            if not uid.isdigit():
+                uid = ""
+            lg = str(extra.get("twitch_login") or it.get("media_id") or it.get("slug") or "").strip().lower()
+            info = self._lookup_twitch_cache(uid, lg)
+
             if not isinstance(info, dict):
+                it["twitch_status_pending"] = True
+                it["twitch_status_stale"] = bool(fetch_failed)
                 continue
+
+            age = max(0.0, now_after - float(info.get("_fetched_at") or 0.0))
+            if age > self.TWITCH_STALE_TTL_SEC:
+                # Oltre lo stale TTL di 15 minuti: non usare più un vecchio stato come offline confermato
+                it["twitch_status_pending"] = True
+                it["twitch_status_stale"] = True
+                continue
+
+            is_stale = bool(fetch_failed or age > self.TWITCH_FRESH_TTL_SEC)
+            resolved_uid = str(info.get("user_id") or uid or "").strip()
+            resolved_lg = str(info.get("login") or lg or "").strip().lower()
+
+            if resolved_uid and extra.get("twitch_user_id") != resolved_uid:
+                extra["twitch_user_id"] = resolved_uid
+                persist_needed = True
+            if resolved_lg and extra.get("twitch_login") != resolved_lg:
+                extra["twitch_login"] = resolved_lg
+                persist_needed = True
+            it["extra"] = extra
+
+            if persist_needed and it.get("id"):
+                with self._lock:
+                    stored = self._items.get(str(it["id"]))
+                    if isinstance(stored, dict):
+                        st_extra = dict(stored.get("extra")) if isinstance(stored.get("extra"), dict) else {}
+                        if resolved_uid:
+                            st_extra["twitch_user_id"] = resolved_uid
+                        if resolved_lg:
+                            st_extra["twitch_login"] = resolved_lg
+                        stored["extra"] = st_extra
+
             avatar = str(info.get("avatar_url") or "").strip()
             if avatar:
                 it["twitch_avatar_url"] = avatar
-            it["twitch_display_name"] = str(info.get("display_name") or it.get("title") or lg)
+            if resolved_uid:
+                it["twitch_user_id"] = resolved_uid
+            if resolved_lg:
+                it["twitch_login"] = resolved_lg
+            it["twitch_display_name"] = str(info.get("display_name") or it.get("title") or resolved_lg or lg)
             it["twitch_is_live"] = bool(info.get("is_live", False))
             it["twitch_viewers"] = int(info.get("viewers") or 0)
             it["twitch_stream_title"] = str(info.get("stream_title") or "")
             it["twitch_category"] = str(info.get("category") or "")
             it["twitch_started_at"] = str(info.get("started_at") or "")
+            it["twitch_status_pending"] = False
+            it["twitch_status_stale"] = is_stale
+
+        if persist_needed:
+            with self._lock:
+                try:
+                    self._save()
+                except Exception:
+                    pass
 
     @staticmethod
-    def _is_offline_twitch_streamer(item: Dict[str, Any]) -> bool:
+    def _is_twitch_streamer_bookmark(item: Dict[str, Any]) -> bool:
         if str(item.get("source") or "").lower() != "twitch":
             return False
         extra = item.get("extra") if isinstance(item.get("extra"), dict) else {}
-        if extra.get("vodId"):
-            return False
-        return not bool(item.get("twitch_is_live", False))
+        return not bool(extra.get("vodId"))
 
-    def list_all(self) -> Dict[str, Any]:
+    @classmethod
+    def _is_live_twitch_streamer(cls, item: Dict[str, Any]) -> bool:
+        return cls._is_twitch_streamer_bookmark(item) and bool(item.get("twitch_is_live", False))
+
+    @classmethod
+    def _is_offline_twitch_streamer(cls, item: Dict[str, Any]) -> bool:
+        if not cls._is_twitch_streamer_bookmark(item):
+            return False
+        if bool(item.get("twitch_is_live", False)):
+            return False
+        # Mai spostare in fondo come offline se lo stato è pending o stale!
+        if bool(item.get("twitch_status_pending", False)) or bool(item.get("twitch_status_stale", False)):
+            return False
+        return True
+
+    def list_all(self, force_twitch: bool = False) -> Dict[str, Any]:
         self._maybe_backfill_zero_known()
+        cfg = load_local_config()
+        live_on_top = bool(cfg.get("bookmarks_twitch_live_on_top", True))
         with self._lock:
             self._normalize_pin_orders_locked()
             items = [self._ensure_episode_fields(dict(x)) for x in self._items.values()]
@@ -514,23 +644,28 @@ class BookmarkManager:
                 1 for x in items if x.get("notify_new_release") and x.get("watched_state") != "watched"
             )
             watched_count = sum(1 for x in items if x.get("watched_state") == "watched")
-        self._enrich_twitch_bookmarks(items)
-        items.sort(
-            key=lambda x: (
-                (2, 0 if bool(x.get("pinned")) else 1, int(x.get("pin_order") or 999999), -int(x.get("updated_at") or x.get("created_at") or 0))
-                if self._is_offline_twitch_streamer(x)
-                else (
-                    (0, int(x.get("pin_order") or 999999), int(x.get("created_at") or 0), 0)
-                    if bool(x.get("pinned"))
-                    else (
-                        1,
-                        0 if bool(x.get("notify_new_release")) else 1,
-                        0 if bool(x.get("has_new_release")) else 1,
-                        -int(x.get("updated_at") or x.get("created_at") or 0),
-                    )
+        self._enrich_twitch_bookmarks(items, force=force_twitch, cfg=cfg)
+
+        def _sort_key(x: Dict[str, Any]) -> Any:
+            if self._is_offline_twitch_streamer(x):
+                return (
+                    3,
+                    0 if bool(x.get("pinned")) else 1,
+                    int(x.get("pin_order") or 999999),
+                    -int(x.get("updated_at") or x.get("created_at") or 0),
                 )
+            if bool(x.get("pinned")):
+                return (0, int(x.get("pin_order") or 999999), int(x.get("created_at") or 0), 0)
+            if live_on_top and self._is_live_twitch_streamer(x):
+                return (1, -int(x.get("twitch_viewers") or 0), -int(x.get("updated_at") or x.get("created_at") or 0), 0)
+            return (
+                2,
+                0 if bool(x.get("notify_new_release")) else 1,
+                0 if bool(x.get("has_new_release")) else 1,
+                -int(x.get("updated_at") or x.get("created_at") or 0),
             )
-        )
+
+        items.sort(key=_sort_key)
         return {
             "ok": True,
             "items": items,
@@ -540,6 +675,7 @@ class BookmarkManager:
             "in_progress_count": len(items) - watched_count,
             "last_check_ts": self._last_check_ts,
             "checking": self._checking,
+            "twitch_last_error": self._twitch_last_error,
         }
 
     def upsert(self, data: Dict[str, Any]) -> Dict[str, Any]:

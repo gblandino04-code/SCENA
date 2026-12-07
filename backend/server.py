@@ -22,14 +22,19 @@ from urllib3.util.retry import Retry
 from .bookmarks import BookmarkManager
 from .cast_manager import CastManager
 from .config import (
+    CONFIG_SCHEMA_VERSION,
     CORE_VERSION,
     DEFAULT_WP_LINK_BASE_URL,
     PROJECT_ROOT,
+    SETTINGS_SCHEMA,
     WATCHPARTY_PROTOCOL,
     api_error,
+    apply_settings_patch,
     assert_python_312,
     ensure_vendor_paths,
+    get_public_settings_schema,
     load_local_config,
+    reset_settings_section,
     save_local_config,
 )
 from .hls_utils import rewrite_m3u8_for_proxy
@@ -564,30 +569,15 @@ class ScenaBackendServer:
         return out
 
     def _serialize_settings(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
-        return {
-            "theme": cfg.get("theme", "dark"),
-            "player_exit_behavior": cfg.get("player_exit_behavior", "mini_player"),
-            "download_dir": cfg.get("download_dir", ""),
-            "streaming_community_domain": self._safe_sc_domain(),
-            "streaming_community_override": cfg.get("streaming_community_override", ""),
-            "streaming_community_domain_checked_at": cfg.get("streaming_community_domain_checked_at", 0),
-            "watch_party_nickname": cfg.get("watch_party_nickname", "Utente"),
-            "watch_party_custom_broker": _public_custom_broker(cfg.get("watch_party_custom_broker")),
-            "watch_party_link_base_url": cfg.get("watch_party_link_base_url", DEFAULT_WP_LINK_BASE_URL),
-            "store_catalog_url": cfg.get("store_catalog_url", ""),
-            "store_channel": cfg.get("store_channel", "stable"),
-            "bookmarks_check_interval_min": cfg.get("bookmarks_check_interval_min", 15),
-            "notify_enabled": bool(cfg.get("notify_enabled", True)),
-            "notify_on_app_open": bool(cfg.get("notify_on_app_open", True)),
-            "notify_keep_background": bool(cfg.get("notify_keep_background", True)),
-            "notify_sound": bool(cfg.get("notify_sound", True)),
-            "notify_group_mode": cfg.get("notify_group_mode", "grouped") if cfg.get("notify_group_mode") in ("grouped", "individual") else "grouped",
-            "notify_max_series": max(1, min(4, int(cfg.get("notify_max_series", 4) or 4))),
-            "notify_show_counts": bool(cfg.get("notify_show_counts", True)),
-            "notify_types": cfg.get("notify_types", "all") if cfg.get("notify_types") in ("all", "anime", "tv") else "all",
-            "notify_selected_ids": [str(x).strip() for x in (cfg.get("notify_selected_ids") or []) if str(x).strip()][:4],
-            "history_enabled": self.watch_history.get_enabled_map(),
-        }
+        out: Dict[str, Any] = {"config_schema_version": int(cfg.get("config_schema_version") or CONFIG_SCHEMA_VERSION)}
+        for key, spec in SETTINGS_SCHEMA.items():
+            if spec.get("scope") == "secret" or str(spec.get("section", "")).endswith("_internal"):
+                continue
+            out[key] = cfg.get(key, spec["default"])
+        out["streaming_community_domain"] = self._safe_sc_domain()
+        out["watch_party_custom_broker"] = _public_custom_broker(cfg.get("watch_party_custom_broker"))
+        out["history_enabled"] = self.watch_history.get_enabled_map()
+        return out
 
     def start(self) -> int:
         app = self
@@ -656,6 +646,7 @@ class ScenaBackendServer:
                         self._send_json(200, {
                             "ok": True,
                             "settings": app._serialize_settings(cfg),
+                            "schema": get_public_settings_schema(),
                             "sources": {
                                 "youtube": app._safe_source_health("youtube", "YouTube"),
                                 "twitch": app._safe_source_health("twitch", "Twitch"),
@@ -1012,7 +1003,8 @@ class ScenaBackendServer:
 
                     # --- Bookmarks ---
                     if path == "/api/v1/bookmarks":
-                        self._send_json(200, app.bookmarks.list_all())
+                        force_tw = str((qs.get("force_twitch") or ["0"])[0]).strip().lower() in ("1", "true", "yes")
+                        self._send_json(200, app.bookmarks.list_all(force_twitch=force_tw))
                         return
 
                     # --- Proxy Immagini ---
@@ -1734,22 +1726,24 @@ class ScenaBackendServer:
                         return
 
                     # --- Settings ---
+                    if path == "/api/v1/settings/reset-section":
+                        section_id = str(body.get("section") or "").strip().lower()
+                        cfg = load_local_config()
+                        reset_keys = reset_settings_section(cfg, section_id)
+                        save_local_config(cfg)
+                        cfg = load_local_config()
+                        self._send_json(200, {
+                            "ok": True,
+                            "section": section_id,
+                            "reset_keys": reset_keys,
+                            "settings": app._serialize_settings(cfg),
+                            "schema": get_public_settings_schema(),
+                        })
+                        return
+
                     if path == "/api/v1/settings":
                         cfg = load_local_config()
-                        if "theme" in body and body["theme"] in ("dark", "black", "light"):
-                            cfg["theme"] = body["theme"]
-                        if "player_exit_behavior" in body and body["player_exit_behavior"] in ("mini_player", "system_pip", "stop"):
-                            cfg["player_exit_behavior"] = body["player_exit_behavior"]
-                        if "download_dir" in body:
-                            cfg["download_dir"] = str(body["download_dir"] or "").strip()[:300]
-                        if "watch_party_nickname" in body:
-                            cfg["watch_party_nickname"] = str(body["watch_party_nickname"] or "Utente")[:32]
-                        if "watch_party_link_base_url" in body:
-                            cfg["watch_party_link_base_url"] = str(body["watch_party_link_base_url"] or "").strip()[:240]
-                        if "store_catalog_url" in body:
-                            cfg["store_catalog_url"] = str(body["store_catalog_url"] or "").strip()[:300]
-                        if "store_channel" in body and body["store_channel"] in ("stable", "beta"):
-                            cfg["store_channel"] = body["store_channel"]
+                        apply_settings_patch(cfg, body)
                         if "watch_party_custom_broker" in body:
                             raw_cb = body["watch_party_custom_broker"]
                             if isinstance(raw_cb, dict):
@@ -1774,27 +1768,6 @@ class ScenaBackendServer:
                                     }
                             else:
                                 cfg["watch_party_custom_broker"] = str(raw_cb or "").strip()
-                        if "bookmarks_check_interval_min" in body:
-                            cfg["bookmarks_check_interval_min"] = max(5, int(body["bookmarks_check_interval_min"] or 15))
-                        if "notify_enabled" in body:
-                            cfg["notify_enabled"] = bool(body["notify_enabled"])
-                        if "notify_on_app_open" in body:
-                            cfg["notify_on_app_open"] = bool(body["notify_on_app_open"])
-                        if "notify_keep_background" in body:
-                            cfg["notify_keep_background"] = bool(body["notify_keep_background"])
-                        if "notify_sound" in body:
-                            cfg["notify_sound"] = bool(body["notify_sound"])
-                        if "notify_group_mode" in body and body["notify_group_mode"] in ("grouped", "individual"):
-                            cfg["notify_group_mode"] = body["notify_group_mode"]
-                        if "notify_max_series" in body:
-                            cfg["notify_max_series"] = max(1, min(4, int(body["notify_max_series"] or 4)))
-                        if "notify_show_counts" in body:
-                            cfg["notify_show_counts"] = bool(body["notify_show_counts"])
-                        if "notify_types" in body and body["notify_types"] in ("all", "anime", "tv"):
-                            cfg["notify_types"] = body["notify_types"]
-                        if "notify_selected_ids" in body and isinstance(body["notify_selected_ids"], list):
-                            cleaned_ids = list(dict.fromkeys(str(x).strip() for x in body["notify_selected_ids"] if str(x).strip()))[:4]
-                            cfg["notify_selected_ids"] = cleaned_ids
                         if "history_enabled" in body and isinstance(body["history_enabled"], dict):
                             cur_he = dict(app.watch_history.get_enabled_map())
                             for k, v in body["history_enabled"].items():
@@ -1812,6 +1785,7 @@ class ScenaBackendServer:
                         self._send_json(200, {
                             "ok": True,
                             "settings": app._serialize_settings(cfg),
+                            "schema": get_public_settings_schema(),
                         })
                         return
 

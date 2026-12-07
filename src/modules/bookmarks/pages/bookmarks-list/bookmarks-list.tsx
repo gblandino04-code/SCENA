@@ -21,11 +21,13 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { buildPlayerUrl } from '@/modules/player';
+import { useSettings } from '@/modules/settings/hooks/useSettings';
 import { scenaClient } from '@/shared/api-client/scenaClient';
 import { ErrorCard } from '@/shared/components/ErrorCard';
 import { useAppShellStore } from '@/shared/store/appShell.store';
 import type { IBookmarkItem, ITwitchStreamCard } from '@/shared/types/scena.types';
 import { formatDuration, formatRelativeCheck, formatViewers, getSourceLabel } from '@/shared/utils/format';
+import { bookmarkKeys } from '../../hooks/bookmarkKeys';
 import { useBookmarkMutations, useBookmarks } from '../../hooks/useBookmarks';
 import { type BookmarkFilterTab, useBookmarksUiStore } from '../../stores/bookmarks.store';
 import styles from './bookmarks-list.module.css';
@@ -58,8 +60,16 @@ function isTwitchStreamerBookmark(item: IBookmarkItem): boolean {
   return !extra.vodId;
 }
 
+function isLiveTwitchStreamer(item: IBookmarkItem): boolean {
+  return isTwitchStreamerBookmark(item) && Boolean(item.twitch_is_live);
+}
+
 function isOfflineTwitchStreamer(item: IBookmarkItem): boolean {
-  return isTwitchStreamerBookmark(item) && !Boolean(item.twitch_is_live);
+  if (!isTwitchStreamerBookmark(item)) return false;
+  if (Boolean(item.twitch_is_live)) return false;
+  // Mai trattare come offline confermato (né spostare in fondo) se lo stato è pending o stale
+  if (Boolean(item.twitch_status_pending) || Boolean(item.twitch_status_stale)) return false;
+  return true;
 }
 
 function isTvBookmark(item: IBookmarkItem): boolean {
@@ -104,9 +114,17 @@ export function BookmarksPage() {
   const activeTab = useBookmarksUiStore((s) => s.activeTab);
   const setActiveTab = useBookmarksUiStore((s) => s.setActiveTab);
 
-  const { data, isLoading, error, refetch } = useBookmarks();
+  const { data: settingsResp } = useSettings();
+  const twitchV2Enabled = settingsResp?.settings?.bookmarks_twitch_v2 !== false;
+  const twitchRefreshSec = settingsResp?.settings?.bookmarks_twitch_refresh_sec ?? 60;
+  const twitchLiveOnTop = settingsResp?.settings?.bookmarks_twitch_live_on_top !== false;
+  const showStaleBadge = settingsResp?.settings?.bookmarks_twitch_show_stale_badge !== false;
+  const autoPollMs: number | false = twitchV2Enabled && twitchRefreshSec > 0 ? twitchRefreshSec * 1000 : false;
+
+  const { data, isLoading, error, refetch } = useBookmarks(true, autoPollMs);
   const { upsert, remove, togglePin, reorderPinned, checkNow, markSeen, updateWatched, setWatchedState } = useBookmarkMutations();
   const [editingPinned, setEditingPinned] = useState(false);
+  const [refreshingTwitch, setRefreshingTwitch] = useState(false);
   const [liveClockMs, setLiveClockMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -142,8 +160,9 @@ export function BookmarksPage() {
   const twitchFavsQuery = useQuery({
     queryKey: ['twitch', 'favorites'],
     queryFn: () => scenaClient.getTwitchFavorites(),
-    staleTime: 45_000,
-    refetchInterval: 60_000,
+    staleTime: 30_000,
+    refetchInterval: autoPollMs,
+    enabled: twitchV2Enabled,
   });
 
   const toggleTwitchFav = useMutation({
@@ -204,6 +223,15 @@ export function BookmarksPage() {
         const bo = b.pin_order && b.pin_order > 0 ? b.pin_order : 999999;
         if (ao !== bo) return ao - bo;
         return (a.created_at || 0) - (b.created_at || 0);
+      }
+      if (twitchLiveOnTop) {
+        const aLive = isLiveTwitchStreamer(a);
+        const bLive = isLiveTwitchStreamer(b);
+        if (aLive !== bLive) return aLive ? -1 : 1;
+        if (aLive && bLive) {
+          const vDiff = (b.twitch_viewers || 0) - (a.twitch_viewers || 0);
+          if (vDiff !== 0) return vDiff;
+        }
       }
       const notifDiff = Number(Boolean(b.notify_new_release)) - Number(Boolean(a.notify_new_release));
       if (notifDiff !== 0) return notifDiff;
@@ -297,7 +325,9 @@ export function BookmarksPage() {
     const mediaId =
       item.source === 'anime' && info.episode
         ? `${item.slug || item.media_id.split(':')[0]}:${info.episode}`
-        : item.media_id;
+        : isTwitchStreamerBookmark(item) && item.twitch_login
+          ? item.twitch_login
+          : item.media_id;
     const params = new URLSearchParams({ source: item.source, mediaId, title: item.title });
     if (item.slug) params.set('slug', item.slug);
     if (item.cover_url) params.set('coverUrl', item.cover_url);
@@ -329,14 +359,23 @@ export function BookmarksPage() {
         <button
           type="button"
           className="sc-btn-primary"
-          onClick={() => {
+          onClick={async () => {
             checkNow.mutate();
             void twitchFavsQuery.refetch();
+            setRefreshingTwitch(true);
+            try {
+              const fresh = await scenaClient.getBookmarks(true);
+              queryClient.setQueryData(bookmarkKeys.list(), fresh);
+            } catch {
+              void refetch();
+            } finally {
+              setRefreshingTwitch(false);
+            }
           }}
-          disabled={checkNow.isPending || Boolean(data?.checking)}
+          disabled={checkNow.isPending || refreshingTwitch || Boolean(data?.checking)}
         >
           <RefreshCw size={15} />
-          {checkNow.isPending || data?.checking ? 'Controllo in corso…' : 'Controlla ora'}
+          {checkNow.isPending || refreshingTwitch || data?.checking ? 'Controllo in corso…' : 'Controlla ora'}
         </button>
       </div>
 
@@ -643,6 +682,11 @@ export function BookmarksPage() {
                         LIVE
                       </span>
                     ) : null}
+                    {isTwitchStreamer && showStaleBadge && item.twitch_status_stale ? (
+                      <span className={styles.bmTwitchStaleBadge} title="Impossibile aggiornare da Twitch: viene mostrato l'ultimo stato noto">
+                        Stato non aggiornato
+                      </span>
+                    ) : null}
                   </div>
 
                   {twitchLive && item.twitch_stream_title ? (
@@ -667,6 +711,20 @@ export function BookmarksPage() {
                               <span>In live da {twitchUptime}</span>
                             </>
                           ) : null}
+                        </>
+                      ) : !twitchV2Enabled ? (
+                        <>
+                          <span>Twitch</span>
+                          <span className={styles.metaDot} aria-hidden="true">·</span>
+                          <span className={styles.metaStatusMuted}>Controllo live disattivato</span>
+                        </>
+                      ) : item.twitch_status_pending ? (
+                        <>
+                          <span>Twitch</span>
+                          <span className={styles.metaDot} aria-hidden="true">·</span>
+                          <span className={styles.metaStatusMuted}>
+                            {item.twitch_status_stale ? 'Stato non disponibile' : 'Verifica stato…'}
+                          </span>
                         </>
                       ) : (
                         <>

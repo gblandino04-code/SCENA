@@ -22,6 +22,13 @@ export function useSettingsMutations() {
     },
   });
 
+  const resetSettingsSection = useMutation({
+    mutationFn: (section: string) => scenaClient.resetSettingsSection(section),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: settingsKeys.all });
+    },
+  });
+
   const refreshDomainFromTelegram = useMutation({
     mutationFn: () => scenaClient.resolveScDomain(true),
     onSuccess: () => {
@@ -29,5 +36,5 @@ export function useSettingsMutations() {
     },
   });
 
-  return { updateSettings, refreshDomainFromTelegram };
+  return { updateSettings, resetSettingsSection, refreshDomainFromTelegram };
 }

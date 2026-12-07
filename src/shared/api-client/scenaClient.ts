@@ -176,6 +176,10 @@ class ScenaApiClient {
     return this.request<ISettingsResponse>('POST', '/api/v1/settings', patch);
   }
 
+  public resetSettingsSection(section: string): Promise<ISettingsResponse & { section: string; reset_keys: string[] }> {
+    return this.request<ISettingsResponse & { section: string; reset_keys: string[] }>('POST', '/api/v1/settings/reset-section', { section });
+  }
+
   /* --- YouTube (Electron IPC su Desktop, Backend Python Innertube /api/v1/youtube/* su Android/Mobile) --- */
   private getElectronYouTubeBridge() {
     return window.scena?.youtube ?? null;
@@ -968,8 +972,8 @@ class ScenaApiClient {
   }
 
   /* --- Bookmarks --- */
-  public getBookmarks(): Promise<IBookmarksResponse> {
-    return this.request('GET', '/api/v1/bookmarks');
+  public getBookmarks(forceTwitch = false): Promise<IBookmarksResponse> {
+    return this.request('GET', `/api/v1/bookmarks${forceTwitch ? '?force_twitch=1' : ''}`);
   }
 
   public upsertBookmark(payload: Partial<IBookmarkItem> & { source: ScenaSource; media_id: string }): Promise<{ ok: true; item: IBookmarkItem }> {

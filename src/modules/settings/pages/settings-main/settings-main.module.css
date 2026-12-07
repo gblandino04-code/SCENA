@@ -569,3 +569,70 @@
   color: var(--secondary-text-color);
   margin-top: 2px;
 }
+
+/* --- Header sezione con Ripristina predefiniti, badge Tipo A/B e box Avanzate --- */
+.sectionHeaderRow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.toggleStack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.scopePillA,
+.scopePillB {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+.scopePillA {
+  background: rgba(148, 163, 184, 0.16);
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  color: var(--secondary-text-color, #94a3b8);
+}
+
+.scopePillB {
+  background: rgba(139, 92, 246, 0.16);
+  border: 1px solid rgba(139, 92, 246, 0.4);
+  color: #c4b5fd;
+}
+
+.advancedBox {
+  margin-top: 6px;
+  border: 1px solid var(--border-subtle-color);
+  border-radius: 10px;
+  background: var(--search-bar-color, rgba(255, 255, 255, 0.03));
+  overflow: hidden;
+}
+
+.advancedSummary {
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+  color: var(--secondary-text-color);
+}
+
+.advancedSummary:hover {
+  color: var(--primary-text-color);
+}
+
+.advancedBody {
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--border-subtle-color);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
