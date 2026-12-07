@@ -1,0 +1,1454 @@
+"""Motore YouTube nativo in Python puro (Innertube API) per SCENA Mobile / Android (Chaquopy) e fallback senza Electron.
+
+Espone le stesse strutture dati di modules_src/youtube/youtube_service.js (Home/Tendenze, Ricerca,
+Canali, Iscrizioni, Playlist, Cronologia, Stream HLS/MP4/Embed, Commenti, Auth Cookie & OAuth Device Flow).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+import urllib.parse
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+from backend.config import DATA_DIR
+
+_YT_API_BASE = "https://www.youtube.com/youtubei/v1"
+_YT_ORIGIN = "https://www.youtube.com"
+_WEB_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+_IOS_UA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+_ANDROID_VR_UA = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+_TV_UA = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
+
+# Credenziali OAuth2 YouTube TV (Device Flow standard)
+_YT_TV_CLIENT_ID = "861556708454-d6dlm3lh05idd8njs1ikk2macasuutae.apps.googleusercontent.com"
+_YT_TV_CLIENT_SECRET = "SboVhoG9s0rNafixCSGGKXAT"
+_YT_OAUTH_SCOPE = "http://gdata.youtube.com https://www.googleapis.com/auth/youtube-paid-content"
+
+DEFAULT_YT_SETTINGS: Dict[str, Any] = {
+    "region": "IT",
+    "lang": "it",
+    "defaultQuality": "1080p",
+    "autoplay": True,
+    "rememberHistory": True,
+    "hideShorts": False,
+    "hideLive": False,
+    "hidePosts": False,
+    "useEmbedFallback": True,
+}
+
+
+def _clean_text(raw: Any) -> str:
+    if raw is None:
+        return ""
+    if isinstance(raw, str):
+        return raw.strip()
+    if isinstance(raw, dict):
+        if isinstance(raw.get("simpleText"), str):
+            return raw["simpleText"].strip()
+        if isinstance(raw.get("content"), str):
+            return raw["content"].strip()
+        runs = raw.get("runs")
+        if isinstance(runs, list):
+            return "".join(str(r.get("text") or "") for r in runs if isinstance(r, dict)).strip()
+    return str(raw).strip()
+
+
+def _pick_thumb(node: Any, video_id: str = "") -> str:
+    thumbs: List[Any] = []
+    if isinstance(node, dict):
+        if isinstance(node.get("thumbnails"), list):
+            thumbs = node["thumbnails"]
+        elif isinstance(node.get("thumbnail"), dict) and isinstance(node["thumbnail"].get("thumbnails"), list):
+            thumbs = node["thumbnail"]["thumbnails"]
+        elif isinstance(node.get("image"), dict) and isinstance(node["image"].get("sources"), list):
+            thumbs = node["image"]["sources"]
+    elif isinstance(node, list):
+        thumbs = node
+    best = ""
+    best_w = -1
+    for t in thumbs:
+        if not isinstance(t, dict):
+            continue
+        url = str(t.get("url") or "").strip()
+        if not url:
+            continue
+        if url.startswith("//"):
+            url = "https:" + url
+        w = int(t.get("width") or 0)
+        if w >= best_w:
+            best_w = w
+            best = url
+    if best:
+        return best
+    return f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg" if video_id else ""
+
+
+def _parse_duration_sec(text: str) -> int:
+    s = str(text or "").strip()
+    if not s or ":" not in s:
+        return 0
+    parts = [p for p in s.split(":") if p.isdigit()]
+    if not parts:
+        return 0
+    total = 0
+    for p in parts:
+        total = total * 60 + int(p)
+    return total
+
+
+def _format_duration(sec: int) -> str:
+    sec = max(0, int(sec or 0))
+    if sec <= 0:
+        return ""
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    if h > 0:
+        return f"{h}:{m:02d}:{s:02d}"
+    return f"{m}:{s:02d}"
+
+
+def _extract_cookie_value(cookie_str: str, name: str) -> str:
+    m = re.search(rf"(?:^|;\s*){re.escape(name)}=([^;]+)", cookie_str or "")
+    return m.group(1).strip() if m else ""
+
+
+def _build_sapisidhash_headers(cookie_str: str) -> Dict[str, str]:
+    if not cookie_str:
+        return {}
+    sapisid = _extract_cookie_value(cookie_str, "SAPISID") or _extract_cookie_value(cookie_str, "__Secure-3PAPISID")
+    p1 = _extract_cookie_value(cookie_str, "__Secure-1PAPISID")
+    p3 = _extract_cookie_value(cookie_str, "__Secure-3PAPISID")
+    if not sapisid and not p1 and not p3:
+        return {"Cookie": cookie_str}
+    ts = str(int(time.time()))
+
+    def _hash_part(scheme: str, val: str) -> str:
+        if not val:
+            return ""
+        digest = hashlib.sha1(f"{ts} {val} {_YT_ORIGIN}".encode("utf-8")).hexdigest()
+        return f"{scheme} {ts}_{digest}"
+
+    parts = [p for p in (_hash_part("SAPISIDHASH", sapisid), _hash_part("SAPISID1PHASH", p1), _hash_part("SAPISID3PHASH", p3)) if p]
+    hdrs: Dict[str, str] = {
+        "Cookie": cookie_str,
+        "Origin": _YT_ORIGIN,
+        "X-Origin": _YT_ORIGIN,
+    }
+    if parts:
+        hdrs["Authorization"] = " ".join(parts)
+    return hdrs
+
+
+def _walk_dicts(obj: Any):
+    stack = [obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            yield cur
+            for v in reversed(list(cur.values())):
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(cur, list):
+            for v in reversed(cur):
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+
+
+def _extract_video_from_renderer(d: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    # 1) Standard videoRenderer / gridVideoRenderer / compactVideoRenderer / playlistVideoRenderer
+    for key in ("videoRenderer", "gridVideoRenderer", "compactVideoRenderer", "playlistVideoRenderer", "reelItemRenderer"):
+        vr = d.get(key)
+        if not isinstance(vr, dict):
+            continue
+        vid = str(vr.get("videoId") or "").strip()
+        if not re.match(r"^[A-Za-z0-9_-]{11}$", vid):
+            continue
+        title = _clean_text(vr.get("title") or vr.get("headline"))
+        if not title:
+            continue
+        author = _clean_text(vr.get("ownerText") or vr.get("longBylineText") or vr.get("shortBylineText"))
+        author_id = ""
+        for by_key in ("ownerText", "longBylineText", "shortBylineText"):
+            runs = (vr.get(by_key) or {}).get("runs") if isinstance(vr.get(by_key), dict) else None
+            if isinstance(runs, list):
+                for r in runs:
+                    ep = (r.get("navigationEndpoint") or {}).get("browseEndpoint") if isinstance(r, dict) else None
+                    if isinstance(ep, dict) and ep.get("browseId"):
+                        author_id = str(ep["browseId"])
+                        break
+            if author_id:
+                break
+        dur_text = _clean_text(vr.get("lengthText"))
+        dur_sec = _parse_duration_sec(dur_text)
+        views_text = _clean_text(vr.get("shortViewCountText") or vr.get("viewCountText"))
+        published_text = _clean_text(vr.get("publishedTimeText"))
+
+        is_live = False
+        badges = vr.get("badges") or []
+        if isinstance(badges, list):
+            for b in badges:
+                txt = _clean_text(((b or {}).get("metadataBadgeRenderer") or {}).get("label")).lower()
+                style = str(((b or {}).get("metadataBadgeRenderer") or {}).get("style") or "").upper()
+                if "LIVE" in style or txt in ("live", "dal vivo"):
+                    is_live = True
+        for ov in (vr.get("thumbnailOverlays") or []):
+            tso = (ov or {}).get("thumbnailOverlayTimeStatusRenderer")
+            if isinstance(tso, dict):
+                st = str(tso.get("style") or "").upper()
+                if st == "LIVE":
+                    is_live = True
+                elif not dur_text and tso.get("text"):
+                    dur_text = _clean_text(tso.get("text"))
+                    dur_sec = _parse_duration_sec(dur_text)
+
+        is_short = (key == "reelItemRenderer") or (
+            isinstance((vr.get("navigationEndpoint") or {}).get("reelWatchEndpoint"), dict)
+        )
+        return {
+            "source": "youtube",
+            "id": vid,
+            "title": title,
+            "author": author,
+            "author_id": author_id,
+            "thumbnail_url": _pick_thumb(vr.get("thumbnail"), vid),
+            "duration_sec": 0 if is_live else dur_sec,
+            "duration_text": "LIVE" if is_live else dur_text,
+            "views_text": views_text,
+            "published_text": published_text,
+            "is_live": is_live,
+            "is_short": is_short,
+        }
+
+    # 2) Modern lockupViewModel / shortsLockupViewModel (YouTube 2025/2026 Home & Channel)
+    lvm = d.get("lockupViewModel")
+    if isinstance(lvm, dict):
+        vid = str(lvm.get("contentId") or "").strip()
+        if re.match(r"^[A-Za-z0-9_-]{11}$", vid):
+            meta = (lvm.get("metadata") or {}).get("lockupMetadataViewModel") or {}
+            title = _clean_text(meta.get("title"))
+            if title:
+                rows = (((meta.get("metadata") or {}).get("contentMetadataViewModel") or {}).get("metadataRows") or [])
+                parts: List[str] = []
+                for row in rows:
+                    for part in (row.get("metadataParts") or []):
+                        t = _clean_text(part.get("text"))
+                        if t:
+                            parts.append(t)
+                author = parts[0] if len(parts) > 0 else ""
+                views_text = parts[1] if len(parts) > 1 else ""
+                published_text = parts[2] if len(parts) > 2 else ""
+                author_id = ""
+                try:
+                    ep = (
+                        (((meta.get("image") or {}).get("decoratedAvatarViewModel") or {}).get("rendererContext") or {})
+                        .get("commandContext", {})
+                        .get("onTap", {})
+                        .get("innertubeCommand", {})
+                        .get("browseEndpoint", {})
+                    )
+                    author_id = str(ep.get("browseId") or "")
+                except Exception:
+                    pass
+                thumb_vm = (lvm.get("contentImage") or {}).get("thumbnailViewModel") or {}
+                thumb_url = _pick_thumb(thumb_vm.get("image"), vid)
+                dur_text = ""
+                is_live = False
+                for ov in (thumb_vm.get("overlays") or []):
+                    for b in (((ov or {}).get("thumbnailBottomOverlayViewModel") or {}).get("badges") or []):
+                        bvm = (b or {}).get("thumbnailBadgeViewModel") or {}
+                        bt = _clean_text(bvm.get("text"))
+                        bs = str(bvm.get("badgeStyle") or "").upper()
+                        if "LIVE" in bs or bt.upper() == "LIVE":
+                            is_live = True
+                        elif bt and ":" in bt:
+                            dur_text = bt
+                return {
+                    "source": "youtube",
+                    "id": vid,
+                    "title": title,
+                    "author": author,
+                    "author_id": author_id,
+                    "thumbnail_url": thumb_url,
+                    "duration_sec": 0 if is_live else _parse_duration_sec(dur_text),
+                    "duration_text": "LIVE" if is_live else dur_text,
+                    "views_text": views_text,
+                    "published_text": published_text,
+                    "is_live": is_live,
+                    "is_short": False,
+                }
+
+    slvm = d.get("shortsLockupViewModel")
+    if isinstance(slvm, dict):
+        on_tap = ((slvm.get("onTap") or {}).get("innertubeCommand") or {}).get("reelWatchEndpoint") or {}
+        vid = str(on_tap.get("videoId") or "").strip()
+        if re.match(r"^[A-Za-z0-9_-]{11}$", vid):
+            ov = slvm.get("overlayMetadata") or {}
+            title = _clean_text(ov.get("primaryText")) or str(slvm.get("accessibilityText") or "").strip()
+            views_text = _clean_text(ov.get("secondaryText"))
+            if title:
+                return {
+                    "source": "youtube",
+                    "id": vid,
+                    "title": title,
+                    "author": "",
+                    "author_id": "",
+                    "thumbnail_url": _pick_thumb(slvm.get("thumbnail"), vid),
+                    "duration_sec": 0,
+                    "duration_text": "Shorts",
+                    "views_text": views_text,
+                    "published_text": "",
+                    "is_live": False,
+                    "is_short": True,
+                }
+    return None
+
+
+def _extract_channel_from_renderer(d: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    cr = d.get("channelRenderer") or d.get("gridChannelRenderer")
+    if not isinstance(cr, dict):
+        return None
+    cid = str(cr.get("channelId") or "").strip()
+    if not cid:
+        return None
+    name = _clean_text(cr.get("title"))
+    if not name:
+        return None
+    return {
+        "id": cid,
+        "name": name,
+        "handle": _clean_text(cr.get("subscriberCountText")) if str(_clean_text(cr.get("subscriberCountText"))).startswith("@") else "",
+        "avatar_url": _pick_thumb(cr.get("thumbnail")),
+        "subscribers_text": _clean_text(cr.get("videoCountText") or cr.get("subscriberCountText")),
+        "description": _clean_text(cr.get("descriptionSnippet")),
+    }
+
+
+def _extract_videos_and_continuation(payload: Any) -> Tuple[List[Dict[str, Any]], str]:
+    seen = set()
+    videos: List[Dict[str, Any]] = []
+    continuation = ""
+    for d in _walk_dicts(payload):
+        if not continuation:
+            cont = d.get("continuationCommand")
+            if isinstance(cont, dict) and cont.get("token"):
+                continuation = str(cont["token"])
+        v = _extract_video_from_renderer(d)
+        if v and v["id"] not in seen:
+            seen.add(v["id"])
+            videos.append(v)
+    return videos, continuation
+
+
+def _extract_posts(payload: Any) -> List[Dict[str, Any]]:
+    posts: List[Dict[str, Any]] = []
+    seen = set()
+    for d in _walk_dicts(payload):
+        pr = d.get("backstagePostRenderer") or d.get("sharedPostRenderer")
+        if not isinstance(pr, dict):
+            continue
+        pid = str(pr.get("postId") or "").strip()
+        if not pid or pid in seen:
+            continue
+        seen.add(pid)
+        img_url = ""
+        att = pr.get("backstageAttachment") or {}
+        if isinstance(att, dict):
+            bir = att.get("backstageImageRenderer") or {}
+            if isinstance(bir, dict):
+                img_url = _pick_thumb(bir.get("image"))
+        posts.append(
+            {
+                "id": pid,
+                "author": _clean_text(pr.get("authorText")),
+                "author_id": str(((pr.get("authorEndpoint") or {}).get("browseEndpoint") or {}).get("browseId") or ""),
+                "avatar_url": _pick_thumb(pr.get("authorThumbnail")),
+                "text": _clean_text(pr.get("contentText")),
+                "published_text": _clean_text(pr.get("publishedTimeText")),
+                "likes_text": _clean_text(pr.get("voteCount")),
+                "image_url": img_url,
+            }
+        )
+    return posts
+
+
+class YouTubeMobileService:
+    """Servizio YouTube Innertube completo lato Python per Android e runtime senza Electron."""
+
+    def __init__(self, store_path: Optional[Path] = None) -> None:
+        self.store_path = Path(store_path or (DATA_DIR / "youtube_mobile_store.json"))
+        self._lock = threading.RLock()
+        self._device_flow: Optional[Dict[str, Any]] = None
+        self._http = requests.Session()
+        retry = Retry(
+            total=2,
+            connect=2,
+            read=1,
+            backoff_factor=0.2,
+            status_forcelist=(502, 503, 504),
+            allowed_methods=frozenset(["GET", "POST"]),
+            raise_on_status=False,
+        )
+        adapter = HTTPAdapter(pool_connections=12, pool_maxsize=24, max_retries=retry)
+        self._http.mount("http://", adapter)
+        self._http.mount("https://", adapter)
+        self._store = self._load_store()
+
+    # --- Persistenza locale ---
+    def _default_store(self) -> Dict[str, Any]:
+        return {
+            "subscriptions": [],
+            "account_subscriptions": [],
+            "playlists": [],
+            "history": [],
+            "settings": dict(DEFAULT_YT_SETTINGS),
+            "auth": {
+                "cookie": "",
+                "oauth": None,
+                "account_name": "",
+                "account_handle": "",
+                "account_avatar": "",
+            },
+        }
+
+    def _load_store(self) -> Dict[str, Any]:
+        base = self._default_store()
+        if self.store_path.is_file():
+            try:
+                raw = json.loads(self.store_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    for k in ("subscriptions", "account_subscriptions", "playlists", "history"):
+                        if isinstance(raw.get(k), list):
+                            base[k] = raw[k]
+                    if isinstance(raw.get("settings"), dict):
+                        base["settings"].update(raw["settings"])
+                    if isinstance(raw.get("auth"), dict):
+                        base["auth"].update(raw["auth"])
+            except Exception:
+                pass
+        return base
+
+    def _save_store(self) -> None:
+        with self._lock:
+            self.store_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.store_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self._store, indent=2, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self.store_path)
+
+    def _settings(self) -> Dict[str, Any]:
+        with self._lock:
+            return dict(self._store.get("settings") or DEFAULT_YT_SETTINGS)
+
+    def _auth_headers(self, allow_cookie: bool = True, allow_oauth: bool = True) -> Dict[str, str]:
+        with self._lock:
+            auth = dict(self._store.get("auth") or {})
+        cookie = str(auth.get("cookie") or "").strip()
+        if allow_cookie and cookie:
+            return _build_sapisidhash_headers(cookie)
+        oauth = auth.get("oauth")
+        if allow_oauth and isinstance(oauth, dict) and oauth.get("access_token"):
+            token = self._ensure_fresh_oauth_token(oauth)
+            if token:
+                return {"Authorization": f"Bearer {token}"}
+        return {}
+
+    def _ensure_fresh_oauth_token(self, oauth: Dict[str, Any]) -> str:
+        exp = float(oauth.get("expires_at") or 0)
+        token = str(oauth.get("access_token") or "")
+        refresh_token = str(oauth.get("refresh_token") or "")
+        if token and (exp <= 0 or time.time() < exp - 90):
+            return token
+        if not refresh_token:
+            return token
+        try:
+            r = self._http.post(
+                "https://oauth2.googleapis.com/token",
+                data={
+                    "client_id": _YT_TV_CLIENT_ID,
+                    "client_secret": _YT_TV_CLIENT_SECRET,
+                    "refresh_token": refresh_token,
+                    "grant_type": "refresh_token",
+                },
+                timeout=10.0,
+            )
+            if r.status_code == 200:
+                data = r.json()
+                new_tok = str(data.get("access_token") or "")
+                if new_tok:
+                    with self._lock:
+                        cur = self._store.setdefault("auth", {}).setdefault("oauth", {})
+                        cur["access_token"] = new_tok
+                        cur["expires_at"] = time.time() + int(data.get("expires_in") or 3600)
+                    self._save_store()
+                    return new_tok
+        except Exception:
+            pass
+        return token
+
+    def _is_authenticated(self) -> bool:
+        with self._lock:
+            auth = self._store.get("auth") or {}
+            if str(auth.get("cookie") or "").strip():
+                return True
+            oauth = auth.get("oauth")
+            return isinstance(oauth, dict) and bool(oauth.get("access_token"))
+
+    def _web_context(self) -> Dict[str, Any]:
+        st = self._settings()
+        return {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": "2.20260325.01.00",
+                "hl": str(st.get("lang") or "it"),
+                "gl": str(st.get("region") or "IT"),
+                "utcOffsetMinutes": 60,
+            }
+        }
+
+    def _innertube_post(
+        self,
+        endpoint: str,
+        body: Dict[str, Any],
+        *,
+        client_kind: str = "WEB",
+        use_auth: bool = True,
+        timeout: float = 12.0,
+    ) -> Dict[str, Any]:
+        st = self._settings()
+        hl = str(st.get("lang") or "it")
+        gl = str(st.get("region") or "IT")
+        headers: Dict[str, str] = {
+            "Content-Type": "application/json",
+            "Accept-Language": f"{hl}-{gl},{hl};q=0.9,en;q=0.8",
+        }
+        if client_kind == "IOS":
+            ctx = {
+                "client": {
+                    "clientName": "IOS",
+                    "clientVersion": "20.10.4",
+                    "deviceMake": "Apple",
+                    "deviceModel": "iPhone16,2",
+                    "osName": "iPhone",
+                    "osVersion": "18.3.2.22D82",
+                    "hl": hl,
+                    "gl": gl,
+                }
+            }
+            headers["User-Agent"] = _IOS_UA
+            headers["X-YouTube-Client-Name"] = "5"
+            headers["X-YouTube-Client-Version"] = "20.10.4"
+        elif client_kind == "ANDROID_VR":
+            ctx = {
+                "client": {
+                    "clientName": "ANDROID_VR",
+                    "clientVersion": "1.60.19",
+                    "deviceMake": "Oculus",
+                    "deviceModel": "Quest 3",
+                    "osName": "Android",
+                    "osVersion": "12L",
+                    "androidSdkVersion": 32,
+                    "hl": hl,
+                    "gl": gl,
+                }
+            }
+            headers["User-Agent"] = _ANDROID_VR_UA
+            headers["X-YouTube-Client-Name"] = "28"
+            headers["X-YouTube-Client-Version"] = "1.60.19"
+        elif client_kind == "TV_EMBED":
+            ctx = {
+                "client": {
+                    "clientName": "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                    "clientVersion": "2.0",
+                    "hl": hl,
+                    "gl": gl,
+                },
+                "thirdParty": {"embedUrl": "https://www.youtube.com/"},
+            }
+            headers["User-Agent"] = _TV_UA
+            headers["X-YouTube-Client-Name"] = "85"
+            headers["X-YouTube-Client-Version"] = "2.0"
+        else:
+            ctx = self._web_context()
+            headers["User-Agent"] = _WEB_UA
+            headers["X-YouTube-Client-Name"] = "1"
+            headers["X-YouTube-Client-Version"] = ctx["client"]["clientVersion"]
+
+        if use_auth:
+            headers.update(self._auth_headers(allow_cookie=(client_kind == "WEB"), allow_oauth=True))
+
+        payload = {"context": ctx, **body}
+        url = f"{_YT_API_BASE}/{endpoint}?prettyPrint=false"
+        resp = self._http.post(url, json=payload, headers=headers, timeout=timeout)
+        if resp.status_code != 200:
+            raise RuntimeError(f"YouTube Innertube {endpoint} HTTP {resp.status_code}")
+        data = resp.json()
+        return data if isinstance(data, dict) else {}
+
+    # --- Stato & Auth ---
+    def get_auth_status(self) -> Dict[str, Any]:
+        with self._lock:
+            auth = self._store.get("auth") or {}
+            return {
+                "ok": True,
+                "authenticated": self._is_authenticated(),
+                "account_name": str(auth.get("account_name") or ""),
+                "account_handle": str(auth.get("account_handle") or ""),
+                "account_avatar": str(auth.get("account_avatar") or ""),
+            }
+
+    def get_state(self) -> Dict[str, Any]:
+        with self._lock:
+            auth_st = self.get_auth_status()
+            return {
+                "ok": True,
+                "subscriptions": list(self._store.get("subscriptions") or []),
+                "account_subscriptions": list(self._store.get("account_subscriptions") or []),
+                "playlists": list(self._store.get("playlists") or []),
+                "history": list(self._store.get("history") or []),
+                "settings": dict(self._store.get("settings") or DEFAULT_YT_SETTINGS),
+                "auth": {
+                    "authenticated": auth_st["authenticated"],
+                    "account_name": auth_st["account_name"],
+                    "account_handle": auth_st["account_handle"],
+                    "account_avatar": auth_st["account_avatar"],
+                },
+            }
+
+    def _fetch_account_profile(self) -> Tuple[str, str, str]:
+        try:
+            data = self._innertube_post("account/account_menu", {}, client_kind="WEB", use_auth=True, timeout=10.0)
+            for d in _walk_dicts(data):
+                hdr = d.get("activeAccountHeaderRenderer")
+                if isinstance(hdr, dict):
+                    name = _clean_text(hdr.get("accountName"))
+                    handle = _clean_text(hdr.get("channelHandle") or hdr.get("email"))
+                    avatar = _pick_thumb(hdr.get("accountPhoto"))
+                    return name, handle, avatar
+        except Exception:
+            pass
+        return ("Account YouTube", "", "")
+
+    def start_device_auth(self) -> Dict[str, Any]:
+        r = self._http.post(
+            "https://oauth2.googleapis.com/device/code",
+            data={
+                "client_id": _YT_TV_CLIENT_ID,
+                "scope": _YT_OAUTH_SCOPE,
+                "device_id": str(uuid.uuid4()),
+                "device_model": "SCENA Mobile",
+            },
+            timeout=12.0,
+        )
+        if r.status_code != 200:
+            raise RuntimeError(f"Avvio login YouTube fallito (HTTP {r.status_code})")
+        data = r.json()
+        flow = {
+            "device_code": str(data.get("device_code") or ""),
+            "user_code": str(data.get("user_code") or ""),
+            "verification_url": str(data.get("verification_url") or "https://www.google.com/device"),
+            "expires_at": time.time() + int(data.get("expires_in") or 1800),
+            "interval": int(data.get("interval") or 5),
+        }
+        with self._lock:
+            self._device_flow = flow
+        return {
+            "ok": True,
+            "user_code": flow["user_code"],
+            "verification_url": flow["verification_url"],
+            "expires_in": int(data.get("expires_in") or 1800),
+            "interval": flow["interval"],
+        }
+
+    def poll_device_auth(self) -> Dict[str, Any]:
+        with self._lock:
+            flow = dict(self._device_flow) if self._device_flow else None
+        if not flow or not flow.get("device_code"):
+            return {"ok": True, "status": "idle", "authenticated": self._is_authenticated()}
+        if time.time() > float(flow.get("expires_at") or 0):
+            with self._lock:
+                self._device_flow = None
+            return {"ok": True, "status": "expired", "authenticated": False, "message": "Codice scaduto."}
+
+        r = self._http.post(
+            "https://oauth2.googleapis.com/token",
+            data={
+                "client_id": _YT_TV_CLIENT_ID,
+                "client_secret": _YT_TV_CLIENT_SECRET,
+                "code": flow["device_code"],
+                "grant_type": "http://oauth.net/grant_type/device/1.0",
+            },
+            timeout=10.0,
+        )
+        data = r.json() if r.content else {}
+        err = str(data.get("error") or "")
+        if err in ("authorization_pending", "slow_down"):
+            return {"ok": True, "status": "pending", "authenticated": False}
+        if err:
+            if err in ("expired_token", "access_denied"):
+                with self._lock:
+                    self._device_flow = None
+            return {"ok": True, "status": "expired" if err == "expired_token" else "error", "authenticated": False, "message": err}
+
+        access_token = str(data.get("access_token") or "")
+        if not access_token:
+            return {"ok": True, "status": "pending", "authenticated": False}
+
+        with self._lock:
+            self._device_flow = None
+            self._store["auth"]["oauth"] = {
+                "access_token": access_token,
+                "refresh_token": str(data.get("refresh_token") or ""),
+                "expires_at": time.time() + int(data.get("expires_in") or 3600),
+            }
+        name, handle, avatar = self._fetch_account_profile()
+        with self._lock:
+            self._store["auth"]["account_name"] = name
+            self._store["auth"]["account_handle"] = handle
+            self._store["auth"]["account_avatar"] = avatar
+        self._save_store()
+        return {
+            "ok": True,
+            "status": "authorized",
+            "authenticated": True,
+            "account_name": name,
+            "account_handle": handle,
+            "account_avatar": avatar,
+        }
+
+    def login_with_token(self, raw_input: str) -> Dict[str, Any]:
+        s = str(raw_input or "").strip()
+        if not s:
+            raise ValueError("Inserisci il cookie YouTube valido.")
+        # Estrae eventuale header Cookie: da blocco curl / F12
+        m_hdr = re.search(r"(?:^|\n)\s*-H\s+['\"]cookie:\s*([^'\"]+)['\"]", s, re.I)
+        if m_hdr:
+            s = m_hdr.group(1).strip()
+        elif s.lower().startswith("cookie:"):
+            s = s[7:].strip()
+        if not (_extract_cookie_value(s, "SAPISID") or _extract_cookie_value(s, "__Secure-3PAPISID") or _extract_cookie_value(s, "SID")):
+            raise ValueError("Cookie non valido: assicurati di includere SAPISID / __Secure-3PAPISID da youtube.com.")
+        with self._lock:
+            self._store["auth"]["cookie"] = s
+        name, handle, avatar = self._fetch_account_profile()
+        with self._lock:
+            self._store["auth"]["account_name"] = name
+            self._store["auth"]["account_handle"] = handle
+            self._store["auth"]["account_avatar"] = avatar
+        self._save_store()
+        return self.get_auth_status()
+
+    def logout(self) -> Dict[str, Any]:
+        with self._lock:
+            self._device_flow = None
+            self._store["auth"] = {
+                "cookie": "",
+                "oauth": None,
+                "account_name": "",
+                "account_handle": "",
+                "account_avatar": "",
+            }
+            self._store["account_subscriptions"] = []
+        self._save_store()
+        return self.get_auth_status()
+
+    # --- Feed Home / Tendenze / Ricerca / Canale / Iscrizioni ---
+    def _filter_by_tab(self, videos: List[Dict[str, Any]], tab: str) -> List[Dict[str, Any]]:
+        t = str(tab or "videos").strip().lower()
+        if t == "shorts":
+            shorts = [v for v in videos if v.get("is_short")]
+            return shorts if shorts else videos
+        if t == "live":
+            lives = [v for v in videos if v.get("is_live")]
+            return lives if lives else videos
+        return [v for v in videos if not v.get("is_short")]
+
+    def get_recommended_home(self, tab: str = "videos", continuation: str = "") -> Dict[str, Any]:
+        st = self._settings()
+        t = str(tab or "videos").strip().lower()
+        if continuation:
+            data = self._innertube_post("browse", {"continuation": continuation}, client_kind="WEB", use_auth=True)
+            vids, next_cont = _extract_videos_and_continuation(data)
+            return {
+                "ok": True,
+                "tab": t,
+                "region": st.get("region", "IT"),
+                "videos": self._filter_by_tab(vids, t),
+                "posts": [],
+                "continuation": next_cont,
+                "has_more": bool(next_cont),
+            }
+
+        # Se autenticato prova FEwhat_to_watch, poi fallback a FEtrending / ricerca popolare locale
+        vids: List[Dict[str, Any]] = []
+        next_cont = ""
+        if self._is_authenticated():
+            try:
+                data = self._innertube_post("browse", {"browseId": "FEwhat_to_watch"}, client_kind="WEB", use_auth=True)
+                vids, next_cont = _extract_videos_and_continuation(data)
+            except Exception:
+                vids = []
+        if not vids:
+            home_res = self.get_home(t)
+            return {
+                "ok": True,
+                "tab": t,
+                "region": st.get("region", "IT"),
+                "videos": home_res.get("videos") or [],
+                "posts": [],
+                "continuation": "",
+                "has_more": False,
+            }
+        return {
+            "ok": True,
+            "tab": t,
+            "region": st.get("region", "IT"),
+            "videos": self._filter_by_tab(vids, t),
+            "posts": [],
+            "continuation": next_cont,
+            "has_more": bool(next_cont),
+        }
+
+    def get_home(self, tab: str = "videos") -> Dict[str, Any]:
+        t = str(tab or "videos").strip().lower()
+        st = self._settings()
+        region = str(st.get("region") or "IT").upper()
+        vids: List[Dict[str, Any]] = []
+        if t == "live":
+            try:
+                # Ricerca live popolari nella lingua corrente
+                q = "diretta live italia" if region == "IT" else "live stream now"
+                data = self._innertube_post("search", {"query": q, "params": "EgJAAQ%3D%3D"}, client_kind="WEB", use_auth=False)
+                vids, _ = _extract_videos_and_continuation(data)
+            except Exception:
+                pass
+        elif t == "shorts":
+            try:
+                q = "#shorts italia" if region == "IT" else "#shorts trending"
+                data = self._innertube_post("search", {"query": q}, client_kind="WEB", use_auth=False)
+                vids, _ = _extract_videos_and_continuation(data)
+            except Exception:
+                pass
+        else:
+            for browse_id in ("FEtrending", "FEwhat_to_watch"):
+                try:
+                    data = self._innertube_post("browse", {"browseId": browse_id}, client_kind="WEB", use_auth=False)
+                    vids, _ = _extract_videos_and_continuation(data)
+                    if vids:
+                        break
+                except Exception:
+                    continue
+            if not vids:
+                try:
+                    q = "tendenze italia oggi" if region == "IT" else "trending today"
+                    data = self._innertube_post("search", {"query": q}, client_kind="WEB", use_auth=False)
+                    vids, _ = _extract_videos_and_continuation(data)
+                except Exception:
+                    pass
+        return {"ok": True, "tab": t, "videos": self._filter_by_tab(vids, t), "posts": []}
+
+    def search(self, query: str, tab: str = "videos") -> Dict[str, Any]:
+        q = str(query or "").strip()
+        t = str(tab or "videos").strip().lower()
+        if not q:
+            return {"ok": True, "query": "", "tab": t, "videos": [], "channels": [], "posts": []}
+        params_map = {
+            "videos": "EgIQAQ%3D%3D",
+            "live": "EgJAAQ%3D%3D",
+            "channels": "EgIQAg%3D%3D",
+        }
+        body: Dict[str, Any] = {"query": f"{q} #shorts" if t == "shorts" else q}
+        if t in params_map:
+            body["params"] = params_map[t]
+        data = self._innertube_post("search", body, client_kind="WEB", use_auth=True)
+        vids, _ = _extract_videos_and_continuation(data)
+        channels: List[Dict[str, Any]] = []
+        seen_ch = set()
+        for d in _walk_dicts(data):
+            ch = _extract_channel_from_renderer(d)
+            if ch and ch["id"] not in seen_ch:
+                seen_ch.add(ch["id"])
+                channels.append(ch)
+        if t == "shorts":
+            shorts = [v for v in vids if v.get("is_short") or (0 < int(v.get("duration_sec") or 0) <= 65)]
+            vids = shorts or vids
+        return {
+            "ok": True,
+            "query": q,
+            "tab": t,
+            "videos": vids,
+            "channels": channels,
+            "posts": [],
+        }
+
+    def get_channel(self, channel_id: str, tab: str = "videos") -> Dict[str, Any]:
+        cid = str(channel_id or "").strip()
+        t = str(tab or "videos").strip().lower()
+        tab_params = {
+            "videos": "EgZ2aWRlb3PyBgQKAjoA",
+            "shorts": "EgZzaG9ydHPyBgUKA5oBAA%3D%3D",
+            "live": "EgdzdHJlYW1z8gYECgJ6AA%3D%3D",
+            "posts": "EgVwb3N0c_IGBAoCSgA%3D",
+        }
+        body: Dict[str, Any] = {"browseId": cid}
+        if t in tab_params:
+            body["params"] = tab_params[t]
+        data = self._innertube_post("browse", body, client_kind="WEB", use_auth=True)
+        vids, _ = _extract_videos_and_continuation(data)
+        posts = _extract_posts(data) if t == "posts" else []
+
+        ch_info: Dict[str, Any] = {
+            "id": cid,
+            "name": cid,
+            "handle": "",
+            "avatar_url": "",
+            "banner_url": "",
+            "subscribers_text": "",
+            "video_count_text": "",
+            "description": "",
+        }
+        meta = (data.get("metadata") or {}).get("channelMetadataRenderer") or {}
+        if isinstance(meta, dict):
+            ch_info["name"] = str(meta.get("title") or ch_info["name"])
+            ch_info["description"] = str(meta.get("description") or "")
+            ch_info["avatar_url"] = _pick_thumb(meta.get("avatar"))
+        header = data.get("header") or {}
+        if isinstance(header, dict):
+            c4 = header.get("c4TabbedHeaderRenderer") or {}
+            if isinstance(c4, dict) and c4:
+                ch_info["name"] = str(c4.get("title") or ch_info["name"])
+                ch_info["avatar_url"] = _pick_thumb(c4.get("avatar")) or ch_info["avatar_url"]
+                ch_info["banner_url"] = _pick_thumb(c4.get("banner"))
+                ch_info["subscribers_text"] = _clean_text(c4.get("subscriberCountText"))
+                ch_info["handle"] = _clean_text(c4.get("channelHandleText"))
+            ph = (header.get("pageHeaderRenderer") or {}).get("content", {}).get("pageHeaderViewModel") or {}
+            if isinstance(ph, dict) and ph:
+                t_vm = ((ph.get("title") or {}).get("dynamicTextViewModel") or {}).get("text")
+                if t_vm:
+                    ch_info["name"] = _clean_text(t_vm) or ch_info["name"]
+                b_vm = ((ph.get("banner") or {}).get("imageBannerViewModel") or {}).get("image")
+                if b_vm:
+                    ch_info["banner_url"] = _pick_thumb(b_vm) or ch_info["banner_url"]
+
+        for v in vids:
+            if not v.get("author"):
+                v["author"] = ch_info["name"]
+            if not v.get("author_id"):
+                v["author_id"] = cid
+        return {"ok": True, "tab": t, "channel": ch_info, "videos": vids, "posts": posts}
+
+    def sync_account_subscriptions(self) -> Dict[str, Any]:
+        if not self._is_authenticated():
+            raise RuntimeError("Effettua prima il login YouTube per sincronizzare le iscrizioni.")
+        data = self._innertube_post("browse", {"browseId": "FEchannels"}, client_kind="WEB", use_auth=True)
+        found: List[Dict[str, Any]] = []
+        seen = set()
+        for d in _walk_dicts(data):
+            ch = _extract_channel_from_renderer(d)
+            if ch and ch["id"] not in seen:
+                seen.add(ch["id"])
+                found.append(ch)
+        with self._lock:
+            self._store["account_subscriptions"] = found
+            # Merge con le iscrizioni locali senza duplicati
+            local = list(self._store.get("subscriptions") or [])
+            local_ids = {str(c.get("id") or "") for c in local}
+            for c in found:
+                if c["id"] not in local_ids:
+                    local.append(c)
+                    local_ids.add(c["id"])
+            self._store["subscriptions"] = local
+        self._save_store()
+        return {"ok": True, "synced": len(found), "subscriptions": local}
+
+    def get_subscriptions_feed(self, tab: str = "videos", force: bool = False) -> Dict[str, Any]:
+        t = str(tab or "videos").strip().lower()
+        vids: List[Dict[str, Any]] = []
+        if self._is_authenticated():
+            try:
+                data = self._innertube_post("browse", {"browseId": "FEsubscriptions"}, client_kind="WEB", use_auth=True)
+                vids, _ = _extract_videos_and_continuation(data)
+            except Exception:
+                vids = []
+        with self._lock:
+            subs = list(self._store.get("subscriptions") or [])
+        if not vids and subs:
+            # Fallback: ultimi video dei primi canali locali
+            for ch in subs[:8]:
+                cid = str(ch.get("id") or "").strip()
+                if not cid:
+                    continue
+                try:
+                    ch_res = self.get_channel(cid, t)
+                    vids.extend((ch_res.get("videos") or [])[:6])
+                except Exception:
+                    continue
+        return {
+            "ok": True,
+            "tab": t,
+            "subscriptions_count": len(subs),
+            "videos": self._filter_by_tab(vids, t),
+            "posts": [],
+        }
+
+    # --- Stream video / audio ---
+    def get_stream(self, video_id: str) -> Dict[str, Any]:
+        vid = str(video_id or "").strip()
+        if not re.match(r"^[A-Za-z0-9_-]{11}$", vid):
+            raise ValueError("ID video YouTube non valido.")
+
+        player_data: Dict[str, Any] = {}
+        best_client = ""
+        collected_hls = ""
+        collected_prog: List[Dict[str, Any]] = []
+        collected_adapt: List[Dict[str, Any]] = []
+
+        for client_kind in ("IOS", "ANDROID_VR", "WEB"):
+            try:
+                cand = self._innertube_post(
+                    "player",
+                    {"videoId": vid, "contentCheckOk": True, "racyCheckOk": True},
+                    client_kind=client_kind,
+                    use_auth=(client_kind == "WEB"),
+                    timeout=12.0,
+                )
+                status = str(((cand.get("playabilityStatus") or {}).get("status") or "")).upper()
+                sd = cand.get("streamingData") or {}
+                if not player_data or (not (player_data.get("videoDetails") or {}).get("title") and (cand.get("videoDetails") or {}).get("title")):
+                    player_data = cand
+                if status == "OK":
+                    if sd.get("hlsManifestUrl") and not collected_hls:
+                        collected_hls = str(sd["hlsManifestUrl"]).strip()
+                        player_data = cand
+                        best_client = client_kind
+                        break
+                    p_fmts = [f for f in (sd.get("formats") or []) if isinstance(f, dict) and f.get("url")]
+                    a_fmts = [f for f in (sd.get("adaptiveFormats") or []) if isinstance(f, dict) and f.get("url")]
+                    if p_fmts and not collected_prog:
+                        collected_prog = p_fmts
+                    if a_fmts and not collected_adapt:
+                        collected_adapt = a_fmts
+                    if collected_prog or collected_adapt:
+                        if not best_client:
+                            best_client = client_kind
+                            player_data = cand
+                    if collected_prog and collected_adapt:
+                        break
+            except Exception:
+                continue
+
+        vd = player_data.get("videoDetails") or {}
+        ps = player_data.get("playabilityStatus") or {}
+        title = str(vd.get("title") or vid)
+        author = str(vd.get("author") or "")
+        channel_id = str(vd.get("channelId") or "")
+        description = str(vd.get("shortDescription") or "")
+        duration_sec = int(vd.get("lengthSeconds") or 0)
+        view_count = int(vd.get("viewCount") or 0)
+        is_live = bool(vd.get("isLiveContent") and duration_sec == 0) or bool(vd.get("isLive"))
+        thumb = _pick_thumb(vd.get("thumbnail"), vid)
+        status_str = str(ps.get("status") or "").upper()
+        reason = str(ps.get("reason") or "")
+        age_restricted = "age" in reason.lower() or "confirm" in reason.lower()
+
+        hls_url = collected_hls
+        qualities: List[Dict[str, Any]] = []
+        audio_url = ""
+
+        # Miglior audio M4A/MP4 (massima compatibilità Android WebView) per eventuale split
+        audio_cands = [f for f in collected_adapt if str(f.get("mimeType") or "").startswith("audio/")]
+        audio_cands.sort(
+            key=lambda f: (1 if "mp4" in str(f.get("mimeType") or "").lower() else 0, int(f.get("bitrate") or 0)),
+            reverse=True,
+        )
+        if audio_cands:
+            audio_url = str(audio_cands[0].get("url") or "")
+
+        # Formati video adattivi (MP4 H.264/AV1 fino a 1080p)
+        adapt_video = [
+            f for f in collected_adapt
+            if str(f.get("mimeType") or "").startswith("video/mp4") and int(f.get("height") or 0) > 0
+        ]
+        adapt_video.sort(key=lambda f: (int(f.get("height") or 0), int(f.get("fps") or 0), int(f.get("bitrate") or 0)), reverse=True)
+
+        collected_prog.sort(key=lambda f: int(f.get("height") or 0), reverse=True)
+
+        stream_type = "embed"
+        playback_url = ""
+        fallback_reason = ""
+
+        if hls_url:
+            stream_type = "hls"
+            playback_url = hls_url
+        elif adapt_video and audio_url:
+            seen_lbl = set()
+            for f in adapt_video:
+                h = int(f.get("height") or 0)
+                if h > 1080:
+                    continue
+                lbl = str(f.get("qualityLabel") or f"{h}p")
+                if lbl in seen_lbl:
+                    continue
+                seen_lbl.add(lbl)
+                qualities.append({"label": lbl, "url": str(f["url"]), "mime_type": str(f.get("mimeType") or "video/mp4")})
+            if qualities:
+                stream_type = "split"
+                playback_url = qualities[0]["url"]
+        if stream_type == "embed" and collected_prog:
+            for f in collected_prog:
+                h = int(f.get("height") or 0)
+                label = str(f.get("qualityLabel") or (f"{h}p" if h else "MP4"))
+                qualities.append({"label": label, "url": str(f["url"]), "mime_type": str(f.get("mimeType") or "video/mp4")})
+            stream_type = "mp4"
+            playback_url = qualities[0]["url"]
+        if stream_type == "embed":
+            playback_url = f"https://www.youtube-nocookie.com/embed/{vid}?autoplay=1&rel=0"
+            fallback_reason = reason or (f"Stream diretto non disponibile ({status_str or best_client or 'embed'})")
+
+        # Salva in cronologia locale
+        self._record_history_item(
+            {
+                "source": "youtube",
+                "id": vid,
+                "title": title,
+                "author": author,
+                "author_id": channel_id,
+                "thumbnail_url": thumb,
+                "duration_sec": duration_sec,
+                "duration_text": "LIVE" if is_live else _format_duration(duration_sec),
+                "views_text": f"{view_count:,} visualizzazioni".replace(",", ".") if view_count else "",
+                "published_text": "",
+                "is_live": is_live,
+                "watched_at": int(time.time()),
+            }
+        )
+
+        return {
+            "ok": True,
+            "source": "youtube",
+            "video_id": vid,
+            "title": title,
+            "author": author,
+            "channel_id": channel_id,
+            "description": description,
+            "duration_sec": duration_sec,
+            "view_count": view_count,
+            "is_live": is_live,
+            "thumbnail_url": thumb,
+            "stream_type": stream_type,
+            "fallback_reason": fallback_reason,
+            "age_restricted": age_restricted,
+            "requires_auth": age_restricted and not self._is_authenticated(),
+            "playback_url": playback_url,
+            "embed_url": f"https://www.youtube-nocookie.com/embed/{vid}?autoplay=1&rel=0",
+            "audio_url": audio_url,
+            "qualities": qualities,
+        }
+
+    def _record_history_item(self, item: Dict[str, Any]) -> None:
+        with self._lock:
+            if not self._store.get("settings", {}).get("rememberHistory", True):
+                return
+            hist = [h for h in (self._store.get("history") or []) if h.get("id") != item.get("id")]
+            hist.insert(0, item)
+            self._store["history"] = hist[:200]
+        self._save_store()
+
+    # --- Engagement & Commenti ---
+    def get_video_engagement(self, video_id: str) -> Dict[str, Any]:
+        vid = str(video_id or "").strip()
+        like_text = ""
+        rating = "none"
+        try:
+            data = self._innertube_post("next", {"videoId": vid}, client_kind="WEB", use_auth=True, timeout=10.0)
+            for d in _walk_dicts(data):
+                slb = d.get("segmentedLikeDislikeButtonViewModel")
+                if isinstance(slb, dict):
+                    like_vm = ((slb.get("likeButtonViewModel") or {}).get("likeButtonViewModel") or {}).get("toggleButtonViewModel", {}).get("toggleButtonViewModel", {})
+                    toggled = bool(like_vm.get("isToggled"))
+                    if toggled:
+                        rating = "like"
+                    def_btn = (like_vm.get("defaultButtonViewModel") or {}).get("buttonViewModel") or {}
+                    if def_btn.get("title"):
+                        like_text = str(def_btn["title"])
+                    dis_vm = ((slb.get("dislikeButtonViewModel") or {}).get("dislikeButtonViewModel") or {}).get("toggleButtonViewModel", {}).get("toggleButtonViewModel", {})
+                    if bool(dis_vm.get("isToggled")):
+                        rating = "dislike"
+                    break
+        except Exception:
+            pass
+        return {
+            "ok": True,
+            "video_id": vid,
+            "authenticated": self._is_authenticated(),
+            "like_count_text": like_text,
+            "rating": rating,
+        }
+
+    def rate_video(self, video_id: str, rating: str) -> Dict[str, Any]:
+        if not self._is_authenticated():
+            raise RuntimeError("Accedi al tuo account YouTube per mettere Mi piace / Non mi piace.")
+        vid = str(video_id or "").strip()
+        r = str(rating or "none").strip().lower()
+        ep = {"like": "like/like", "dislike": "like/dislike", "none": "like/removelike"}.get(r, "like/removelike")
+        self._innertube_post(ep, {"target": {"videoId": vid}}, client_kind="WEB", use_auth=True)
+        return {"ok": True, "video_id": vid, "rating": r}
+
+    def get_comments(self, video_id: str) -> Dict[str, Any]:
+        vid = str(video_id or "").strip()
+        comments: List[Dict[str, Any]] = []
+        total_text = ""
+        try:
+            nxt = self._innertube_post("next", {"videoId": vid}, client_kind="WEB", use_auth=True, timeout=12.0)
+            token = ""
+            for d in _walk_dicts(nxt):
+                sec_id = str(d.get("sectionIdentifier") or "")
+                tgt_id = str(d.get("targetId") or "")
+                if "comment" in sec_id.lower() or "comment" in tgt_id.lower():
+                    for sub in _walk_dicts(d):
+                        cc = sub.get("continuationCommand")
+                        if isinstance(cc, dict) and cc.get("token"):
+                            token = str(cc["token"])
+                            break
+                if token:
+                    break
+            if token:
+                cdata = self._innertube_post("next", {"continuation": token}, client_kind="WEB", use_auth=True, timeout=12.0)
+                comments, total_text = self._parse_comments_payload(cdata)
+        except Exception:
+            pass
+        return {"ok": True, "video_id": vid, "total_text": total_text, "comments": comments}
+
+    def _parse_comments_payload(self, cdata: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], str]:
+        comments: List[Dict[str, Any]] = []
+        total_text = ""
+        # Mappa entityPayloads (modello YouTube 2024-2026)
+        payloads_by_key: Dict[str, Dict[str, Any]] = {}
+        for d in _walk_dicts(cdata):
+            if not total_text:
+                hdr = d.get("commentsHeaderRenderer")
+                if isinstance(hdr, dict):
+                    total_text = _clean_text(hdr.get("countText") or hdr.get("commentsCount"))
+            muts = d.get("mutations")
+            if isinstance(muts, list):
+                for m in muts:
+                    if not isinstance(m, dict):
+                        continue
+                    ek = str(m.get("entityKey") or "")
+                    pl = m.get("payload") or {}
+                    if ek and isinstance(pl, dict):
+                        if "commentEntityPayload" in pl:
+                            payloads_by_key[ek] = pl["commentEntityPayload"]
+
+        seen = set()
+        for ek, cep in payloads_by_key.items():
+            props = cep.get("properties") or {}
+            author_obj = cep.get("author") or {}
+            toolbar = cep.get("toolbar") or {}
+            cid = str(props.get("commentId") or ek).strip()
+            if not cid or cid in seen:
+                continue
+            seen.add(cid)
+            text = _clean_text(props.get("content"))
+            if not text:
+                continue
+            comments.append(
+                {
+                    "id": cid,
+                    "author": str(author_obj.get("displayName") or "Utente"),
+                    "author_id": str(author_obj.get("channelId") or ""),
+                    "avatar_url": str(author_obj.get("avatarThumbnailUrl") or ""),
+                    "text": text,
+                    "published_text": str(props.get("publishedTime") or ""),
+                    "likes_text": str(toolbar.get("likeCountNotliked") or toolbar.get("likeCountLiked") or ""),
+                    "reply_count": int(re.sub(r"[^\d]", "", str(toolbar.get("replyCount") or "0")) or 0),
+                }
+            )
+
+        # Fallback legacy commentRenderer
+        if not comments:
+            for d in _walk_dicts(cdata):
+                cr = d.get("commentRenderer")
+                if not isinstance(cr, dict):
+                    continue
+                cid = str(cr.get("commentId") or "").strip()
+                if not cid or cid in seen:
+                    continue
+                seen.add(cid)
+                comments.append(
+                    {
+                        "id": cid,
+                        "author": _clean_text(cr.get("authorText")),
+                        "author_id": str(((cr.get("authorEndpoint") or {}).get("browseEndpoint") or {}).get("browseId") or ""),
+                        "avatar_url": _pick_thumb(cr.get("authorThumbnail")),
+                        "text": _clean_text(cr.get("contentText")),
+                        "published_text": _clean_text(cr.get("publishedTimeText")),
+                        "likes_text": _clean_text(cr.get("voteCount")),
+                        "reply_count": int(cr.get("replyCount") or 0),
+                    }
+                )
+        return comments[:60], total_text
+
+    def get_comment_replies(self, video_id: str, comment_id: str, continuation: str = "") -> Dict[str, Any]:
+        if not continuation:
+            return {"ok": True, "video_id": video_id, "comment_id": comment_id, "replies": [], "continuation": ""}
+        cdata = self._innertube_post("next", {"continuation": continuation}, client_kind="WEB", use_auth=True, timeout=12.0)
+        replies, _ = self._parse_comments_payload(cdata)
+        return {"ok": True, "video_id": video_id, "comment_id": comment_id, "replies": replies, "continuation": ""}
+
+    def post_comment(self, video_id: str, text: str) -> Dict[str, Any]:
+        if not self._is_authenticated():
+            raise RuntimeError("Accedi al tuo account YouTube per pubblicare un commento.")
+        msg = str(text or "").strip()
+        if not msg:
+            raise ValueError("Il commento non può essere vuoto.")
+        # Ottieni createCommentParams da /next
+        nxt = self._innertube_post("next", {"videoId": video_id}, client_kind="WEB", use_auth=True, timeout=12.0)
+        params = ""
+        for d in _walk_dicts(nxt):
+            ep = d.get("createCommentEndpoint")
+            if isinstance(ep, dict) and ep.get("createCommentParams"):
+                params = str(ep["createCommentParams"])
+                break
+        if not params:
+            raise RuntimeError("Impossibile ottenere i parametri per commentare su questo video (usa login Cookie).")
+        self._innertube_post(
+            "comment/create_comment",
+            {"commentText": msg, "createCommentParams": params},
+            client_kind="WEB",
+            use_auth=True,
+        )
+        auth = self.get_auth_status()
+        return {
+            "ok": True,
+            "comment": {
+                "id": f"local_{int(time.time()*1000)}",
+                "author": auth.get("account_name") or "Tu",
+                "author_id": "",
+                "avatar_url": auth.get("account_avatar") or "",
+                "text": msg,
+                "published_text": "Adesso",
+                "likes_text": "0",
+                "is_own": True,
+            },
+        }
+
+    # --- Azioni locali (Iscrizioni, Playlist, Cronologia, Impostazioni) ---
+    def toggle_subscription(self, channel: Dict[str, Any]) -> Dict[str, Any]:
+        cid = str((channel or {}).get("id") or "").strip()
+        if not cid:
+            raise ValueError("ID canale mancante.")
+        with self._lock:
+            subs = list(self._store.get("subscriptions") or [])
+            exists = any(str(c.get("id") or "") == cid for c in subs)
+            if exists:
+                subs = [c for c in subs if str(c.get("id") or "") != cid]
+                subscribed = False
+            else:
+                entry = {
+                    "id": cid,
+                    "name": str(channel.get("name") or cid),
+                    "handle": str(channel.get("handle") or ""),
+                    "avatar_url": str(channel.get("avatar_url") or ""),
+                    "subscribers_text": str(channel.get("subscribers_text") or ""),
+                    "added_at": int(time.time()),
+                }
+                subs.insert(0, entry)
+                subscribed = True
+            self._store["subscriptions"] = subs
+        self._save_store()
+        if self._is_authenticated():
+            try:
+                ep = "subscription/subscribe" if subscribed else "subscription/unsubscribe"
+                self._innertube_post(ep, {"channelIds": [cid]}, client_kind="WEB", use_auth=True, timeout=8.0)
+            except Exception:
+                pass
+        return {"ok": True, "subscribed": subscribed, "subscriptions": subs}
+
+    def create_playlist(self, name: str) -> Dict[str, Any]:
+        n = str(name or "").strip()
+        if not n:
+            raise ValueError("Nome playlist non valido.")
+        pl = {"id": f"pl_{uuid.uuid4().hex[:10]}", "name": n[:80], "videos": [], "created_at": int(time.time())}
+        with self._lock:
+            pls = list(self._store.get("playlists") or [])
+            pls.insert(0, pl)
+            self._store["playlists"] = pls
+        self._save_store()
+        return {"ok": True, "playlist": pl, "playlists": pls}
+
+    def delete_playlist(self, playlist_id: str) -> Dict[str, Any]:
+        pid = str(playlist_id or "").strip()
+        with self._lock:
+            pls = [p for p in (self._store.get("playlists") or []) if str(p.get("id") or "") != pid]
+            self._store["playlists"] = pls
+        self._save_store()
+        return {"ok": True, "playlists": pls}
+
+    def toggle_playlist_video(self, playlist_id: str, video: Dict[str, Any]) -> Dict[str, Any]:
+        pid = str(playlist_id or "").strip()
+        vid = str((video or {}).get("id") or "").strip()
+        if not pid or not vid:
+            raise ValueError("Playlist o video non valido.")
+        added = False
+        with self._lock:
+            pls = list(self._store.get("playlists") or [])
+            for p in pls:
+                if str(p.get("id") or "") == pid:
+                    vids = list(p.get("videos") or [])
+                    if any(str(v.get("id") or "") == vid for v in vids):
+                        vids = [v for v in vids if str(v.get("id") or "") != vid]
+                        added = False
+                    else:
+                        vids.insert(0, dict(video))
+                        added = True
+                    p["videos"] = vids
+                    break
+            self._store["playlists"] = pls
+        self._save_store()
+        return {"ok": True, "added": added, "playlists": pls}
+
+    def clear_history(self, video_id: str = "") -> Dict[str, Any]:
+        vid = str(video_id or "").strip()
+        with self._lock:
+            if vid:
+                hist = [h for h in (self._store.get("history") or []) if str(h.get("id") or "") != vid]
+            else:
+                hist = []
+            self._store["history"] = hist
+        self._save_store()
+        return {"ok": True, "history": hist}
+
+    def update_settings(self, patch: Dict[str, Any]) -> Dict[str, Any]:
+        with self._lock:
+            st = dict(self._store.get("settings") or DEFAULT_YT_SETTINGS)
+            for k in DEFAULT_YT_SETTINGS:
+                if k in (patch or {}):
+                    st[k] = patch[k]
+            self._store["settings"] = st
+        self._save_store()
+        return {"ok": True, "settings": st}
+
+    def report_playback(self, video_id: str, pos_sec: int = 0) -> Dict[str, Any]:
+        vid = str(video_id or "").strip()
+        if vid and pos_sec > 0:
+            with self._lock:
+                for h in (self._store.get("history") or []):
+                    if str(h.get("id") or "") == vid:
+                        h["progress_sec"] = int(pos_sec)
+                        h["watched_at"] = int(time.time())
+                        break
+            self._save_store()
+        return {"ok": True, "reported": False}

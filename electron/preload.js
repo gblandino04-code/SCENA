@@ -1,4 +1,4 @@
-﻿const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('scena', {
   getBackendInfo: () => ipcRenderer.invoke('scena:get-backend-info'),
@@ -13,7 +13,6 @@ contextBridge.exposeInMainWorld('scena', {
     return () => ipcRenderer.removeListener('scena:nav-command', listener);
   },
   youtube: {
-    getRecommendedHome: (tab, continuation) => ipcRenderer.invoke('scena:yt-recommended-home', tab, continuation),
     getHome: (tab) => ipcRenderer.invoke('scena:yt-home', tab),
     search: (query, tab) => ipcRenderer.invoke('scena:yt-search', query, tab),
     getChannel: (channelId, tab) => ipcRenderer.invoke('scena:yt-channel', channelId, tab),
@@ -29,25 +28,9 @@ contextBridge.exposeInMainWorld('scena', {
     rateVideo: (videoId, rating) => ipcRenderer.invoke('scena:yt-rate-video', videoId, rating),
     getVideoComments: (videoId) => ipcRenderer.invoke('scena:yt-comments', videoId),
     postVideoComment: (videoId, text) => ipcRenderer.invoke('scena:yt-post-comment', videoId, text),
-    getCommentReplies: (videoId, commentId, continuation) =>
-      ipcRenderer.invoke('scena:yt-comment-replies', videoId, commentId, continuation),
-    replyToComment: (videoId, commentId, replyParams, text) =>
-      ipcRenderer.invoke('scena:yt-reply-comment', videoId, commentId, replyParams, text),
-    likeComment: (videoId, commentId, likeAction, liked) =>
-      ipcRenderer.invoke('scena:yt-like-comment', videoId, commentId, likeAction, liked),
-    deleteComment: (videoId, commentId, deleteAction, parentCommentId) =>
-      ipcRenderer.invoke('scena:yt-delete-comment', videoId, commentId, deleteAction, parentCommentId),
-    getDownloadOptions: (videoId) => ipcRenderer.invoke('scena:yt-download-options', videoId),
-    startDownload: (opts) => ipcRenderer.invoke('scena:yt-download-start', opts),
-    cancelDownload: (downloadId) => ipcRenderer.invoke('scena:yt-download-cancel', downloadId),
-    onDownloadProgress: (callback) => {
-      const listener = (_ev, payload) => callback(payload);
-      ipcRenderer.on('scena:yt-download-progress', listener);
-      return () => ipcRenderer.removeListener('scena:yt-download-progress', listener);
-    },
     reportPlayback: (videoId, posSec) => ipcRenderer.invoke('scena:yt-report-playback', videoId, posSec),
     openPipWindow: (opts) => ipcRenderer.invoke('scena:open-yt-pip', opts),
-    closePipWindow: (opts) => ipcRenderer.invoke('scena:close-yt-pip', opts || {}),
+    closePipWindow: () => ipcRenderer.invoke('scena:close-yt-pip'),
     onPipClosed: (callback) => {
       const listener = (_ev, payload) => callback(payload);
       ipcRenderer.on('scena:yt-pip-closed', listener);
@@ -69,7 +52,6 @@ contextBridge.exposeInMainWorld('scena', {
   openPath: (filePath) => ipcRenderer.invoke('scena:open-path', filePath),
   setNativeTheme: (theme) => ipcRenderer.invoke('scena:set-theme', theme),
   notifyRendererReady: () => ipcRenderer.invoke('scena:renderer-ready'),
-  getNativeWindowHandle: () => ipcRenderer.invoke('scena:get-native-window-handle'),
   setWindowFullscreen: (fsFlag) => ipcRenderer.invoke('scena:set-window-fullscreen', Boolean(fsFlag)),
   consumeDeepLink: () => ipcRenderer.invoke('scena:consume-deep-link'),
   onDeepLink: (callback) => {
@@ -79,16 +61,13 @@ contextBridge.exposeInMainWorld('scena', {
   },
   reloadElectronModules: () => ipcRenderer.invoke('scena:reload-electron-modules'),
   pickModuleZip: () => ipcRenderer.invoke('scena:pick-module-zip'),
-  pickDownloadDir: () => ipcRenderer.invoke('scena:pick-download-dir'),
-  getDefaultDownloadDir: () => ipcRenderer.invoke('scena:get-default-download-dir'),
   setWatchPartyActive: (active) => ipcRenderer.invoke('scena:set-watchparty-active', Boolean(active)),
   getCoreUpdateStatus: () => ipcRenderer.invoke('scena:get-core-update-status'),
   isPortable: () => ipcRenderer.invoke('scena:is-portable'),
   getStartupNotify: () => ipcRenderer.invoke('scena:get-startup-notify'),
   setStartupNotify: (enabled) => ipcRenderer.invoke('scena:set-startup-notify', Boolean(enabled)),
-  testEpisodeNotification: (opts) => ipcRenderer.invoke('scena:test-episode-notification', opts),
+  testEpisodeNotification: () => ipcRenderer.invoke('scena:test-episode-notification'),
   checkCoreUpdate: () => ipcRenderer.invoke('scena:check-core-update'),
-  downloadCoreUpdate: () => ipcRenderer.invoke('scena:download-core-update'),
   installCoreUpdate: () => ipcRenderer.invoke('scena:install-core-update'),
   onCoreUpdateStatus: (callback) => {
     const listener = (_ev, payload) => callback(payload);
@@ -101,4 +80,3 @@ contextBridge.exposeInMainWorld('scenaSpike', {
   getConfig: () => ipcRenderer.invoke('spike:get-config'),
   reportResult: (payload) => ipcRenderer.send('spike:result', payload),
 });
-

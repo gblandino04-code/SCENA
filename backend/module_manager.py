@@ -21,8 +21,17 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import requests
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+try:
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    _HAS_CRYPTOGRAPHY = True
+except Exception:
+    InvalidSignature = Exception  # type: ignore[misc,assignment]
+    Ed25519PublicKey = None  # type: ignore[assignment]
+    _HAS_CRYPTOGRAPHY = False
+
+from .pure_crypto import ed25519_verify_pure
 
 from .config import (
     CORE_VERSION,
@@ -108,8 +117,10 @@ def verify_ed25519_sig(data: bytes, sig_b64: str, pubkey_b64: str) -> bool:
             return False
         if pub_raw == b"\x00" * 32:
             return False
-        Ed25519PublicKey.from_public_bytes(pub_raw).verify(sig_raw, data)
-        return True
+        if _HAS_CRYPTOGRAPHY and Ed25519PublicKey is not None:
+            Ed25519PublicKey.from_public_bytes(pub_raw).verify(sig_raw, data)
+            return True
+        return ed25519_verify_pure(pub_raw, sig_raw, data)
     except (ValueError, InvalidSignature, Exception):
         return False
 

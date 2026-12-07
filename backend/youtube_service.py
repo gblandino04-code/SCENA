@@ -21,7 +21,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from .config import DATA_DIR
+from backend.config import DATA_DIR
 
 _YT_API_BASE = "https://www.youtube.com/youtubei/v1"
 _YT_ORIGIN = "https://www.youtube.com"

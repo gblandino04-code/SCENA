@@ -114,29 +114,40 @@ def install_headless_stubs() -> None:
 
 
 def _install_cryptodome_aes_shim() -> None:
-    """Espone Cryptodome.Cipher.AES e Crypto.Cipher.AES usando cryptography (già incluso nel Core e in Chaquopy)."""
+    """Espone Cryptodome.Cipher.AES e Crypto.Cipher.AES usando cryptography oppure fallback Python puro (iOS)."""
+    _has_crypto_c = False
     try:
         from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        _has_crypto_c = True
     except Exception:
-        return
+        from .pure_crypto import PureAESCipher
 
     class _AESCipherWrapper:
         def __init__(self, key: bytes, mode: int, iv: bytes | None = None) -> None:
-            if mode == 2:  # MODE_CBC
-                if iv is None:
-                    raise ValueError("AES MODE_CBC richiede iv")
-                m = modes.CBC(bytes(iv))
-            elif mode == 1:  # MODE_ECB
-                m = modes.ECB()
+            if _has_crypto_c:
+                if mode == 2:  # MODE_CBC
+                    if iv is None:
+                        raise ValueError("AES MODE_CBC richiede iv")
+                    m = modes.CBC(bytes(iv))
+                elif mode == 1:  # MODE_ECB
+                    m = modes.ECB()
+                else:
+                    raise NotImplementedError(f"Modalità AES shim non supportata: {mode}")
+                self._cipher = Cipher(algorithms.AES(bytes(key)), m)
+                self._pure = None
             else:
-                raise NotImplementedError(f"Modalità AES shim non supportata: {mode}")
-            self._cipher = Cipher(algorithms.AES(bytes(key)), m)
+                self._cipher = None
+                self._pure = PureAESCipher(bytes(key), mode, iv=bytes(iv) if iv is not None else None)
 
         def encrypt(self, data: bytes) -> bytes:
+            if self._pure is not None:
+                return self._pure.encrypt(data)
             enc = self._cipher.encryptor()
             return enc.update(bytes(data)) + enc.finalize()
 
         def decrypt(self, data: bytes) -> bytes:
+            if self._pure is not None:
+                return self._pure.decrypt(data)
             dec = self._cipher.decryptor()
             return dec.update(bytes(data)) + dec.finalize()
 

@@ -568,7 +568,7 @@ function findFfmpegBinary() {
   }
   for (const c of candidates) {
     try {
-      if (c && fs.existsSync(c)) return c;
+      if (c && fs.existsSync(c) && fs.statSync(c).size > 1_000_000) return c;
     } catch (_) { }
   }
   try {
@@ -583,68 +583,205 @@ function findFfmpegBinary() {
 }
 
 let ffmpegDownloadPromise = null;
+const ffmpegStatusListeners = new Set();
+let ffmpegLastStatus = { msg: 'Scarico FFmpeg automaticamente (solo la prima volta)…', pct: 6 };
+
+function broadcastFfmpegStatus(msg, pct) {
+  ffmpegLastStatus = { msg, pct };
+  for (const fn of ffmpegStatusListeners) {
+    try { fn(msg, pct); } catch (_) { }
+  }
+}
+
+function downloadBinaryWithStallTimeout(rawUrl, destPath, onProgress, redirectCount = 0) {
+  return new Promise((resolve, reject) => {
+    if (redirectCount > 8) {
+      reject(new Error('Troppi redirect durante il download di FFmpeg.'));
+      return;
+    }
+    let u;
+    try { u = new URL(rawUrl); } catch (_) {
+      reject(new Error('URL FFmpeg non valido.'));
+      return;
+    }
+    const client = u.protocol === 'http:' ? http : https;
+    let settled = false;
+    let stallTimer = null;
+    let out = null;
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+      if (out) { try { out.destroy(); } catch (_) { } }
+      if (err) reject(err);
+      else resolve(destPath);
+    };
+    const bumpStall = (reqRef) => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        try { reqRef.destroy(new Error('Timeout inattività durante il download di FFmpeg.')); } catch (_) { }
+        finish(new Error('Timeout inattività durante il download di FFmpeg.'));
+      }, 25_000);
+    };
+    const req = client.get(
+      {
+        hostname: u.hostname,
+        port: u.port || (u.protocol === 'http:' ? 80 : 443),
+        path: u.pathname + u.search,
+        headers: { 'User-Agent': 'SCENA-Desktop/2.1', Accept: '*/*' },
+        timeout: 20_000,
+      },
+      (res) => {
+        const status = Number(res.statusCode || 0);
+        if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
+          res.resume();
+          if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+          const nextUrl = new URL(res.headers.location, rawUrl).toString();
+          downloadBinaryWithStallTimeout(nextUrl, destPath, onProgress, redirectCount + 1).then(
+            () => finish(null),
+            (e) => finish(e)
+          );
+          return;
+        }
+        if (status < 200 || status >= 300) {
+          res.resume();
+          finish(new Error(`Download FFmpeg fallito (HTTP ${status}).`));
+          return;
+        }
+        const totalBytes = Number(res.headers['content-length'] || 0) || 0;
+        let receivedBytes = 0;
+        let lastEmitAt = 0;
+        out = fs.createWriteStream(destPath);
+        out.on('error', (err) => finish(err));
+        res.on('data', (chunk) => {
+          receivedBytes += chunk.length;
+          bumpStall(req);
+          const now = Date.now();
+          if (onProgress && (now - lastEmitAt >= 250 || (totalBytes > 0 && receivedBytes >= totalBytes))) {
+            lastEmitAt = now;
+            onProgress(receivedBytes, totalBytes);
+          }
+        });
+        res.on('error', (err) => finish(err));
+        out.on('finish', () => {
+          out = null;
+          finish(null);
+        });
+        res.pipe(out);
+      }
+    );
+    bumpStall(req);
+    req.on('timeout', () => {
+      try { req.destroy(new Error('Timeout connessione download FFmpeg.')); } catch (_) { }
+      finish(new Error('Timeout connessione download FFmpeg.'));
+    });
+    req.on('error', (err) => finish(err));
+  });
+}
+
+function extractFfmpegFromZipAsync(tmpZip, destPath) {
+  return new Promise((resolve, reject) => {
+    const destDir = path.dirname(destPath);
+    const ffprobeDest = path.join(destDir, 'ffprobe.exe');
+    const psCmd = [
+      "Add-Type -AssemblyName System.IO.Compression.FileSystem;",
+      `$z=[System.IO.Compression.ZipFile]::OpenRead('${tmpZip.replace(/'/g, "''")}');`,
+      "$e=$z.Entries | Where-Object { $_.Name -ieq 'ffmpeg.exe' } | Select-Object -First 1;",
+      "if(-not $e){ $z.Dispose(); exit 2 };",
+      `[System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, '${destPath.replace(/'/g, "''")}', $true);`,
+      "$p=$z.Entries | Where-Object { $_.Name -ieq 'ffprobe.exe' } | Select-Object -First 1;",
+      `if($p){ try { [System.IO.Compression.ZipFileExtensions]::ExtractToFile($p, '${ffprobeDest.replace(/'/g, "''")}', $true) } catch {} };`,
+      "$z.Dispose();"
+    ].join(' ');
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCmd], {
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch (_) { }
+      reject(new Error('Timeout estrazione FFmpeg.'));
+    }, 90_000);
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0 && fs.existsSync(destPath) && fs.statSync(destPath).size > 1_000_000) {
+        resolve(destPath);
+      } else {
+        reject(new Error(`Estrazione di ffmpeg.exe non riuscita (codice ${code}).`));
+      }
+    });
+  });
+}
 
 async function ensureFfmpegBinary(ctrl = null, onStatus = null) {
   const existing = findFfmpegBinary();
   if (existing) return existing;
   if (process.platform !== 'win32') return '';
+
+  if (typeof onStatus === 'function') {
+    ffmpegStatusListeners.add(onStatus);
+  }
+  const cleanupListener = () => {
+    if (typeof onStatus === 'function') ffmpegStatusListeners.delete(onStatus);
+  };
+
   if (ffmpegDownloadPromise) {
-    if (onStatus) onStatus('Attendo completamento download FFmpeg…', 10);
-    return ffmpegDownloadPromise;
+    if (typeof onStatus === 'function') {
+      onStatus(ffmpegLastStatus.msg || 'Scarico FFmpeg automaticamente…', ffmpegLastStatus.pct || 8);
+    }
+    try {
+      return await ffmpegDownloadPromise;
+    } finally {
+      cleanupListener();
+    }
   }
 
   const rp = getRuntimePaths();
   const binDir = path.join(rp.dataDir, 'bin');
   const destPath = path.join(binDir, 'ffmpeg.exe');
   const tmpZip = path.join(os.tmpdir(), `scena_ffmpeg_${Date.now()}.zip`);
-  const dlCtrl = ctrl || { canceled: false, abort: () => {} };
 
   ffmpegDownloadPromise = (async () => {
     try {
       fs.mkdirSync(binDir, { recursive: true });
+      try {
+        if (fs.existsSync(destPath) && fs.statSync(destPath).size <= 1_000_000) fs.unlinkSync(destPath);
+      } catch (_) { }
       const urls = [
-        'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip',
+        'https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip',
         'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip',
+        'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip',
       ];
       let downloaded = false;
       let lastErr = null;
       for (const u of urls) {
         try {
-          if (onStatus) onStatus('Scarico FFmpeg automaticamente (solo la prima volta)…', 6);
-          await downloadStreamToFile(u, tmpZip, dlCtrl, (rec, tot) => {
-            if (onStatus && tot > 0) {
+          broadcastFfmpegStatus('Scarico FFmpeg automaticamente (solo la prima volta)…', 6);
+          await downloadBinaryWithStallTimeout(u, tmpZip, (rec, tot) => {
+            if (tot > 0) {
               const p = Math.round((rec / tot) * 100);
               const barPct = Math.min(24, Math.max(6, 6 + Math.round((rec / tot) * 18)));
-              onStatus(`Scarico FFmpeg (${p}%)…`, barPct);
+              broadcastFfmpegStatus(`Scarico FFmpeg (${p}%)…`, barPct);
+            } else {
+              const mb = (rec / (1024 * 1024)).toFixed(1);
+              broadcastFfmpegStatus(`Scarico FFmpeg (${mb} MB)…`, 14);
             }
-          }, 0, '', true);
+          });
           downloaded = true;
           break;
         } catch (err) {
           lastErr = err;
-          if (dlCtrl.canceled || err?.message === 'DOWNLOAD_CANCELED') throw err;
           try { if (fs.existsSync(tmpZip)) fs.unlinkSync(tmpZip); } catch (_) { }
         }
       }
       if (!downloaded) {
         throw lastErr || new Error('Impossibile scaricare FFmpeg automaticamente.');
       }
-      if (onStatus) onStatus('Estrazione FFmpeg in corso…', 25);
-      const psCmd = [
-        "Add-Type -AssemblyName System.IO.Compression.FileSystem;",
-        `$z=[System.IO.Compression.ZipFile]::OpenRead('${tmpZip.replace(/'/g, "''")}');`,
-        "$e=$z.Entries | Where-Object { $_.Name -ieq 'ffmpeg.exe' } | Select-Object -First 1;",
-        "if(-not $e){ $z.Dispose(); exit 2 };",
-        `[System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, '${destPath.replace(/'/g, "''")}', $true);`,
-        "$z.Dispose();"
-      ].join(' ');
-      const exRes = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCmd], {
-        windowsHide: true,
-        timeout: 90000,
-      });
-      if (!exRes || exRes.status !== 0 || !fs.existsSync(destPath)) {
-        throw new Error('Estrazione di ffmpeg.exe non riuscita.');
-      }
+      broadcastFfmpegStatus('Estrazione FFmpeg in corso…', 25);
+      await extractFfmpegFromZipAsync(tmpZip, destPath);
       return destPath;
     } finally {
       try { if (fs.existsSync(tmpZip)) fs.unlinkSync(tmpZip); } catch (_) { }
@@ -652,7 +789,11 @@ async function ensureFfmpegBinary(ctrl = null, onStatus = null) {
     }
   })();
 
-  return ffmpegDownloadPromise;
+  try {
+    return await ffmpegDownloadPromise;
+  } finally {
+    cleanupListener();
+  }
 }
 
 function sanitizeDownloadFilename(rawTitle, ext) {
@@ -715,45 +856,65 @@ function findYtDlpBinary() {
     if (localApp) candidates.push(path.join(localApp, 'Microsoft', 'WinGet', 'Links', 'yt-dlp.exe'));
   }
   for (const c of candidates) {
-    try { if (c && fs.existsSync(c)) return c; } catch (_) { }
+    try { if (c && fs.existsSync(c) && fs.statSync(c).size > 1_000_000) return c; } catch (_) { }
   }
   try {
     const cmd = process.platform === 'win32' ? 'where' : 'which';
     const res = spawnSync(cmd, [exeName], { encoding: 'utf-8', windowsHide: true, timeout: 2000 });
     if (res && res.status === 0 && res.stdout) {
       const first = res.stdout.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
-      if (first && fs.existsSync(first)) return first;
+      if (first && fs.existsSync(first) && fs.statSync(first).size > 1_000_000) return first;
     }
   } catch (_) { }
   return '';
 }
 
+let ytdlpDownloadPromise = null;
+
 async function ensureYtDlpBinary(ctrl, onStatus) {
   const existing = findYtDlpBinary();
   if (existing) return existing;
+  if (ytdlpDownloadPromise) {
+    if (onStatus) onStatus('Scarico motore download yt-dlp…', 12);
+    return ytdlpDownloadPromise;
+  }
   const rp = getRuntimePaths();
   const exeName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
   const binDir = path.join(rp.dataDir, 'bin');
   const destPath = path.join(binDir, exeName);
-  const tmpPath = `${destPath}.part`;
-  try {
-    fs.mkdirSync(binDir, { recursive: true });
-  } catch (_) { }
+  const tmpPath = `${destPath}.${Date.now()}.part`;
   const dlUrl = process.platform === 'win32'
     ? 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'
     : 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp';
-  if (onStatus) onStatus('Scarico motore download yt-dlp (solo la prima volta)…', 8);
-  await downloadStreamToFile(dlUrl, tmpPath, ctrl, (rec, tot) => {
-    if (onStatus && tot > 0) {
-      const pct = Math.min(25, Math.max(8, 8 + Math.round((rec / tot) * 17)));
-      onStatus(`Scarico motore download yt-dlp (${Math.round((rec / tot) * 100)}%)…`, pct);
+
+  ytdlpDownloadPromise = (async () => {
+    try {
+      fs.mkdirSync(binDir, { recursive: true });
+      try {
+        if (fs.existsSync(destPath) && fs.statSync(destPath).size <= 1_000_000) fs.unlinkSync(destPath);
+      } catch (_) { }
+      if (onStatus) onStatus('Scarico motore download yt-dlp (solo la prima volta)…', 8);
+      await downloadBinaryWithStallTimeout(dlUrl, tmpPath, (rec, tot) => {
+        if (onStatus && tot > 0) {
+          const pct = Math.min(25, Math.max(8, 8 + Math.round((rec / tot) * 17)));
+          onStatus(`Scarico motore download yt-dlp (${Math.round((rec / tot) * 100)}%)…`, pct);
+        }
+      });
+      if (!fs.existsSync(tmpPath) || fs.statSync(tmpPath).size < 1_000_000) {
+        throw new Error('Download yt-dlp incompleto.');
+      }
+      if (process.platform !== 'win32') {
+        try { fs.chmodSync(tmpPath, 0o755); } catch (_) { }
+      }
+      fs.renameSync(tmpPath, destPath);
+      return destPath;
+    } finally {
+      try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_) { }
+      ytdlpDownloadPromise = null;
     }
-  }, 0, '', true);
-  if (process.platform !== 'win32') {
-    try { fs.chmodSync(tmpPath, 0o755); } catch (_) { }
-  }
-  fs.renameSync(tmpPath, destPath);
-  return destPath;
+  })();
+
+  return ytdlpDownloadPromise;
 }
 
 function runYtDlpAsync(ytdlpBin, args, ctrl, onProgress) {
@@ -922,6 +1083,8 @@ function downloadStreamToFile(rawUrl, destPath, ctrl, onProgress, redirectCount 
         ws.on('finish', () => {
           if (ctrl.canceled) {
             reject(new Error('DOWNLOAD_CANCELED'));
+          } else if (receivedBytes < 4096) {
+            reject(new Error('Flusso sorgente vuoto o bloccato da YouTube (0 byte).'));
           } else {
             resolve({ bytes: receivedBytes });
           }
@@ -996,9 +1159,6 @@ async function startYouTubeDownload(opts = {}) {
       const progFallback = (dlOpts.progressive || [])[0];
       if (progFallback && progFallback.url) audioUrl = progFallback.url;
     }
-    if (!audioUrl) {
-      return { ok: false, error_code: 'NO_AUDIO_STREAM', message: 'Nessuna traccia audio scaricabile trovata per questo video.' };
-    }
     if (!canAutoFfmpeg) {
       return {
         ok: false,
@@ -1024,13 +1184,8 @@ async function startYouTubeDownload(opts = {}) {
     } else if (progList.length > 0) {
       videoUrl = progList[0].url;
       needsMux = false;
-    } else {
-      return {
-        ok: false,
-        error_code: 'NO_VIDEO_STREAM',
-        message: 'Nessun flusso MP4 scaricabile disponibile per questo video.',
-      };
     }
+    // Se nessuno stream diretto e' disponibile (es. video musicali/SABR), prosegue usando yt-dlp come fallback
   }
 
   const downloadsDir = resolveDownloadDir();
@@ -1112,6 +1267,13 @@ async function startYouTubeDownload(opts = {}) {
             if (ctrl.canceled || hlsErr?.message === 'DOWNLOAD_CANCELED') throw hlsErr;
           }
         }
+        if (!ffmpegBin && process.platform === 'win32') {
+          try {
+            ffmpegBin = await ensureFfmpegBinary(ctrl, (msg, pct) => {
+              emitYtDownloadProgress({ downloadId, videoId, format, status: 'downloading', progress: pct, message: msg, filePath: targetPath });
+            });
+          } catch (_) { }
+        }
         const ytdlpBin = await ensureYtDlpBinary(ctrl, (msg, pct) => {
           emitYtDownloadProgress({ downloadId, videoId, format, status: 'downloading', progress: pct, message: msg, filePath: targetPath });
         });
@@ -1119,32 +1281,58 @@ async function startYouTubeDownload(opts = {}) {
           emitYtDownloadProgress({ downloadId, videoId, format, status: 'downloading', progress: 26, message: `Download ${format.toUpperCase()} tramite yt-dlp…`, filePath: targetPath });
           const ytUrl = `https://www.youtube.com/watch?v=${videoId}`;
           const parsedQ = parseInt(requestedQuality.replace(/[^\d]/g, ''), 10) || 1080;
+          // Usa template senza estensione fissa (.%(ext)s) così yt-dlp non crea mai file .mp3.mp3 o .mp4.webm
+          const baseNoExt = targetPath.replace(/\.(mp3|mp4)$/i, '');
+          const outTpl = `${baseNoExt}.%(ext)s`;
+          const mp4FormatSel = ffmpegBin
+            ? `bestvideo[height<=${parsedQ}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${parsedQ}]+bestaudio/best[ext=mp4]/best`
+            : `best[height<=${parsedQ}][ext=mp4]/best[ext=mp4]/best`;
           const ytdlpArgs = format === 'mp3'
             ? [
-                '--no-playlist', '--newline', '--progress',
+                '--no-playlist', '--newline', '--progress', '--force-overwrites',
                 '-x', '--audio-format', 'mp3', '--audio-quality', '192K',
-                '-o', targetPath,
+                '-o', outTpl,
                 ...(ffmpegBin ? ['--ffmpeg-location', path.dirname(ffmpegBin)] : []),
                 ytUrl,
               ]
             : [
-                '--no-playlist', '--newline', '--progress',
-                '-f', `bestvideo[height<=${parsedQ}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${parsedQ}]+bestaudio/best[ext=mp4]/best`,
-                '--merge-output-format', 'mp4',
-                '-o', targetPath,
-                ...(ffmpegBin ? ['--ffmpeg-location', path.dirname(ffmpegBin)] : []),
+                '--no-playlist', '--newline', '--progress', '--force-overwrites',
+                '-f', mp4FormatSel,
+                ...(ffmpegBin ? ['--merge-output-format', 'mp4', '--remux-video', 'mp4', '--ffmpeg-location', path.dirname(ffmpegBin)] : []),
+                '-o', outTpl,
                 ytUrl,
               ];
           await runYtDlpAsync(ytdlpBin, ytdlpArgs, ctrl, (pct, msg) => {
             emitYtDownloadProgress({ downloadId, videoId, format, status: pct >= 95 ? 'converting' : 'downloading', progress: pct, message: msg, filePath: targetPath });
           });
-          return true;
+          if (!fs.existsSync(targetPath) || fs.statSync(targetPath).size <= 0) {
+            // Se yt-dlp ha salvato con estensione alternativa (es. .webm / .mkv / .m4a), rinomina o remuxa su targetPath
+            const altExts = format === 'mp3' ? ['.mp3.mp3', '.m4a', '.opus', '.webm'] : ['.mp4.mp4', '.mkv', '.webm', '.mov'];
+            for (const ext of altExts) {
+              const cand = ext.startsWith(`.${format}.`) ? `${baseNoExt}${ext}` : `${baseNoExt}${ext}`;
+              if (fs.existsSync(cand) && fs.statSync(cand).size > 0) {
+                if (ext === `.${format}.${format}` || !ffmpegBin) {
+                  fs.renameSync(cand, targetPath);
+                } else if (format === 'mp3') {
+                  await runFfmpegAsync(ffmpegBin, ['-y', '-v', 'error', '-i', cand, '-vn', '-codec:a', 'libmp3lame', '-b:a', '192k', targetPath], ctrl);
+                  try { fs.unlinkSync(cand); } catch (_) { }
+                } else {
+                  await runFfmpegAsync(ffmpegBin, ['-y', '-v', 'error', '-i', cand, '-c', 'copy', '-movflags', '+faststart', targetPath], ctrl);
+                  try { fs.unlinkSync(cand); } catch (_) { }
+                }
+                break;
+              }
+            }
+          }
+          return fs.existsSync(targetPath) && fs.statSync(targetPath).size > 0;
         }
         return false;
       };
 
       try {
         if (format === 'mp3') {
+          if (!ffmpegBin) throw new Error('FFmpeg non disponibile per la conversione MP3.');
+          if (audioCands.length === 0) throw new Error('Nessun URL audio diretto, uso yt-dlp.');
           const tmpAudio = path.join(os.tmpdir(), `${downloadId}_audio.${audioExt}`);
           ctrl.tempFiles.push(tmpAudio);
           await downloadAnyCandidate(audioCands, tmpAudio, (rec, tot) => {
@@ -1154,6 +1342,8 @@ async function startYouTubeDownload(opts = {}) {
           emitYtDownloadProgress({ downloadId, videoId, format, status: 'converting', progress: 88, message: 'Conversione in MP3 (192 kbps)…', filePath: targetPath });
           await runFfmpegAsync(ffmpegBin, ['-y', '-v', 'error', '-i', tmpAudio, '-vn', '-codec:a', 'libmp3lame', '-b:a', '192k', targetPath], ctrl);
         } else if (needsMux) {
+          if (!ffmpegBin) throw new Error('FFmpeg non disponibile per unire video e audio.');
+          if (videoCands.length === 0 || audioCands.length === 0) throw new Error('Stream HD diretti mancanti, uso yt-dlp.');
           const tmpVideo = path.join(os.tmpdir(), `${downloadId}_video.mp4`);
           const tmpAudio = path.join(os.tmpdir(), `${downloadId}_audio.${audioExt}`);
           ctrl.tempFiles.push(tmpVideo, tmpAudio);
@@ -1168,12 +1358,16 @@ async function startYouTubeDownload(opts = {}) {
           emitYtDownloadProgress({ downloadId, videoId, format, status: 'converting', progress: 92, message: 'Unione video e audio in MP4…', filePath: targetPath });
           await runFfmpegAsync(ffmpegBin, ['-y', '-v', 'error', '-i', tmpVideo, '-i', tmpAudio, '-c', 'copy', '-movflags', '+faststart', targetPath], ctrl);
         } else {
+          if (videoCands.length === 0) throw new Error('Nessun URL MP4 diretto, uso yt-dlp.');
           const tmpDirect = `${targetPath}.part`;
           ctrl.tempFiles.push(tmpDirect);
           await downloadAnyCandidate(videoCands, tmpDirect, (rec, tot) => {
             const pct = tot > 0 ? Math.min(98, Math.max(2, Math.round((rec / tot) * 98))) : 50;
             emitYtDownloadProgress({ downloadId, videoId, format, status: 'downloading', progress: pct, message: `Download MP4 (${pct}%)…`, filePath: targetPath });
           });
+          if (!fs.existsSync(tmpDirect) || fs.statSync(tmpDirect).size < 4096) {
+            throw new Error('Download diretto MP4 vuoto, uso yt-dlp.');
+          }
           fs.renameSync(tmpDirect, targetPath);
           ctrl.tempFiles = ctrl.tempFiles.filter((x) => x !== tmpDirect);
         }

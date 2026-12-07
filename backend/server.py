@@ -22,6 +22,7 @@ from urllib3.util.retry import Retry
 from .bookmarks import BookmarkManager
 from .cast_manager import CastManager
 from .config import (
+    CORE_VERSION,
     DEFAULT_WP_LINK_BASE_URL,
     PROJECT_ROOT,
     WATCHPARTY_PROTOCOL,
@@ -32,7 +33,7 @@ from .config import (
     save_local_config,
 )
 from .hls_utils import rewrite_m3u8_for_proxy
-from .module_manager import ModuleError, ModuleManager
+from .module_manager import ModuleError, ModuleManager, compare_semver
 from .skip_segments import get_skip_segments
 from .watch_history import WatchHistoryManager
 from .watch_party import ScenaWatchPartySession, parse_custom_broker
@@ -292,7 +293,9 @@ class ScenaBackendServer:
         self._proxy_tls = threading.local()
 
         self.module_manager = ModuleManager()
-        self.youtube_mobile = YouTubeMobileService()
+        self._yt_Core = YouTubeMobileService()
+        self._yt_override_ver = ""
+        self._yt_override_svc: Optional[Any] = None
         self.watch_history = WatchHistoryManager()
         self.bookmarks = BookmarkManager(
             lambda: self.module_manager.get_adapter("movies_tv"),
@@ -303,6 +306,69 @@ class ScenaBackendServer:
         self.cast_manager = CastManager(self.base_url, self.secret_token)
         self._catalog_stop_ev = threading.Event()
         self._catalog_thread: Optional[threading.Thread] = None
+
+    @property
+    def youtube_mobile(self) -> Any:
+        """Usa youtube_service.py dallo zip Store installato se presente (aggiornamenti live cross-platform da GitHub), altrimenti il Core."""
+        try:
+            ydir = self.module_manager.get_active_dir("youtube")
+            ymf = self.module_manager.get_manifest("youtube")
+            yver = str((ymf or {}).get("version") or "")
+            if ydir and yver and (ydir / "youtube_service.py").is_file():
+                if self._yt_override_ver != yver or self._yt_override_svc is None:
+                    import importlib.util
+                    spec = importlib.util.spec_from_file_location(
+                        f"scena_yt_mod_{yver.replace('.', '_')}",
+                        str(ydir / "youtube_service.py"),
+                    )
+                    if spec and spec.loader:
+                        mod = importlib.util.module_from_spec(spec)
+                        spec.loader.exec_module(mod)
+                        cls = getattr(mod, "YouTubeMobileService", None)
+                        if callable(cls):
+                            self._yt_override_svc = cls()
+                            self._yt_override_ver = yver
+                if self._yt_override_svc is not None:
+                    return self._yt_override_svc
+        except Exception:
+            pass
+        return self._yt_Core
+
+    def check_github_core_update(self, platform: str = "") -> Dict[str, Any]:
+        """Controlla su GitHub Releases se esiste una nuova versione SCENA per Android (.apk) o iOS (.ipa)."""
+        plat = str(platform or os.environ.get("SCENA_MOBILE") or "").strip().lower()
+        cur = str(CORE_VERSION or "2.1.0").lstrip("v")
+        try:
+            r = requests.get(
+                "https://api.github.com/repos/gblandino04-code/SCENA/releases/latest",
+                headers={"User-Agent": f"SCENA/{cur}", "Accept": "application/vnd.github+json"},
+                timeout=10.0,
+            )
+            if r.status_code != 200:
+                return {"ok": True, "status": "idle", "currentVersion": cur}
+            rel = r.json()
+            tag = str(rel.get("tag_name") or "").strip().lstrip("v")
+            if not re.match(r"^\d+\.\d+\.\d+$", tag) or compare_semver(tag, cur) <= 0:
+                return {"ok": True, "status": "up-to-date", "currentVersion": cur, "availableVersion": tag or cur}
+            assets = rel.get("assets") or []
+            dl_url = str(rel.get("html_url") or "https://github.com/gblandino04-code/SCENA/releases/latest")
+            want_ext = ".ipa" if plat == "ios" else (".apk" if plat == "android" else "")
+            if want_ext:
+                for a in assets:
+                    name = str((a or {}).get("name") or "").lower()
+                    if name.endswith(want_ext) and a.get("browser_download_url"):
+                        dl_url = str(a["browser_download_url"])
+                        break
+            return {
+                "ok": True,
+                "status": "available",
+                "currentVersion": cur,
+                "availableVersion": tag,
+                "releaseNotes": str(rel.get("body") or "").strip()[:2000],
+                "downloadUrl": dl_url,
+            }
+        except Exception as exc:
+            return {"ok": True, "status": "error", "currentVersion": cur, "message": str(exc)}
 
     @property
     def sc_client(self) -> Any:
@@ -1419,6 +1485,11 @@ class ScenaBackendServer:
 
                     if path == "/api/v1/cast/devices":
                         self._send_json(200, app.cast_manager.discover_devices())
+                        return
+
+                    if path == "/api/v1/core-update/check":
+                        plat = (qs.get("platform") or [""])[0]
+                        self._send_json(200, app.check_github_core_update(platform=plat))
                         return
 
                     # --- YouTube Mobile / Fallback API (GET) ---

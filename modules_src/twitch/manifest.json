@@ -4,7 +4,7 @@
   "description": "Live, VOD, Categorie, Chat IRC con emote 7TV/BTTV/FFZ, Clip Studio e stream HLS ad alta qualità.",
   "icon": "icon.png",
   "category": "live",
-  "version": "1.2.0",
+  "version": "1.2.2",
   "min_core": "0.1.0",
   "watchparty_protocol": 1,
   "ui_page": "twitch",
@@ -23,5 +23,5 @@
     "pycryptodomex"
   ],
   "files": {},
-  "changelog": "Porting live stile Twixy: proxy anti-ad/DVR/CloudFront 1:1, fix cambio live (_stream_gen), Turbo Liv. 1/2, MPV integrato Win32 con PiP borderless, Watch Party sync, HUD fullscreen e Punti Canale."
+  "changelog": "Download automatico MPV con fallback GitHub no-API, pulizia binari corrotti e stabilità PiP/fullscreen."
 }

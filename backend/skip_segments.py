@@ -59,9 +59,9 @@ def _clean_media_title(raw_title: str) -> str:
     t = str(raw_title or "").strip()
     if not t:
         return ""
-    t = re.split(r"\s+[—–-]\s+Ep\.?\s*\d+", t, maxsplit=1, flags=re.I)[0]
-    t = re.sub(r"\s*\((?:SUB\s*ITA|DUB\s*ITA|ITA|ENG|HD|4K|1080p|\d{4})\)\s*", " ", t, flags=re.I)
-    t = re.sub(r"\b(?:SUB\s*ITA|DUB\s*ITA)\b", " ", t, flags=re.I)
+    t = re.split(r"\s+[—–-]\s+(?:Ep\.?|Episodio|Episode|S\d+E\d+|\d+x\d+)\b", t, maxsplit=1, flags=re.I)[0]
+    t = re.sub(r"\s*\((?:SUB\s*ITA|DUB\s*ITA|ITA|ENG|HD|4K|1080p|720p|\d{4})\)\s*", " ", t, flags=re.I)
+    t = re.sub(r"\b(?:SUB\s*ITA|DUB\s*ITA|Episodio\s*\d+|Episode\s*\d+|Ep\.?\s*\d+)\b", " ", t, flags=re.I)
     t = re.sub(r"\s+", " ", t).strip(" -–—:")
     return t
 
@@ -159,7 +159,7 @@ def _resolve_mal_id_anilist(title: str) -> int:
         return 0
     ck = clean.lower()
     cached = _cache_get(_MAL_CACHE, ck)
-    if cached is not None:
+    if cached is not None and int(cached) > 0:
         return int(cached)
     gql = "query ($search: String) { Media(search: $search, type: ANIME) { idMal } }"
     try:
@@ -172,10 +172,27 @@ def _resolve_mal_id_anilist(title: str) -> int:
         if r.status_code == 200:
             data = r.json()
             mal_id = int(((data.get("data") or {}).get("Media") or {}).get("idMal") or 0)
-            _cache_set(_MAL_CACHE, ck, mal_id)
-            return mal_id
+            if mal_id > 0:
+                _cache_set(_MAL_CACHE, ck, mal_id)
+                return mal_id
     except Exception:
-        return 0
+        pass
+    # Fallback leggero su Jikan se AniList non risponde o non ha idMal
+    try:
+        jr = requests.get(
+            f"https://api.jikan.moe/v4/anime?q={urllib.parse.quote(clean)}&limit=1",
+            headers=_HTTP_HEADERS,
+            timeout=5.5,
+        )
+        if jr.status_code == 200:
+            jdata = (jr.json() or {}).get("data") or []
+            if jdata and isinstance(jdata[0], dict):
+                mal_id = int(jdata[0].get("mal_id") or 0)
+                if mal_id > 0:
+                    _cache_set(_MAL_CACHE, ck, mal_id)
+                    return mal_id
+    except Exception:
+        pass
     return 0
 
 
@@ -202,6 +219,9 @@ def _fetch_aniskip(title: str, episode: int, duration: float = 0.0) -> Tuple[Dic
         url = f"https://api.aniskip.com/v2/skip-times/{mal_id}/{int(episode)}?{qs}"
         try:
             r = requests.get(url, headers=_HTTP_HEADERS, timeout=5.5)
+            if r.status_code == 429:
+                time.sleep(1.1)
+                r = requests.get(url, headers=_HTTP_HEADERS, timeout=5.5)
             if r.status_code == 404:
                 had_ok_response = True
                 continue
@@ -396,9 +416,10 @@ def get_skip_segments(
     src = str(source or "").strip().lower()
     mid = str(media_id or "").strip()
     clean_title = _clean_media_title(title)
-    ck = f"{src}:{mid}:{clean_title.lower()}:{season or 0}:{episode or 0}"
+    dur_bucket = int(round(max(0.0, float(duration or 0.0)) / 10.0) * 10)
+    ck = f"{src}:{mid}:{clean_title.lower()}:{season or 0}:{episode or 0}:{dur_bucket}"
     cached = _cache_get(_SEG_CACHE, ck)
-    if cached is not None:
+    if cached is not None and (src != "anime" or bool(cached.get("segments"))):
         return cached
 
     cacheable = True
@@ -406,8 +427,13 @@ def get_skip_segments(
         res, cacheable = _fetch_sponsorblock(mid)
     elif src == "anime":
         res, cacheable = _fetch_aniskip(clean_title or mid, int(episode or 1), duration=duration)
+        # Non mettere in cache liste vuote per anime: evita che rate-limit o durata=0 blocchino episodi/riavvii
+        if not res.get("segments"):
+            cacheable = False
     elif src == "movies_tv":
         res, cacheable = _fetch_tv_movie_intro(clean_title or mid, season=season, episode=episode)
+        if not res.get("segments"):
+            cacheable = False
     else:
         res = {"ok": True, "provider": "none", "segments": []}
 
