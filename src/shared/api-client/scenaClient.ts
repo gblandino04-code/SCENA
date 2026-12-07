@@ -54,6 +54,7 @@ import type {
   IYouTubeComment,
   IYouTubeCommentRepliesResponse,
   IYouTubeCommentsResponse,
+  IYouTubeConnectionTestResult,
   IYouTubeDeviceAuthPoll,
   IYouTubeDeviceAuthStart,
   IYouTubeDownloadOptionsResponse,
@@ -340,6 +341,18 @@ class ScenaApiClient {
     const res = await bridge.logoutAuth();
     if (!res.ok) throw new ScenaApiException(res);
     return res;
+  }
+
+  public testYouTubeConnection(): Promise<IYouTubeConnectionTestResult> {
+    return this.request('POST', '/api/v1/youtube/auth/test', {});
+  }
+
+  public getYouTubeDiagnosticLogs(): Promise<{ ok: true; logs: string[] }> {
+    return this.request('GET', '/api/v1/youtube/diagnostics');
+  }
+
+  public clearYouTubeDiagnosticLogs(): Promise<{ ok: true; logs: string[] }> {
+    return this.request('POST', '/api/v1/youtube/diagnostics/clear', {});
   }
 
   public async syncYouTubeAccountSubscriptions(): Promise<{ ok: true; synced: number; subscriptions: IYouTubeChannelSummary[] }> {

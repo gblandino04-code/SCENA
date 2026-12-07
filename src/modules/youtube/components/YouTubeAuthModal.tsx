@@ -2,7 +2,8 @@ import { type FormEvent, useEffect, useState } from 'react';
 import { Check, Copy, ExternalLink, KeyRound, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { scenaClient } from '@/shared/api-client/scenaClient';
-import { copyToClipboard, openExternalUrl } from '@/shared/utils/platformBridge';
+import { useSettings } from '@/modules/settings/hooks/useSettings';
+import { copyToClipboard, isElectronDesktop, openExternalUrl } from '@/shared/utils/platformBridge';
 import type { IYouTubeDeviceAuthStart } from '@/shared/types/scena.types';
 import { youtubeKeys } from '../hooks/youtubeKeys';
 
@@ -15,6 +16,9 @@ interface IYouTubeAuthModalProps {
 
 export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeAuthModalProps) {
   const queryClient = useQueryClient();
+  const { data: settingsResp } = useSettings(open);
+  const preferManualCookie =
+    !isElectronDesktop() && settingsResp?.settings?.youtube_android_auth_method === 'cookie_manual';
   const [flow, setFlow] = useState<IYouTubeDeviceAuthStart | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -227,74 +231,92 @@ export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeA
           </div>
         ) : null}
 
-        {/* Metodo 2: Auth Cookie / Token da F12 (stile Twixy) */}
-        <form
-          onSubmit={handleManualSubmit}
+        {/* Metodo 2: Auth Cookie manuale sotto Avanzate (richiede SID / __Secure-1PSID + SAPISID) */}
+        <details
+          open={preferManualCookie}
           style={{
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 8,
-            paddingTop: 12,
+            paddingTop: 10,
             borderTop: '1px solid var(--border-subtle-color)',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <label htmlFor="yt-f12-auth-input" style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--primary-text-color)' }}>
-              Oppure accedi con Auth Cookie / Token da F12 (come Twixy)
-            </label>
-            <button
-              type="button"
-              className="sc-btn-link"
-              style={{ fontSize: 11.5 }}
-              onClick={handleOpenYouTube}
-            >
-              Apri youtube.com ↗
-            </button>
-          </div>
+          <summary
+            style={{
+              cursor: 'pointer',
+              fontSize: 12.5,
+              fontWeight: 600,
+              color: 'var(--secondary-text-color)',
+              userSelect: 'none',
+            }}
+          >
+            Avanzate · Cookie manuale (richiede SID o __Secure-1PSID + SAPISID)
+          </summary>
 
-          <p style={{ fontSize: 11.5, color: 'var(--tertiary-text-color)', lineHeight: 1.45, margin: 0 }}>
-            Su <strong>youtube.com</strong> (meglio in finestra in incognito loggata) premi <strong>F12</strong> →{' '}
-            <strong>Rete (Network)</strong> → clicca una richiesta verso <code>youtube.com</code> →{' '}
-            <strong>Intestazioni richiesta</strong> → copia il valore di <strong><code>cookie</code></strong> (o <em>Copy as cURL</em>) e incollalo qui:
-          </p>
+          <form
+            onSubmit={handleManualSubmit}
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+              paddingTop: 10,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <label htmlFor="yt-f12-auth-input" style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--primary-text-color)' }}>
+                Header Cookie completo da Rete (F12)
+              </label>
+              <button
+                type="button"
+                className="sc-btn-link"
+                style={{ fontSize: 11.5 }}
+                onClick={handleOpenYouTube}
+              >
+                Apri youtube.com ↗
+              </button>
+            </div>
 
-          <div style={{ display: 'flex', gap: 8 }}>
-            <input
-              id="yt-f12-auth-input"
-              type="password"
-              value={manualAuthInput}
-              onChange={(e) => {
-                setManualAuthInput(e.target.value);
-                if (manualError) setManualError('');
-              }}
-              placeholder="Incolla header cookie di youtube.com o token OAuth…"
-              disabled={manualBusy}
-              style={{
-                flex: 1,
-                minWidth: 0,
-                height: 36,
-                padding: '0 10px',
-                borderRadius: 6,
-                border: '1px solid var(--border-subtle-color)',
-                backgroundColor: 'var(--search-bar-color)',
-                color: 'var(--primary-text-color)',
-                fontSize: 12.5,
-              }}
-            />
-            <button
-              type="submit"
-              className="sc-btn-secondary"
-              style={{ height: 36, whiteSpace: 'nowrap' }}
-              disabled={manualBusy || !manualAuthInput.trim()}
-            >
-              {manualBusy ? 'Verifico…' : 'Connetti'}
-            </button>
-          </div>
+            <p style={{ fontSize: 11.5, color: 'var(--tertiary-text-color)', lineHeight: 1.45, margin: 0 }}>
+              Non usare <code>document.cookie</code> (manca il cookie HttpOnly <code>SID</code>). Da{' '}
+              <strong>F12 → Rete</strong> copia l&apos;intero valore dell&apos;intestazione <strong><code>cookie</code></strong>:
+            </p>
 
-          {manualError ? (
-            <p style={{ fontSize: 12, color: 'var(--destructive-color)', margin: 0 }}>{manualError}</p>
-          ) : null}
-        </form>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                id="yt-f12-auth-input"
+                type="password"
+                value={manualAuthInput}
+                onChange={(e) => {
+                  setManualAuthInput(e.target.value);
+                  if (manualError) setManualError('');
+                }}
+                placeholder="Incolla header Cookie completo (con SID e SAPISID)…"
+                disabled={manualBusy}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  height: 36,
+                  padding: '0 10px',
+                  borderRadius: 6,
+                  border: '1px solid var(--border-subtle-color)',
+                  backgroundColor: 'var(--search-bar-color)',
+                  color: 'var(--primary-text-color)',
+                  fontSize: 12.5,
+                }}
+              />
+              <button
+                type="submit"
+                className="sc-btn-secondary"
+                style={{ height: 36, whiteSpace: 'nowrap' }}
+                disabled={manualBusy || !manualAuthInput.trim()}
+              >
+                {manualBusy ? 'Verifico…' : 'Verifica e salva'}
+              </button>
+            </div>
+
+            {manualError ? (
+              <p style={{ fontSize: 12, color: 'var(--destructive-color)', margin: 0 }}>{manualError}</p>
+            ) : null}
+          </form>
+        </details>
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
           <button type="button" className="sc-btn-secondary" onClick={onClose}>

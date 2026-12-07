@@ -1653,6 +1653,9 @@ class ScenaBackendServer:
                     if path == "/api/v1/youtube/auth/status":
                         self._send_json(200, app.youtube_mobile.get_auth_status())
                         return
+                    if path == "/api/v1/youtube/diagnostics":
+                        self._send_json(200, app.youtube_mobile.get_diagnostic_logs())
+                        return
                     if path == "/api/v1/youtube/stream":
                         vid = (qs.get("v") or [""])[0]
                         res = app.youtube_mobile.get_stream(vid)
@@ -2238,7 +2241,16 @@ class ScenaBackendServer:
                         self._send_json(200, app.youtube_mobile.poll_device_auth())
                         return
                     if path == "/api/v1/youtube/auth/token":
-                        self._send_json(200, app.youtube_mobile.login_with_token(str(body.get("raw_input") or "")))
+                        try:
+                            self._send_json(200, app.youtube_mobile.login_with_token(str(body.get("raw_input") or "")))
+                        except ValueError as exc:
+                            self._send_json(400, api_error("YOUTUBE_INVALID_CREDENTIALS", str(exc), retryable=False))
+                        return
+                    if path == "/api/v1/youtube/auth/test":
+                        self._send_json(200, app.youtube_mobile.test_connection())
+                        return
+                    if path == "/api/v1/youtube/diagnostics/clear":
+                        self._send_json(200, app.youtube_mobile.clear_diagnostic_logs())
                         return
                     if path == "/api/v1/youtube/auth/logout":
                         self._send_json(200, app.youtube_mobile.logout())

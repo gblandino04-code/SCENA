@@ -171,9 +171,23 @@ export interface IYouTubeFreeTubeSettings {
 export interface IYouTubeAuthStatus {
   ok: true;
   authenticated: boolean;
+  has_saved_credentials?: boolean;
+  auth_mode?: 'oauth' | 'cookie' | 'none';
+  credential_state?: 'valid' | 'expired' | 'not_connected';
+  last_error?: string;
   account_name: string;
   account_handle: string;
   account_avatar: string;
+}
+
+export interface IYouTubeConnectionTestResult {
+  ok: true;
+  valid: boolean;
+  auth_mode: 'oauth' | 'cookie' | 'none';
+  error_code: string;
+  account_name?: string;
+  account_handle?: string;
+  message: string;
 }
 
 export interface IYouTubeDeviceAuthStart {

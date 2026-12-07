@@ -3,9 +3,14 @@ import {
   AlertTriangle,
   Bell,
   Bookmark,
+  Check,
+  Copy,
   Download,
   Globe,
+  KeyRound,
+  LogOut,
   Palette,
+  PlaySquare,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -18,10 +23,11 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useBookmarks } from '@/modules/bookmarks';
 import { useWatchPartyUiStore } from '@/modules/watch-party';
+import { YouTubeAuthModal } from '@/modules/youtube';
 import { scenaClient } from '@/shared/api-client/scenaClient';
 import { applyThemeToDocument, useAppShellStore } from '@/shared/store/appShell.store';
 import type { ICoreUpdateStatus, PlayerExitBehavior, ScenaTheme } from '@/shared/types/scena.types';
-import { isElectronDesktop } from '@/shared/utils/platformBridge';
+import { copyToClipboard, isElectronDesktop } from '@/shared/utils/platformBridge';
 import { useSettings, useSettingsMutations } from '../../hooks/useSettings';
 import styles from './settings-main.module.css';
 
@@ -30,6 +36,7 @@ type SettingsSectionId =
   | 'bookmarks'
   | 'sport'
   | 'twitch'
+  | 'youtube'
   | 'notifications'
   | 'history_downloads'
   | 'watchparty_store'
@@ -41,11 +48,13 @@ const SETTINGS_NAV: Array<{
   label: string;
   desc: string;
   icon: typeof Palette;
+  androidOnly?: boolean;
 }> = [
   { id: 'appearance', label: 'Aspetto & Player', desc: 'Tema, uscita video e scorciatoie', icon: Palette },
   { id: 'bookmarks', label: 'Bookmarks', desc: 'Stato live Twitch, frequenza e ordine', icon: Bookmark },
   { id: 'sport', label: 'Sport', desc: 'Filtro Italia/Tutti, cache SWR e loghi', icon: Trophy },
   { id: 'twitch', label: 'Twitch', desc: 'Adatta/Riempi, profili MPV e blocco ad', icon: Tv },
+  { id: 'youtube', label: 'YouTube', desc: 'Accesso Device Flow, test e diagnostica', icon: PlaySquare, androidOnly: true },
   { id: 'notifications', label: 'Notifiche', desc: 'Nuovi episodi, background e anteprima', icon: Bell },
   { id: 'history_downloads', label: 'Cronologia & Download', desc: 'Cache visualizzazioni e cartella', icon: Download },
   { id: 'watchparty_store', label: 'WatchParty & Store', desc: 'Nickname, broker TLS e catalogo', icon: Users },
@@ -121,6 +130,26 @@ export function SettingsPage() {
     staleTime: 10_000,
   });
   const isDesktopPlatform = isElectronDesktop();
+  const visibleSettingsNav = SETTINGS_NAV.filter((item) => !item.androidOnly || !isDesktopPlatform);
+  const [ytAuthModalOpen, setYtAuthModalOpen] = useState(false);
+  const [ytTestBusy, setYtTestBusy] = useState(false);
+  const [ytTestMsg, setYtTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [ytLogsCopied, setYtLogsCopied] = useState(false);
+  const [ytManualCookie, setYtManualCookie] = useState('');
+  const [ytManualBusy, setYtManualBusy] = useState(false);
+
+  const ytAuthStatusQuery = useQuery({
+    queryKey: ['youtube', 'auth-status'],
+    queryFn: () => scenaClient.getYouTubeAuthStatus(),
+    enabled: !isDesktopPlatform && activeSection === 'youtube',
+    staleTime: 10_000,
+  });
+  const ytDiagLogsQuery = useQuery({
+    queryKey: ['youtube', 'diag-logs'],
+    queryFn: () => scenaClient.getYouTubeDiagnosticLogs(),
+    enabled: !isDesktopPlatform && activeSection === 'youtube' && Boolean(settingsData?.settings?.youtube_diagnostic_logs_enabled),
+    refetchInterval: !isDesktopPlatform && activeSection === 'youtube' && Boolean(settingsData?.settings?.youtube_diagnostic_logs_enabled) ? 5_000 : false,
+  });
   const twitchAdblockQuery = useQuery({
     queryKey: ['twitch', 'adblock-status'],
     queryFn: () => scenaClient.getTwitchAdblockStatus(),
@@ -491,7 +520,7 @@ export function SettingsPage() {
 
       <div className={styles.shell}>
         <nav className={styles.sidebar} aria-label="Indice impostazioni">
-          {SETTINGS_NAV.map((item) => {
+          {visibleSettingsNav.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
             return (
@@ -644,6 +673,257 @@ export function SettingsPage() {
                   </label>
                 </div>
               </details>
+            </section>
+          ) : null}
+
+          {!isDesktopPlatform && activeSection === 'youtube' ? (
+            <section className={`ft-card ${styles.section}`}>
+              <div className={styles.sectionHeaderRow}>
+                <div>
+                  <h2>YouTube · Accesso Android &amp; Diagnostica</h2>
+                  <p className={styles.hint}>
+                    Collega YouTube tramite Device Flow nel browser di sistema (Custom Tab), verifica la sessione e consulta i log sanitizzati.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="sc-btn-secondary"
+                  disabled={resetSettingsSection.isPending}
+                  onClick={() => {
+                    setSectionNotice('');
+                    resetSettingsSection.mutate('youtube', {
+                      onSuccess: () => {
+                        setSectionNotice('Impostazioni YouTube ripristinate ai valori predefiniti.');
+                      },
+                    });
+                  }}
+                >
+                  <RotateCcw size={14} />
+                  <span>Ripristina predefiniti</span>
+                </button>
+              </div>
+
+              {sectionNotice ? <p className={styles.notice}>{sectionNotice}</p> : null}
+
+              <div className={styles.sourcesList}>
+                <div className={styles.sourceRow}>
+                  <div className={styles.sourceInfo}>
+                    <strong>
+                      Account collegato:{' '}
+                      {ytAuthStatusQuery.data?.authenticated
+                        ? ytAuthStatusQuery.data.account_name || 'Account YouTube'
+                        : ytAuthStatusQuery.data?.has_saved_credentials
+                          ? `${ytAuthStatusQuery.data.account_name || 'Account YouTube'} (Scaduto)`
+                          : 'Non collegato'}
+                    </strong>
+                    <span className={styles.helper}>
+                      {ytAuthStatusQuery.data?.authenticated ? (
+                        <span className={styles.statusPillOk}>
+                          Sessione valida ({ytAuthStatusQuery.data.auth_mode === 'oauth' ? 'Device Flow TVHTML5' : 'Cookie'})
+                        </span>
+                      ) : ytAuthStatusQuery.data?.credential_state === 'expired' ? (
+                        <span className={styles.statusPillErr}>
+                          {ytAuthStatusQuery.data.last_error || 'Sessione scaduta: premi Ricollega'}
+                        </span>
+                      ) : (
+                        'Token e cookie restano solo sul dispositivo e non vengono mai sincronizzati nel cloud.'
+                      )}
+                    </span>
+                  </div>
+
+                  <div className={styles.row}>
+                    <button
+                      type="button"
+                      className="sc-btn-primary"
+                      onClick={() => setYtAuthModalOpen(true)}
+                    >
+                      <KeyRound size={14} />
+                      <span>{ytAuthStatusQuery.data?.has_saved_credentials ? 'Ricollega' : 'Accedi'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="sc-btn-secondary"
+                      disabled={ytTestBusy}
+                      onClick={async () => {
+                        setYtTestBusy(true);
+                        setYtTestMsg(null);
+                        try {
+                          const res = await scenaClient.testYouTubeConnection();
+                          setYtTestMsg({ ok: res.valid, text: res.message });
+                          await ytAuthStatusQuery.refetch();
+                          if (settingsData?.settings?.youtube_diagnostic_logs_enabled) {
+                            await ytDiagLogsQuery.refetch();
+                          }
+                        } catch (err) {
+                          setYtTestMsg({
+                            ok: false,
+                            text: err instanceof Error ? err.message : 'Impossibile completare il test di connessione.',
+                          });
+                        } finally {
+                          setYtTestBusy(false);
+                        }
+                      }}
+                    >
+                      <RefreshCw size={14} />
+                      <span>{ytTestBusy ? 'Verifica…' : 'Test connessione'}</span>
+                    </button>
+
+                    {ytAuthStatusQuery.data?.has_saved_credentials || ytAuthStatusQuery.data?.authenticated ? (
+                      <button
+                        type="button"
+                        className="sc-btn-secondary"
+                        onClick={async () => {
+                          await scenaClient.logoutYouTubeAuth();
+                          setYtTestMsg({ ok: true, text: 'Disconnesso da YouTube su questo dispositivo.' });
+                          await ytAuthStatusQuery.refetch();
+                          queryClient.invalidateQueries({ queryKey: ['youtube'] });
+                        }}
+                      >
+                        <LogOut size={14} />
+                        <span>Esci</span>
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+
+              {ytTestMsg ? (
+                <p className={ytTestMsg.ok ? styles.statusPillOk : styles.statusPillErr} style={{ fontSize: 13 }}>
+                  {ytTestMsg.text}
+                </p>
+              ) : null}
+
+              <div className={styles.selectGrid}>
+                <label className={styles.fieldBox}>
+                  <span>
+                    Metodo di accesso predefinito <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                  </span>
+                  <select
+                    className={styles.selectInput}
+                    value={settingsData?.settings?.youtube_android_auth_method || 'device_flow'}
+                    onChange={(e) =>
+                      updateSettings.mutate({
+                        youtube_android_auth_method: e.target.value as 'device_flow' | 'cookie_manual',
+                      })
+                    }
+                  >
+                    <option value="device_flow">Device Flow nel browser / Custom Tab (consigliato)</option>
+                    <option value="cookie_manual">Cookie manuale (in Avanzate)</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className={styles.toggleStack}>
+                <label className={styles.toggleRow}>
+                  <div>
+                    <strong>
+                      Salva log diagnostici (senza dati sensibili) <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                    </strong>
+                    <span>Registra codici HTTP ed esiti Innertube oscurando automaticamente token, cookie ed email.</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settingsData?.settings?.youtube_diagnostic_logs_enabled)}
+                    onChange={(e) =>
+                      updateSettings.mutate({ youtube_diagnostic_logs_enabled: e.target.checked })
+                    }
+                  />
+                </label>
+              </div>
+
+              {settingsData?.settings?.youtube_diagnostic_logs_enabled ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div className={styles.row}>
+                    <button
+                      type="button"
+                      className="sc-btn-secondary"
+                      onClick={async () => {
+                        const text = (ytDiagLogsQuery.data?.logs || []).join('\n') || 'Nessun log diagnostico YouTube.';
+                        if (await copyToClipboard(text)) {
+                          setYtLogsCopied(true);
+                          window.setTimeout(() => setYtLogsCopied(false), 2000);
+                        }
+                      }}
+                    >
+                      {ytLogsCopied ? <Check size={14} /> : <Copy size={14} />}
+                      <span>{ytLogsCopied ? 'Log copiati!' : 'Copia log'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="sc-btn-secondary"
+                      onClick={async () => {
+                        await scenaClient.clearYouTubeDiagnosticLogs();
+                        await ytDiagLogsQuery.refetch();
+                      }}
+                    >
+                      <Trash2 size={14} />
+                      <span>Pulisci log</span>
+                    </button>
+                  </div>
+                  <pre className={styles.diagLogBox}>
+                    {(ytDiagLogsQuery.data?.logs || []).length > 0
+                      ? ytDiagLogsQuery.data!.logs.join('\n')
+                      : 'Nessun evento diagnostico registrato.'}
+                  </pre>
+                </div>
+              ) : null}
+
+              <details
+                className={styles.advancedBox}
+                open={settingsData?.settings?.youtube_android_auth_method === 'cookie_manual'}
+              >
+                <summary className={styles.advancedSummary}>Avanzate · Inserimento Cookie manuale</summary>
+                <div className={styles.advancedBody}>
+                  <p className={styles.helper} style={{ margin: 0 }}>
+                    Richiede un header <code>Cookie</code> completo contenente <code>SID</code> (o{' '}
+                    <code>__Secure-1PSID</code> / <code>__Secure-3PSID</code>) e <code>SAPISID</code>. Credenziali incomplete o scadute non vengono salvate.
+                  </p>
+                  <div className={styles.row}>
+                    <input
+                      type="password"
+                      className={styles.input}
+                      value={ytManualCookie}
+                      onChange={(e) => setYtManualCookie(e.target.value)}
+                      placeholder="Incolla header Cookie completo da youtube.com…"
+                    />
+                    <button
+                      type="button"
+                      className="sc-btn-secondary"
+                      disabled={ytManualBusy || !ytManualCookie.trim()}
+                      onClick={async () => {
+                        setYtManualBusy(true);
+                        setYtTestMsg(null);
+                        try {
+                          await scenaClient.loginYouTubeWithToken(ytManualCookie.trim());
+                          setYtManualCookie('');
+                          setYtTestMsg({ ok: true, text: 'Cookie YouTube verificato e collegato con successo.' });
+                          await ytAuthStatusQuery.refetch();
+                          queryClient.invalidateQueries({ queryKey: ['youtube'] });
+                        } catch (err) {
+                          setYtTestMsg({
+                            ok: false,
+                            text: err instanceof Error ? err.message : 'Cookie non valido.',
+                          });
+                        } finally {
+                          setYtManualBusy(false);
+                        }
+                      }}
+                    >
+                      {ytManualBusy ? 'Verifico…' : 'Verifica e salva'}
+                    </button>
+                  </div>
+                </div>
+              </details>
+
+              <YouTubeAuthModal
+                open={ytAuthModalOpen}
+                onClose={() => setYtAuthModalOpen(false)}
+                onSuccess={() => {
+                  void ytAuthStatusQuery.refetch();
+                  setYtTestMsg({ ok: true, text: 'Account YouTube collegato correttamente.' });
+                }}
+              />
             </section>
           ) : null}
 

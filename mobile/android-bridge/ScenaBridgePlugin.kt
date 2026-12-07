@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.view.WindowManager
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -72,12 +73,26 @@ class ScenaBridgePlugin : Plugin() {
             return
         }
         try {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            // Apre nel browser di sistema / Chrome Custom Tab (MAI nella WebView incorporata per evitare Google disallowed_useragent)
+            val uri = Uri.parse(url)
+            val act = activity
+            val customTabExtras = Bundle().apply {
+                putBinder("android.support.customtabs.extra.SESSION", null)
             }
-            context.startActivity(intent)
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                putExtras(customTabExtras)
+                if (act == null) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            if (act != null) {
+                act.startActivity(intent)
+            } else {
+                context.startActivity(intent)
+            }
             val ret = JSObject()
             ret.put("ok", true)
+            ret.put("mode", "custom_tab_or_system_browser")
             call.resolve(ret)
         } catch (e: Exception) {
             val ret = JSObject()
