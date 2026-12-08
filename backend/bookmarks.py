@@ -102,6 +102,7 @@ class BookmarkManager:
         self._au_ref = au_client
         self._tw_ref = twitch_client
         self._on_update = on_update
+        self._sync_listener: Optional[Callable[[str, Dict[str, Any]], None]] = None
         self._lock = threading.RLock()
         self._items: Dict[str, Dict[str, Any]] = {}
         self._last_check_ts: int = 0
@@ -127,6 +128,17 @@ class BookmarkManager:
     def _tw(self) -> Any:
         raw = self._tw_ref() if callable(self._tw_ref) else self._tw_ref
         return getattr(raw, "adapter", raw) if raw is not None else None
+
+    def set_sync_listener(self, cb: Optional[Callable[[str, Dict[str, Any]], None]]) -> None:
+        self._sync_listener = cb
+
+    def _notify_sync(self, op: str, item: Optional[Dict[str, Any]]) -> None:
+        cb = self._sync_listener
+        if callable(cb) and isinstance(item, dict):
+            try:
+                cb(op, dict(item))
+            except Exception:
+                pass
 
     def _load(self) -> None:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -842,6 +854,7 @@ class BookmarkManager:
             self._ensure_episode_fields(item)
             self._items[bm_id] = item
             self._save()
+        self._notify_sync("upsert", item)
         return {"ok": True, "item": item}
 
     def toggle_pin(self, bm_id: str, pinned: Optional[bool] = None) -> Dict[str, Any]:
@@ -861,6 +874,11 @@ class BookmarkManager:
                 self._normalize_pin_orders_locked()
                 item["updated_at"] = int(time.time())
                 self._save()
+                changed_item = dict(item)
+            else:
+                changed_item = None
+        if changed_item is not None:
+            self._notify_sync("upsert", changed_item)
         return self.list_all()
 
     def reorder_pinned(self, bm_id: str, direction: str) -> Dict[str, Any]:
@@ -879,7 +897,15 @@ class BookmarkManager:
                     pinned_items[idx], pinned_items[swap_idx] = pinned_items[swap_idx], pinned_items[idx]
                     for order_i, it in enumerate(pinned_items, start=1):
                         it["pin_order"] = order_i
+                        it["updated_at"] = int(time.time())
                     self._save()
+                    reordered_snap = [dict(it) for it in pinned_items]
+                else:
+                    reordered_snap = []
+            else:
+                reordered_snap = []
+        for snap_it in reordered_snap:
+            self._notify_sync("upsert", snap_it)
         return self.list_all()
 
     @staticmethod
@@ -915,6 +941,8 @@ class BookmarkManager:
                     removed = self._items.pop(match_key, None)
             if removed is not None:
                 self._save()
+        if removed is not None:
+            self._notify_sync("delete", removed)
         res = self.list_all()
         res["removed"] = removed is not None
         res["id"] = target
@@ -937,6 +965,11 @@ class BookmarkManager:
                 item["release_badge"] = ""
                 item["updated_at"] = int(time.time())
                 self._save()
+                seen_snap = dict(item)
+            else:
+                seen_snap = None
+        if seen_snap is not None:
+            self._notify_sync("upsert", seen_snap)
         return self.list_all()
 
     def update_watched(
@@ -1129,6 +1162,9 @@ class BookmarkManager:
                         )
                     item["updated_at"] = int(time.time())
                     self._save()
+            watched_snap = dict(item) if item is not None else None
+        if watched_snap is not None:
+            self._notify_sync("upsert", watched_snap)
         return self.list_all()
 
     def _is_episodic_item(self, item: Dict[str, Any]) -> bool:
@@ -1202,6 +1238,11 @@ class BookmarkManager:
                         item["progress_label"] = ""
                 item["updated_at"] = now
                 self._save()
+                ws_snap = dict(item)
+            else:
+                ws_snap = None
+        if ws_snap is not None:
+            self._notify_sync("upsert", ws_snap)
         return self.list_all()
 
     def update_progress(
@@ -1337,7 +1378,10 @@ class BookmarkManager:
                     item["updated_at"] = now
                     self._save()
                     updated = True
+            prog_snap = dict(item) if updated else None
 
+        if prog_snap is not None:
+            self._notify_sync("upsert", prog_snap)
         res = self.list_all()
         res["updated"] = updated
         return res

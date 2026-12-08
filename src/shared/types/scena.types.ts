@@ -1033,6 +1033,26 @@ export interface IWatchHistoryResponse {
 }
 
 /* --- Settings --- */
+export interface IAccountSyncStatus {
+  ok: true;
+  configured: boolean;
+  guest_mode: boolean;
+  authenticated: boolean;
+  email: string;
+  user_id: string;
+  device_label: string;
+  token_storage: string;
+  pending_outbox_count: number;
+  last_sync_ts: number;
+  last_error: string;
+  paused_project: boolean;
+  has_local_backup: boolean;
+  syncing: boolean;
+  confirmation_required?: boolean;
+  deleted?: boolean;
+  message?: string;
+}
+
 export interface ISettingSchemaMeta {
   default: unknown;
   section: string;

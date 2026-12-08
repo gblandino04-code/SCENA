@@ -5,10 +5,21 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import android.view.WindowManager
+import java.io.File
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -178,6 +189,94 @@ class ScenaBridgePlugin : Plugin() {
             } catch (e: Exception) {
                 call.resolve(JSObject().put("ok", false))
             }
+        }
+    }
+
+    // --- Android Keystore AES-256-GCM (sostituisce la deprecata EncryptedSharedPreferences) ---
+    private val keystoreAlias = "scena_supabase_aes_gcm_v1"
+
+    private fun getOrCreateKeystoreKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = ks.getEntry(keystoreAlias, null) as? KeyStore.SecretKeyEntry
+        if (existing != null) return existing.secretKey
+        val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val spec = KeyGenParameterSpec.Builder(
+            keystoreAlias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        kg.init(spec)
+        return kg.generateKey()
+    }
+
+    private fun secureSessionFile(): File = File(context.filesDir, "scena_keystore_session.gcm")
+
+    @PluginMethod
+    fun secureStoreWrite(call: PluginCall) {
+        val payload = call.getString("value") ?: ""
+        try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKeystoreKey())
+            val iv = cipher.iv
+            val ct = cipher.doFinal(payload.toByteArray(Charsets.UTF_8))
+            val combined = ByteArray(1 + iv.size + ct.size)
+            combined[0] = iv.size.toByte()
+            System.arraycopy(iv, 0, combined, 1, iv.size)
+            System.arraycopy(ct, 0, combined, 1 + iv.size, ct.size)
+            secureSessionFile().writeText(Base64.encodeToString(combined, Base64.NO_WRAP), Charsets.UTF_8)
+            call.resolve(JSObject().put("ok", true).put("backend", "AndroidKeyStore/AES-256-GCM"))
+        } catch (e: Exception) {
+            call.resolve(JSObject().put("ok", false).put("error", e.message ?: "Keystore write failed"))
+        }
+    }
+
+    @PluginMethod
+    fun secureStoreRead(call: PluginCall) {
+        try {
+            val f = secureSessionFile()
+            if (!f.exists()) {
+                call.resolve(JSObject().put("ok", true).put("value", ""))
+                return
+            }
+            val combined = Base64.decode(f.readText(Charsets.UTF_8), Base64.NO_WRAP)
+            val ivLen = combined[0].toInt() and 0xFF
+            val iv = combined.copyOfRange(1, 1 + ivLen)
+            val ct = combined.copyOfRange(1 + ivLen, combined.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKeystoreKey(), GCMParameterSpec(128, iv))
+            val pt = String(cipher.doFinal(ct), Charsets.UTF_8)
+            call.resolve(JSObject().put("ok", true).put("value", pt))
+        } catch (e: Exception) {
+            call.resolve(JSObject().put("ok", false).put("value", "").put("error", e.message ?: "Keystore read failed"))
+        }
+    }
+
+    @PluginMethod
+    fun secureStoreClear(call: PluginCall) {
+        try {
+            val f = secureSessionFile()
+            if (f.exists()) f.delete()
+            call.resolve(JSObject().put("ok", true))
+        } catch (e: Exception) {
+            call.resolve(JSObject().put("ok", false))
+        }
+    }
+
+    @PluginMethod
+    fun getNetworkInfo(call: PluginCall) {
+        try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val net = cm.activeNetwork
+            val caps = if (net != null) cm.getNetworkCapabilities(net) else null
+            val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+            val isOnline = caps != null
+            call.resolve(JSObject().put("ok", true).put("online", isOnline).put("wifi", isWifi))
+        } catch (e: Exception) {
+            call.resolve(JSObject().put("ok", true).put("online", true).put("wifi", true))
         }
     }
 }

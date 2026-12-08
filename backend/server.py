@@ -19,6 +19,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from .account_sync import AccountSyncError, AccountSyncManager
 from .bookmarks import BookmarkManager
 from .cast_manager import CastManager
 from .config import (
@@ -309,6 +310,14 @@ class ScenaBackendServer:
             lambda: self.module_manager.get_adapter("movies_tv"),
             lambda: self.module_manager.get_adapter("anime"),
             twitch_client=lambda: self.module_manager.get_adapter("twitch"),
+        )
+        self.account_sync = AccountSyncManager(self.bookmarks)
+        self.bookmarks.set_sync_listener(
+            lambda op, item: (
+                self.account_sync.enqueue_bookmark_tombstone(item)
+                if op == "delete"
+                else self.account_sync.enqueue_bookmark_upsert(item)
+            )
         )
         self.wp_session = ScenaWatchPartySession(on_event=self._broadcast_wp_event)
         self.cast_manager = CastManager(self.base_url, self.secret_token)
@@ -652,6 +661,7 @@ class ScenaBackendServer:
     def start(self) -> int:
         app = self
         self.bookmarks.start_background_checker()
+        self.account_sync.start_background_poller()
         self._start_catalog_poller()
         self._start_sport_prewarm()
 
@@ -1015,6 +1025,11 @@ class ScenaBackendServer:
                             pass
                         finally:
                             sess.remove_subscriber(q_sub)
+                        return
+
+                    # --- Account & Cloud Sync (Fase 2) ---
+                    if path == "/api/v1/account/status":
+                        self._send_json(200, app.account_sync.get_status())
                         return
 
                     # --- Sport (VAZN + logos_clean.zip + ITALIA + match details) ---
@@ -1879,6 +1894,8 @@ class ScenaBackendServer:
                         reset_keys = reset_settings_section(cfg, section_id)
                         save_local_config(cfg)
                         cfg = load_local_config()
+                        if any(SETTINGS_SCHEMA.get(k, {}).get("scope") == "user_pref" for k in reset_keys):
+                            app.account_sync.enqueue_preferences_push()
                         if section_id == "twitch":
                             try:
                                 tw_b = app.module_manager.get_adapter("twitch")
@@ -1937,6 +1954,8 @@ class ScenaBackendServer:
                                 cfg["streaming_community_override"] = str(body["streaming_community_override"] or "").strip()
                                 save_local_config(cfg)
                         cfg = load_local_config()
+                        if any(SETTINGS_SCHEMA.get(k, {}).get("scope") == "user_pref" for k in body.keys()):
+                            app.account_sync.enqueue_preferences_push()
                         if any(k.startswith("twitch_") for k in body.keys()):
                             try:
                                 tw_b = app.module_manager.get_adapter("twitch")
@@ -2047,6 +2066,76 @@ class ScenaBackendServer:
                             ),
                         )
                         return
+
+                    # --- Account & Cloud Sync (Fase 2 — POST) ---
+                    if path.startswith("/api/v1/account/"):
+                        try:
+                            if path == "/api/v1/account/register":
+                                self._send_json(
+                                    200,
+                                    app.account_sync.register(
+                                        str(body.get("email") or ""),
+                                        str(body.get("password") or ""),
+                                    ),
+                                )
+                                return
+                            if path == "/api/v1/account/login":
+                                self._send_json(
+                                    200,
+                                    app.account_sync.login(
+                                        str(body.get("email") or ""),
+                                        str(body.get("password") or ""),
+                                    ),
+                                )
+                                return
+                            if path == "/api/v1/account/recovery/request":
+                                self._send_json(
+                                    200,
+                                    app.account_sync.request_password_recovery_otp(str(body.get("email") or "")),
+                                )
+                                return
+                            if path == "/api/v1/account/recovery/confirm":
+                                self._send_json(
+                                    200,
+                                    app.account_sync.confirm_password_recovery_otp(
+                                        str(body.get("email") or ""),
+                                        str(body.get("otp_code") or ""),
+                                        str(body.get("new_password") or ""),
+                                    ),
+                                )
+                                return
+                            if path == "/api/v1/account/password/change":
+                                self._send_json(
+                                    200,
+                                    app.account_sync.change_password(str(body.get("new_password") or "")),
+                                )
+                                return
+                            if path == "/api/v1/account/logout":
+                                self._send_json(
+                                    200,
+                                    app.account_sync.logout(global_all_devices=bool(body.get("all_devices", False))),
+                                )
+                                return
+                            if path == "/api/v1/account/delete":
+                                self._send_json(
+                                    200,
+                                    app.account_sync.delete_account(str(body.get("confirm_phrase") or "")),
+                                )
+                                return
+                            if path == "/api/v1/account/sync/now":
+                                if "wifi" in body:
+                                    app.account_sync.set_network_hint(wifi=bool(body.get("wifi", True)))
+                                self._send_json(200, app.account_sync.sync_now(manual=bool(body.get("manual", True))))
+                                return
+                            if path == "/api/v1/account/sync/restore-backup":
+                                self._send_json(200, app.account_sync.restore_from_local_backup())
+                                return
+                            if path == "/api/v1/account/sync/reset":
+                                self._send_json(200, app.account_sync.reset_sync_state())
+                                return
+                        except AccountSyncError as exc:
+                            self._send_json(400, api_error(exc.code, exc.message, retryable=exc.retryable))
+                            return
 
                     # --- WatchParty ---
                     if path == "/api/v1/watchparty/create":

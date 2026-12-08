@@ -2,8 +2,10 @@ import { type FormEvent, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
+  BookOpen,
   Bookmark,
   Check,
+  Cloud,
   Copy,
   Download,
   Globe,
@@ -18,6 +20,7 @@ import {
   Trash2,
   Trophy,
   Tv,
+  UserCheck,
   Users,
 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -32,11 +35,13 @@ import { useSettings, useSettingsMutations } from '../../hooks/useSettings';
 import styles from './settings-main.module.css';
 
 type SettingsSectionId =
+  | 'account_sync'
   | 'appearance'
   | 'bookmarks'
   | 'sport'
   | 'twitch'
   | 'youtube'
+  | 'manga'
   | 'notifications'
   | 'history_downloads'
   | 'watchparty_store'
@@ -50,11 +55,13 @@ const SETTINGS_NAV: Array<{
   icon: typeof Palette;
   androidOnly?: boolean;
 }> = [
+  { id: 'account_sync', label: 'Account e Sync', desc: 'Login globale SCENA, backup e cloud', icon: Cloud },
   { id: 'appearance', label: 'Aspetto & Player', desc: 'Tema, uscita video e scorciatoie', icon: Palette },
   { id: 'bookmarks', label: 'Bookmarks', desc: 'Stato live Twitch, frequenza e ordine', icon: Bookmark },
   { id: 'sport', label: 'Sport', desc: 'Filtro Italia/Tutti, cache SWR e loghi', icon: Trophy },
   { id: 'twitch', label: 'Twitch', desc: 'Adatta/Riempi, profili MPV e blocco ad', icon: Tv },
   { id: 'youtube', label: 'YouTube', desc: 'Accesso Device Flow, test e diagnostica', icon: PlaySquare, androidOnly: true },
+  { id: 'manga', label: 'Manga', desc: 'Siti, soglie lettura, tracking e adblock', icon: BookOpen },
   { id: 'notifications', label: 'Notifiche', desc: 'Nuovi episodi, background e anteprima', icon: Bell },
   { id: 'history_downloads', label: 'Cronologia & Download', desc: 'Cache visualizzazioni e cartella', icon: Download },
   { id: 'watchparty_store', label: 'WatchParty & Store', desc: 'Nickname, broker TLS e catalogo', icon: Users },
@@ -137,6 +144,34 @@ export function SettingsPage() {
   const [ytLogsCopied, setYtLogsCopied] = useState(false);
   const [ytManualCookie, setYtManualCookie] = useState('');
   const [ytManualBusy, setYtManualBusy] = useState(false);
+
+  // --- Stato UI Account & Sync (Fase 2) + Manga (predisposizione Fase 3) ---
+  const [accTab, setAccTab] = useState<'login' | 'register' | 'recovery'>('login');
+  const [accEmail, setAccEmail] = useState('');
+  const [accPassword, setAccPassword] = useState('');
+  const [accOtpCode, setAccOtpCode] = useState('');
+  const [accOtpStep, setAccOtpStep] = useState<'request' | 'verify'>('request');
+  const [accNewPw, setAccNewPw] = useState('');
+  const [accShowChangePw, setAccShowChangePw] = useState(false);
+  const [accDeleteStep, setAccDeleteStep] = useState<0 | 1>(0);
+  const [accDeletePhrase, setAccDeletePhrase] = useState('');
+  const [accBusy, setAccBusy] = useState(false);
+  const [accFeedback, setAccFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [sbUrlDraft, setSbUrlDraft] = useState('');
+  const [sbAnonDraft, setSbAnonDraft] = useState('');
+  const [mangaNewSiteUrl, setMangaNewSiteUrl] = useState('');
+
+  const accountStatusQuery = useQuery({
+    queryKey: ['account', 'status'],
+    queryFn: () => scenaClient.getAccountStatus(),
+    enabled: activeSection === 'account_sync',
+    refetchInterval: activeSection === 'account_sync' ? 8_000 : false,
+  });
+
+  useEffect(() => {
+    setSbUrlDraft(settingsData?.settings?.supabase_url || '');
+    setSbAnonDraft(settingsData?.settings?.supabase_anon_key || '');
+  }, [settingsData?.settings?.supabase_url, settingsData?.settings?.supabase_anon_key]);
 
   const ytAuthStatusQuery = useQuery({
     queryKey: ['youtube', 'auth-status'],
@@ -541,6 +576,883 @@ export function SettingsPage() {
         </nav>
 
         <div className={styles.content}>
+          {activeSection === 'account_sync' ? (
+            <section className={`ft-card ${styles.section}`}>
+              <div className={styles.sectionHeaderRow}>
+                <div>
+                  <h2>Account SCENA &amp; Cloud Sync</h2>
+                  <p className={styles.hint}>
+                    Sincronizza Bookmarks e preferenze tra Windows e Android tramite Supabase Free. La modalità ospite resta sempre attiva senza obbligo di account.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="sc-btn-secondary"
+                  disabled={resetSettingsSection.isPending}
+                  onClick={() => {
+                    setSectionNotice('');
+                    resetSettingsSection.mutate('account_sync', {
+                      onSuccess: () => {
+                        setSectionNotice('Impostazioni di sincronizzazione ripristinate ai valori predefiniti.');
+                      },
+                    });
+                  }}
+                >
+                  <RotateCcw size={14} />
+                  <span>Ripristina predefiniti</span>
+                </button>
+              </div>
+
+              {sectionNotice ? <p className={styles.notice}>{sectionNotice}</p> : null}
+
+              {accountStatusQuery.data?.paused_project ? (
+                <div className={styles.warningBanner}>
+                  <AlertTriangle size={16} />
+                  <span>
+                    <strong>Progetto Supabase Free in pausa:</strong> i progetti gratuiti vanno in pausa dopo 7 giorni senza traffico. Apri la dashboard Supabase e premi <em>Restore project</em>.
+                  </span>
+                </div>
+              ) : null}
+
+              {/* Box Stato Account */}
+              <div className={styles.sourcesList}>
+                <div className={styles.sourceRow} style={{ flexWrap: 'wrap' }}>
+                  <div className={styles.sourceInfo}>
+                    <strong>
+                      {accountStatusQuery.data?.authenticated ? (
+                        <>
+                          <UserCheck size={14} style={{ verticalAlign: 'middle', marginRight: 6 }} />
+                          {accountStatusQuery.data.email}
+                        </>
+                      ) : (
+                        'Modalità Ospite (dati salvati localmente su questo dispositivo)'
+                      )}
+                    </strong>
+                    <span className={styles.helper}>
+                      Dispositivo: <strong>{accountStatusQuery.data?.device_label || 'SCENA'}</strong> · Storage sicuro:{' '}
+                      <code>{accountStatusQuery.data?.token_storage || 'OS Keystore/DPAPI'}</code>
+                      {' · '}Ultimo sync:{' '}
+                      <strong>
+                        {accountStatusQuery.data?.last_sync_ts
+                          ? new Date(accountStatusQuery.data.last_sync_ts * 1000).toLocaleString('it-IT')
+                          : 'Mai'}
+                      </strong>
+                      {' · '}Coda offline: <strong>{accountStatusQuery.data?.pending_outbox_count || 0} modifiche in attesa</strong>
+                    </span>
+                    {accountStatusQuery.data?.last_error ? (
+                      <span className={styles.statusPillErr} style={{ fontSize: 12, marginTop: 4 }}>
+                        Ultimo errore: {accountStatusQuery.data.last_error}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  {accountStatusQuery.data?.authenticated ? (
+                    <div className={styles.row}>
+                      <button
+                        type="button"
+                        className="sc-btn-primary"
+                        disabled={accBusy || accountStatusQuery.data?.syncing}
+                        onClick={async () => {
+                          setAccBusy(true);
+                          setAccFeedback(null);
+                          try {
+                            await scenaClient.syncAccountNow();
+                            await accountStatusQuery.refetch();
+                            queryClient.invalidateQueries({ queryKey: ['bookmarks'] });
+                            queryClient.invalidateQueries({ queryKey: ['settings'] });
+                            setAccFeedback({ ok: true, text: 'Sincronizzazione completata con successo.' });
+                          } catch (err) {
+                            setAccFeedback({
+                              ok: false,
+                              text: err instanceof Error ? err.message : 'Errore durante la sincronizzazione.',
+                            });
+                          } finally {
+                            setAccBusy(false);
+                          }
+                        }}
+                      >
+                        <RefreshCw size={14} />
+                        <span>{accBusy || accountStatusQuery.data?.syncing ? 'Sync in corso…' : 'Sincronizza ora'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="sc-btn-secondary"
+                        onClick={() => setAccShowChangePw((v) => !v)}
+                      >
+                        <KeyRound size={14} />
+                        <span>Cambia password</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="sc-btn-secondary"
+                        disabled={accBusy}
+                        onClick={async () => {
+                          setAccBusy(true);
+                          try {
+                            await scenaClient.logoutAccount(false);
+                            await accountStatusQuery.refetch();
+                            setAccFeedback({ ok: true, text: 'Disconnesso da questo dispositivo (modalità ospite attiva).' });
+                          } finally {
+                            setAccBusy(false);
+                          }
+                        }}
+                      >
+                        <LogOut size={14} />
+                        <span>Esci</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="sc-btn-secondary"
+                        disabled={accBusy}
+                        onClick={async () => {
+                          setAccBusy(true);
+                          try {
+                            await scenaClient.logoutAccount(true);
+                            await accountStatusQuery.refetch();
+                            setAccFeedback({ ok: true, text: 'Sessioni revocate su tutti i dispositivi collegati.' });
+                          } finally {
+                            setAccBusy(false);
+                          }
+                        }}
+                      >
+                        <span>Esci da tutti i dispositivi</span>
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+
+              {accFeedback ? (
+                <p className={accFeedback.ok ? styles.statusPillOk : styles.statusPillErr} style={{ fontSize: 13 }}>
+                  {accFeedback.text}
+                </p>
+              ) : null}
+
+              {/* Form Login / Registrazione / Recovery OTP quando non autenticato */}
+              {!accountStatusQuery.data?.authenticated ? (
+                <div className={styles.advancedBox} style={{ padding: 14 }}>
+                  <div className={styles.row} style={{ marginBottom: 12 }}>
+                    {(['login', 'register', 'recovery'] as const).map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        className={accTab === t ? 'sc-btn-primary' : 'sc-btn-secondary'}
+                        onClick={() => {
+                          setAccTab(t);
+                          setAccFeedback(null);
+                        }}
+                      >
+                        {t === 'login' ? 'Accedi' : t === 'register' ? 'Registrati' : 'Recupera password (OTP)'}
+                      </button>
+                    ))}
+                  </div>
+
+                  {accTab === 'recovery' ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                      <div className={styles.warningBanner}>
+                        <AlertTriangle size={15} />
+                        <span>
+                          Riceverai un codice numerico via email tramite l&apos;account Gmail dedicato a SCENA.{' '}
+                          <strong>Controlla anche la cartella Spam o Promozioni.</strong>
+                        </span>
+                      </div>
+                      <div className={styles.row}>
+                        <input
+                          type="email"
+                          className={styles.input}
+                          value={accEmail}
+                          onChange={(e) => setAccEmail(e.target.value)}
+                          placeholder="La tua email account SCENA…"
+                        />
+                        <button
+                          type="button"
+                          className="sc-btn-primary"
+                          disabled={accBusy || !accEmail.trim()}
+                          onClick={async () => {
+                            setAccBusy(true);
+                            setAccFeedback(null);
+                            try {
+                              const res = await scenaClient.requestPasswordRecoveryOtp(accEmail.trim());
+                              setAccOtpStep('verify');
+                              setAccFeedback({ ok: true, text: res.message });
+                            } catch (err) {
+                              setAccFeedback({
+                                ok: false,
+                                text: err instanceof Error ? err.message : 'Impossibile inviare il codice.',
+                              });
+                            } finally {
+                              setAccBusy(false);
+                            }
+                          }}
+                        >
+                          Invia codice via email
+                        </button>
+                      </div>
+
+                      {accOtpStep === 'verify' ? (
+                        <div className={styles.row}>
+                          <input
+                            type="text"
+                            className={styles.input}
+                            value={accOtpCode}
+                            onChange={(e) => setAccOtpCode(e.target.value)}
+                            placeholder="Codice numerico OTP ricevuto via email…"
+                          />
+                          <input
+                            type="password"
+                            className={styles.input}
+                            value={accNewPw}
+                            onChange={(e) => setAccNewPw(e.target.value)}
+                            placeholder="Nuova password (min. 8 caratteri)…"
+                          />
+                          <button
+                            type="button"
+                            className="sc-btn-primary"
+                            disabled={accBusy || !accOtpCode.trim() || accNewPw.length < 8}
+                            onClick={async () => {
+                              setAccBusy(true);
+                              setAccFeedback(null);
+                              try {
+                                const res = await scenaClient.confirmPasswordRecoveryOtp(
+                                  accEmail.trim(),
+                                  accOtpCode.trim(),
+                                  accNewPw
+                                );
+                                setAccOtpCode('');
+                                setAccNewPw('');
+                                await accountStatusQuery.refetch();
+                                queryClient.invalidateQueries({ queryKey: ['bookmarks'] });
+                                setAccFeedback({ ok: true, text: res.message || 'Password aggiornata e accesso effettuato.' });
+                              } catch (err) {
+                                setAccFeedback({
+                                  ok: false,
+                                  text: err instanceof Error ? err.message : 'Codice OTP non valido o scaduto.',
+                                });
+                              } finally {
+                                setAccBusy(false);
+                              }
+                            }}
+                          >
+                            Verifica codice e imposta password
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                      {accTab === 'register' ? (
+                        <p className={styles.helper} style={{ margin: 0 }}>
+                          Se è attiva la conferma email su Supabase, riceverai il messaggio di verifica (controlla anche la cartella <strong>Spam</strong>). Al primo accesso viene creato automaticamente il backup locale <code>bookmarks.before_cloud_merge.json</code>.
+                        </p>
+                      ) : null}
+                      <div className={styles.row}>
+                        <input
+                          type="email"
+                          className={styles.input}
+                          value={accEmail}
+                          onChange={(e) => setAccEmail(e.target.value)}
+                          placeholder="Indirizzo email…"
+                        />
+                        <input
+                          type="password"
+                          className={styles.input}
+                          value={accPassword}
+                          onChange={(e) => setAccPassword(e.target.value)}
+                          placeholder="Password (min. 8 caratteri)…"
+                        />
+                        <button
+                          type="button"
+                          className="sc-btn-primary"
+                          disabled={accBusy || !accEmail.trim() || !accPassword}
+                          onClick={async () => {
+                            setAccBusy(true);
+                            setAccFeedback(null);
+                            try {
+                              const res =
+                                accTab === 'register'
+                                  ? await scenaClient.registerAccount(accEmail.trim(), accPassword)
+                                  : await scenaClient.loginAccount(accEmail.trim(), accPassword);
+                              setAccPassword('');
+                              await accountStatusQuery.refetch();
+                              queryClient.invalidateQueries({ queryKey: ['bookmarks'] });
+                              queryClient.invalidateQueries({ queryKey: ['settings'] });
+                              setAccFeedback({
+                                ok: true,
+                                text: res.message || 'Accesso eseguito e Bookmarks sincronizzati.',
+                              });
+                            } catch (err) {
+                              setAccFeedback({
+                                ok: false,
+                                text: err instanceof Error ? err.message : 'Operazione non riuscita.',
+                              });
+                            } finally {
+                              setAccBusy(false);
+                            }
+                          }}
+                        >
+                          {accBusy ? 'Attendere…' : accTab === 'register' ? 'Crea account' : 'Accedi'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : null}
+
+              {/* Cambio password da loggato */}
+              {accountStatusQuery.data?.authenticated && accShowChangePw ? (
+                <div className={styles.row}>
+                  <input
+                    type="password"
+                    className={styles.input}
+                    value={accNewPw}
+                    onChange={(e) => setAccNewPw(e.target.value)}
+                    placeholder="Nuova password (min. 8 caratteri)…"
+                  />
+                  <button
+                    type="button"
+                    className="sc-btn-primary"
+                    disabled={accBusy || accNewPw.length < 8}
+                    onClick={async () => {
+                      setAccBusy(true);
+                      setAccFeedback(null);
+                      try {
+                        const res = await scenaClient.changeAccountPassword(accNewPw);
+                        setAccNewPw('');
+                        setAccShowChangePw(false);
+                        setAccFeedback({ ok: true, text: res.message });
+                      } catch (err) {
+                        setAccFeedback({
+                          ok: false,
+                          text: err instanceof Error ? err.message : 'Cambio password non riuscito.',
+                        });
+                      } finally {
+                        setAccBusy(false);
+                      }
+                    }}
+                  >
+                    Salva nuova password
+                  </button>
+                </div>
+              ) : null}
+
+              {/* Toggles Sync */}
+              <div className={styles.toggleStack}>
+                <label className={styles.toggleRow}>
+                  <div>
+                    <strong>
+                      Sincronizzazione automatica <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                    </strong>
+                    <span>Invia le modifiche locali con debounce e scarica gli aggiornamenti incrementali dagli altri dispositivi dopo il login.</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settingsData?.settings?.sync_auto_enabled !== false}
+                    onChange={(e) => updateSettings.mutate({ sync_auto_enabled: e.target.checked })}
+                  />
+                </label>
+
+                <label className={styles.toggleRow}>
+                  <div>
+                    <strong>
+                      Cosa sincronizzare · Bookmarks <span className={styles.scopePillB}>Sempre attivo</span>
+                    </strong>
+                    <span>Segnalibri, pin, stato visto e progressi episodi (mai token o cookie di servizi esterni come YouTube o Twitch).</span>
+                  </div>
+                  <input type="checkbox" checked disabled />
+                </label>
+
+                <label className={styles.toggleRow}>
+                  <div>
+                    <strong>
+                      Cosa sincronizzare · Progressi manga <span className={styles.scopePillB}>Sincronizzata · Tipo B</span>
+                    </strong>
+                    <span>Sincronizza libreria unificata e capitolo più alto letto (max) tra tutti i dispositivi.</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settingsData?.settings?.sync_manga_progress !== false}
+                    onChange={(e) => updateSettings.mutate({ sync_manga_progress: e.target.checked })}
+                  />
+                </label>
+
+                <label className={styles.toggleRow}>
+                  <div>
+                    <strong>
+                      Cosa sincronizzare · Cronologia &laquo;Continua a guardare&raquo;{' '}
+                      <span className={styles.scopePillB}>Sincronizzata · Tipo B</span>
+                    </strong>
+                    <span>Opzionale (spento di default per privacy): sincronizza anche le voci recenti della cronologia riproduzione.</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settingsData?.settings?.sync_watch_history)}
+                    onChange={(e) => updateSettings.mutate({ sync_watch_history: e.target.checked })}
+                  />
+                </label>
+
+                {!isDesktopPlatform ? (
+                  <label className={styles.toggleRow}>
+                    <div>
+                      <strong>
+                        Sincronizza solo con Wi-Fi <span className={styles.scopePillA}>Android · Tipo A</span>
+                      </strong>
+                      <span>Mette in coda nell&apos;outbox offline le modifiche sotto rete dati mobile e le invia appena torni sotto Wi-Fi.</span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settingsData?.settings?.sync_wifi_only)}
+                      onChange={(e) => updateSettings.mutate({ sync_wifi_only: e.target.checked })}
+                    />
+                  </label>
+                ) : null}
+              </div>
+
+              {/* Backup locale pre-merge */}
+              <div className={styles.sourcesList}>
+                <div className={styles.sourceRow}>
+                  <div className={styles.sourceInfo}>
+                    <strong>Ripristina da backup locale (pre-merge cloud)</strong>
+                    <span className={styles.helper}>
+                      {accountStatusQuery.data?.has_local_backup
+                        ? 'Backup bookmarks.before_cloud_merge.json presente su questo dispositivo.'
+                        : 'Il backup bookmarks.before_cloud_merge.json viene creato automaticamente prima del primo login cloud.'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="sc-btn-secondary"
+                    disabled={accBusy || !accountStatusQuery.data?.has_local_backup}
+                    onClick={async () => {
+                      setAccBusy(true);
+                      setAccFeedback(null);
+                      try {
+                        const res = await scenaClient.restoreBookmarksPreMergeBackup();
+                        queryClient.invalidateQueries({ queryKey: ['bookmarks'] });
+                        await accountStatusQuery.refetch();
+                        setAccFeedback({
+                          ok: true,
+                          text: `Ripristinati ${res.restored_count} bookmark dal backup locale pre-merge.`,
+                        });
+                      } catch (err) {
+                        setAccFeedback({
+                          ok: false,
+                          text: err instanceof Error ? err.message : 'Ripristino backup fallito.',
+                        });
+                      } finally {
+                        setAccBusy(false);
+                      }
+                    }}
+                  >
+                    <RotateCcw size={14} />
+                    <span>Ripristina da backup locale</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Eliminazione account con doppia conferma */}
+              {accountStatusQuery.data?.authenticated ? (
+                <div className={styles.sourceRow} style={{ borderColor: 'rgba(248, 113, 113, 0.35)' }}>
+                  <div className={styles.sourceInfo}>
+                    <strong className={styles.statusPillErr}>Elimina account cloud (cascade definitivo)</strong>
+                    <span className={styles.helper}>
+                      Cancella definitivamente l&apos;account e tutti i dati cloud collegati. L&apos;app continuerà a funzionare in modalità ospite.
+                    </span>
+                  </div>
+                  {accDeleteStep === 0 ? (
+                    <button
+                      type="button"
+                      className="sc-btn-secondary"
+                      onClick={() => setAccDeleteStep(1)}
+                    >
+                      <Trash2 size={14} />
+                      <span>Elimina account…</span>
+                    </button>
+                  ) : (
+                    <div className={styles.row}>
+                      <input
+                        type="text"
+                        className={styles.input}
+                        style={{ minWidth: 150 }}
+                        value={accDeletePhrase}
+                        onChange={(e) => setAccDeletePhrase(e.target.value)}
+                        placeholder="Scrivi ELIMINA per confermare"
+                      />
+                      <button
+                        type="button"
+                        className="sc-btn-primary"
+                        disabled={accBusy || accDeletePhrase.trim().toUpperCase() !== 'ELIMINA'}
+                        onClick={async () => {
+                          setAccBusy(true);
+                          setAccFeedback(null);
+                          try {
+                            const res = await scenaClient.deleteAccount(accDeletePhrase.trim());
+                            setAccDeleteStep(0);
+                            setAccDeletePhrase('');
+                            await accountStatusQuery.refetch();
+                            setAccFeedback({ ok: true, text: res.message || 'Account eliminato.' });
+                          } catch (err) {
+                            setAccFeedback({
+                              ok: false,
+                              text: err instanceof Error ? err.message : 'Eliminazione fallita.',
+                            });
+                          } finally {
+                            setAccBusy(false);
+                          }
+                        }}
+                      >
+                        Conferma eliminazione
+                      </button>
+                      <button
+                        type="button"
+                        className="sc-btn-secondary"
+                        onClick={() => {
+                          setAccDeleteStep(0);
+                          setAccDeletePhrase('');
+                        }}
+                      >
+                        Annulla
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : null}
+
+              {/* Avanzate: endpoint Supabase, polling, reset stato sync */}
+              <details className={styles.advancedBox} open={!accountStatusQuery.data?.configured}>
+                <summary className={styles.advancedSummary}>
+                  Avanzate (chiavi pubbliche Supabase, intervallo di polling e reset stato sync)
+                </summary>
+                <div className={styles.advancedBody}>
+                  <p className={styles.helper} style={{ margin: 0 }}>
+                    Inserisci l&apos;URL del tuo progetto Supabase Free e la sola chiave pubblica{' '}
+                    <code>anon / publishable</code> (<strong>MAI</strong> inserire <code>service_role</code>: viene bloccata automaticamente per sicurezza).
+                  </p>
+                  <div className={styles.row}>
+                    <input
+                      type="url"
+                      className={styles.input}
+                      value={sbUrlDraft}
+                      onChange={(e) => setSbUrlDraft(e.target.value)}
+                      placeholder="https://<project-ref>.supabase.co"
+                    />
+                    <input
+                      type="password"
+                      className={styles.input}
+                      value={sbAnonDraft}
+                      onChange={(e) => setSbAnonDraft(e.target.value)}
+                      placeholder="SUPABASE_ANON_KEY (eyJ... o sb_publishable_...)"
+                    />
+                    <button
+                      type="button"
+                      className="sc-btn-secondary"
+                      onClick={() =>
+                        updateSettings.mutate(
+                          { supabase_url: sbUrlDraft.trim(), supabase_anon_key: sbAnonDraft.trim() },
+                          {
+                            onSuccess: () => {
+                              void accountStatusQuery.refetch();
+                              setAccFeedback({ ok: true, text: 'Parametri Supabase salvati.' });
+                            },
+                          }
+                        )
+                      }
+                    >
+                      Salva endpoint
+                    </button>
+                  </div>
+
+                  <div className={styles.selectGrid}>
+                    <label className={styles.fieldBox}>
+                      <span>
+                        Intervallo di polling incrementale <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                      </span>
+                      <select
+                        className={styles.selectInput}
+                        value={settingsData?.settings?.sync_poll_interval_sec ?? 120}
+                        onChange={(e) =>
+                          updateSettings.mutate({ sync_poll_interval_sec: Number(e.target.value) })
+                        }
+                      >
+                        <option value={30}>Ogni 30 secondi</option>
+                        <option value={60}>Ogni 1 minuto</option>
+                        <option value={120}>Ogni 2 minuti (predefinito)</option>
+                        <option value={300}>Ogni 5 minuti</option>
+                        <option value={900}>Ogni 15 minuti</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className={styles.warningBanner}>
+                    <AlertTriangle size={15} />
+                    <span>
+                      &laquo;Reimposta stato di sync&raquo; svuota il cursore incrementale e la coda offline non ancora inviata, forzando un riallineamento completo al prossimo sync.
+                    </span>
+                    <button
+                      type="button"
+                      className="sc-btn-secondary"
+                      style={{ marginLeft: 'auto' }}
+                      onClick={async () => {
+                        await scenaClient.resetAccountSyncState();
+                        await accountStatusQuery.refetch();
+                        setAccFeedback({ ok: true, text: 'Stato di sync e cursore locale reimpostati.' });
+                      }}
+                    >
+                      Reimposta stato di sync
+                    </button>
+                  </div>
+                </div>
+              </details>
+            </section>
+          ) : null}
+
+          {activeSection === 'manga' ? (
+            <section className={`ft-card ${styles.section}`}>
+              <div className={styles.sectionHeaderRow}>
+                <div>
+                  <h2>Manga · Siti, Soglie di Lettura &amp; Tracking</h2>
+                  <p className={styles.hint}>
+                    Impostazioni predisposte per l&apos;App Manga globale (Comix.to, Asurascans.com, Mangaunion.com). Le preferenze Tipo B si sincronizzano già con l&apos;account.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="sc-btn-secondary"
+                  disabled={resetSettingsSection.isPending}
+                  onClick={() => {
+                    setSectionNotice('');
+                    resetSettingsSection.mutate('manga', {
+                      onSuccess: () => {
+                        setSectionNotice('Impostazioni Manga ripristinate ai valori predefiniti.');
+                      },
+                    });
+                  }}
+                >
+                  <RotateCcw size={14} />
+                  <span>Ripristina predefiniti</span>
+                </button>
+              </div>
+
+              {sectionNotice ? <p className={styles.notice}>{sectionNotice}</p> : null}
+
+              <div className={styles.toggleStack}>
+                {(['comix.to', 'asurascans.com', 'mangaunion.com'] as const).map((domain) => {
+                  const map = settingsData?.settings?.manga_enabled_sites || {
+                    'comix.to': true,
+                    'asurascans.com': true,
+                    'mangaunion.com': true,
+                  };
+                  return (
+                    <label key={domain} className={styles.toggleRow}>
+                      <div>
+                        <strong>
+                          Sito attivo: {domain} <span className={styles.scopePillB}>Sincronizzata · Tipo B</span>
+                        </strong>
+                        <span>Abilita {domain} nel selettore browser Manga con sessione cookie persistente dedicata.</span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={map[domain] !== false}
+                        onChange={(e) =>
+                          updateSettings.mutate({
+                            manga_enabled_sites: { ...map, [domain]: e.target.checked },
+                          })
+                        }
+                      />
+                    </label>
+                  );
+                })}
+
+                <label className={styles.toggleRow}>
+                  <div>
+                    <strong>
+                      Tracking automatico delle serie salvate <span className={styles.scopePillB}>Sincronizzata · Tipo B</span>
+                    </strong>
+                    <span>Aggiorna automaticamente il capitolo più alto letto (max) quando superi la soglia di lettura, oltre al pulsante manuale nella pillola flottante.</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settingsData?.settings?.manga_auto_track_saved !== false}
+                    onChange={(e) => updateSettings.mutate({ manga_auto_track_saved: e.target.checked })}
+                  />
+                </label>
+
+                <label className={styles.toggleRow}>
+                  <div>
+                    <strong>
+                      Blocco popup e pubblicità <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                    </strong>
+                    <span>Blocca redirect pubblicitari e popup invasivi nei siti manga senza alterare gli script del reader o Cloudflare.</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settingsData?.settings?.manga_adblock_enabled !== false}
+                    onChange={(e) => updateSettings.mutate({ manga_adblock_enabled: e.target.checked })}
+                  />
+                </label>
+
+                <label className={styles.toggleRow}>
+                  <div>
+                    <strong>
+                      Notifiche nuovi capitoli <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                    </strong>
+                    <span>Controlla uscite tramite API MangaUpdates / MangaDex senza mai effettuare scraping delle pagine protette da Cloudflare.</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settingsData?.settings?.manga_notify_new_chapters !== false}
+                    onChange={(e) => updateSettings.mutate({ manga_notify_new_chapters: e.target.checked })}
+                  />
+                </label>
+              </div>
+
+              <div className={styles.selectGrid}>
+                <label className={styles.fieldBox}>
+                  <span>
+                    Soglia di lettura · Ratio avanzamento <span className={styles.scopePillB}>Tipo B</span>
+                  </span>
+                  <select
+                    className={styles.selectInput}
+                    value={String(settingsData?.settings?.manga_read_scroll_ratio ?? 0.85)}
+                    onChange={(e) => updateSettings.mutate({ manga_read_scroll_ratio: Number(e.target.value) })}
+                  >
+                    <option value="0.75">75% del capitolo</option>
+                    <option value="0.85">85% del capitolo (predefinito)</option>
+                    <option value="0.90">90% del capitolo</option>
+                    <option value="0.95">95% del capitolo</option>
+                  </select>
+                </label>
+
+                <label className={styles.fieldBox}>
+                  <span>
+                    Soglia di lettura · Permanenza minima <span className={styles.scopePillB}>Tipo B</span>
+                  </span>
+                  <select
+                    className={styles.selectInput}
+                    value={settingsData?.settings?.manga_read_dwell_sec ?? 25}
+                    onChange={(e) => updateSettings.mutate({ manga_read_dwell_sec: Number(e.target.value) })}
+                  >
+                    <option value={15}>15 secondi</option>
+                    <option value={20}>20 secondi</option>
+                    <option value={25}>25 secondi (predefinito 20–30 s)</option>
+                    <option value={30}>30 secondi</option>
+                    <option value={45}>45 secondi</option>
+                  </select>
+                </label>
+
+                <label className={styles.fieldBox}>
+                  <span>
+                    Aggiungi in cronologia dopo <span className={styles.scopePillB}>Tipo B</span>
+                  </span>
+                  <select
+                    className={styles.selectInput}
+                    value={settingsData?.settings?.manga_history_delay_sec ?? 8}
+                    onChange={(e) => updateSettings.mutate({ manga_history_delay_sec: Number(e.target.value) })}
+                  >
+                    <option value={3}>3 secondi</option>
+                    <option value={8}>8 secondi (predefinito)</option>
+                    <option value={15}>15 secondi</option>
+                    <option value={30}>30 secondi</option>
+                  </select>
+                </label>
+
+                <label className={styles.fieldBox}>
+                  <span>
+                    Provider metadati (ordine di priorità) <span className={styles.scopePillB}>Tipo B</span>
+                  </span>
+                  <select
+                    className={styles.selectInput}
+                    value={(settingsData?.settings?.manga_metadata_providers || ['anilist', 'mangaupdates', 'mangadex']).join(',')}
+                    onChange={(e) =>
+                      updateSettings.mutate({ manga_metadata_providers: e.target.value.split(',') })
+                    }
+                  >
+                    <option value="anilist,mangaupdates,mangadex">AniList → MangaUpdates → MangaDex (predefinito)</option>
+                    <option value="mangaupdates,anilist,mangadex">MangaUpdates → AniList → MangaDex</option>
+                    <option value="mangadex,anilist,mangaupdates">MangaDex → AniList → MangaUpdates</option>
+                  </select>
+                </label>
+
+                <label className={styles.fieldBox}>
+                  <span>
+                    Frequenza controllo nuovi capitoli <span className={styles.scopePillA}>Tipo A</span>
+                  </span>
+                  <select
+                    className={styles.selectInput}
+                    value={settingsData?.settings?.manga_notify_interval_min ?? 60}
+                    disabled={settingsData?.settings?.manga_notify_new_chapters === false}
+                    onChange={(e) => updateSettings.mutate({ manga_notify_interval_min: Number(e.target.value) })}
+                  >
+                    <option value={30}>Ogni 30 minuti</option>
+                    <option value={60}>Ogni 1 ora (predefinito)</option>
+                    <option value={180}>Ogni 3 ore</option>
+                    <option value={360}>Ogni 6 ore</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className={styles.row}>
+                <input
+                  type="url"
+                  className={styles.input}
+                  value={mangaNewSiteUrl}
+                  onChange={(e) => setMangaNewSiteUrl(e.target.value)}
+                  placeholder="Aggiungi sito da URL (es. https://examplemanga.org — solo dati JSON, estrattore di fallback)…"
+                />
+                <button
+                  type="button"
+                  className="sc-btn-secondary"
+                  disabled={!mangaNewSiteUrl.trim()}
+                  onClick={() => {
+                    try {
+                      const u = new URL(mangaNewSiteUrl.trim());
+                      const host = u.hostname.replace(/^www\./, '').toLowerCase();
+                      const cur = Array.isArray(settingsData?.settings?.manga_custom_sites)
+                        ? settingsData!.settings.manga_custom_sites
+                        : [];
+                      if (!cur.some((s) => String(s.domain || '') === host)) {
+                        updateSettings.mutate({
+                          manga_custom_sites: [...cur, { domain: host, url: u.origin, extractor: 'generic_fallback' }],
+                        });
+                      }
+                      setMangaNewSiteUrl('');
+                      setSectionNotice(`Sito ${host} registrato in manga_custom_sites (soli dati JSON).`);
+                    } catch {
+                      setSectionNotice('Inserisci un URL valido (es. https://sitomanga.com).');
+                    }
+                  }}
+                >
+                  Aggiungi sito da URL
+                </button>
+              </div>
+
+              <div className={styles.sourcesList}>
+                <div className={styles.sourceRow}>
+                  <div className={styles.sourceInfo}>
+                    <strong>
+                      Cancella cookie e dati dei siti manga <span className={styles.scopePillA}>Sessione isolata · Tipo A</span>
+                    </strong>
+                    <span className={styles.helper}>
+                      La partizione WebView dei siti manga è isolata dal resto di SCENA: svuota solo i cookie dei siti manga senza toccare l&apos;account SCENA, YouTube o Twitch.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="sc-btn-secondary"
+                    onClick={() =>
+                      setSectionNotice('Partizione cookie manga predisposta e isolata (verrà attivata con il reader in Fase 3).')
+                    }
+                  >
+                    <Trash2 size={14} />
+                    <span>Cancella dati siti manga</span>
+                  </button>
+                </div>
+              </div>
+            </section>
+          ) : null}
+
           {activeSection === 'bookmarks' ? (
             <section className={`ft-card ${styles.section}`}>
               <div className={styles.sectionHeaderRow}>

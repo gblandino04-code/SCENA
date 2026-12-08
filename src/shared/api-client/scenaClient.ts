@@ -1,4 +1,5 @@
 import type {
+  IAccountSyncStatus,
   IAnimeCalendarResponse,
   IAnimeDetail,
   IAnimeEpisode,
@@ -181,6 +182,55 @@ class ScenaApiClient {
 
   public resetSettingsSection(section: string): Promise<ISettingsResponse & { section: string; reset_keys: string[] }> {
     return this.request<ISettingsResponse & { section: string; reset_keys: string[] }>('POST', '/api/v1/settings/reset-section', { section });
+  }
+
+  /* --- Account SCENA & Cloud Sync (Fase 2 — Supabase Free + RLS) --- */
+  public getAccountStatus(): Promise<IAccountSyncStatus> {
+    return this.request('GET', '/api/v1/account/status');
+  }
+
+  public registerAccount(email: string, password: string): Promise<IAccountSyncStatus> {
+    return this.request('POST', '/api/v1/account/register', { email, password });
+  }
+
+  public loginAccount(email: string, password: string): Promise<IAccountSyncStatus> {
+    return this.request('POST', '/api/v1/account/login', { email, password });
+  }
+
+  public requestPasswordRecoveryOtp(email: string): Promise<{ ok: true; message: string }> {
+    return this.request('POST', '/api/v1/account/recovery/request', { email });
+  }
+
+  public confirmPasswordRecoveryOtp(email: string, otpCode: string, newPassword: string): Promise<IAccountSyncStatus> {
+    return this.request('POST', '/api/v1/account/recovery/confirm', {
+      email,
+      otp_code: otpCode,
+      new_password: newPassword,
+    });
+  }
+
+  public changeAccountPassword(newPassword: string): Promise<{ ok: true; message: string }> {
+    return this.request('POST', '/api/v1/account/password/change', { new_password: newPassword });
+  }
+
+  public logoutAccount(allDevices = false): Promise<IAccountSyncStatus> {
+    return this.request('POST', '/api/v1/account/logout', { all_devices: allDevices });
+  }
+
+  public deleteAccount(confirmPhrase: string): Promise<IAccountSyncStatus> {
+    return this.request('POST', '/api/v1/account/delete', { confirm_phrase: confirmPhrase });
+  }
+
+  public syncAccountNow(wifi = true): Promise<IAccountSyncStatus> {
+    return this.request('POST', '/api/v1/account/sync/now', { manual: true, wifi });
+  }
+
+  public restoreBookmarksPreMergeBackup(): Promise<{ ok: true; restored_count: number; status: IAccountSyncStatus }> {
+    return this.request('POST', '/api/v1/account/sync/restore-backup', {});
+  }
+
+  public resetAccountSyncState(): Promise<IAccountSyncStatus> {
+    return this.request('POST', '/api/v1/account/sync/reset', {});
   }
 
   /* --- YouTube (Electron IPC su Desktop, Backend Python Innertube /api/v1/youtube/* su Android/Mobile) --- */
