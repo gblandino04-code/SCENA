@@ -4,7 +4,7 @@
   "description": "Live, VOD, Categorie, Chat IRC con emote 7TV/BTTV/FFZ, Clip Studio e stream HLS ad alta qualità.",
   "icon": "icon.png",
   "category": "live",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "min_core": "0.1.0",
   "watchparty_protocol": 1,
   "ui_page": "twitch",
@@ -23,5 +23,5 @@
     "pycryptodomex"
   ],
   "files": {},
-  "changelog": "Download automatico MPV con fallback GitHub no-API, pulizia binari corrotti e stabilità PiP/fullscreen."
+  "changelog": "Live status nei bookmarks via GQL+fallback, fit 16:9 Adatta/Riempi, profili Stabile/Bassa latenza, fix 404 locali e overlay controlli fullscreen."
 }
