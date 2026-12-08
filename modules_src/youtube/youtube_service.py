@@ -1120,16 +1120,42 @@ class YouTubeMobileService:
                 "has_more": bool(next_cont),
             }
 
-        # Se autenticato prova FEwhat_to_watch, poi fallback a FEtrending / ricerca popolare locale
+        # Se l'utente è autenticato, carica ESCLUSIVAMENTE la Home personalizzata (FEwhat_to_watch con retry autenticato):
+        # NON fare MAI fallback silenzioso alla Home generica anonima (FEtrending / ricerca) quando un account è collegato!
         vids: List[Dict[str, Any]] = []
         next_cont = ""
         if self._is_authenticated():
-            try:
-                data = self._innertube_post("browse", {"browseId": "FEwhat_to_watch"}, client_kind="WEB", use_auth=True)
-                vids, next_cont = _extract_videos_and_continuation(data)
-            except Exception:
-                vids = []
-        if not vids:
+            last_err = ""
+            for attempt in range(2):
+                try:
+                    data = self._innertube_post("browse", {"browseId": "FEwhat_to_watch"}, client_kind="WEB", use_auth=True)
+                    vids, next_cont = _extract_videos_and_continuation(data)
+                    if vids:
+                        break
+                except Exception as exc:
+                    last_err = str(exc)
+                    vids = []
+                    if attempt == 0:
+                        time.sleep(0.35)
+            if not vids:
+                return {
+                    "ok": False,
+                    "error_code": "YOUTUBE_AUTH_HOME_FAILED",
+                    "auth_required": True,
+                    "retryable": True,
+                    "tab": t,
+                    "region": st.get("region", "IT"),
+                    "videos": [],
+                    "posts": [],
+                    "continuation": "",
+                    "has_more": False,
+                    "message": (
+                        "Impossibile caricare la Home personalizzata del tuo account YouTube. "
+                        "Riprova tra un attimo o ricollega l'account dalle Impostazioni."
+                        + (f" ({last_err})" if last_err else "")
+                    ),
+                }
+        else:
             home_res = self.get_home(t)
             return {
                 "ok": True,

@@ -170,6 +170,40 @@ class TestFix5YouTubeAndroidAuth(unittest.TestCase):
         self.assertNotIn("99887766/FFEEDDCC", logs_blob)
         self.assertNotIn("privata.utente@gmail.com", logs_blob)
 
+    def test_logged_in_home_never_falls_back_to_anonymous_generic_feed(self):
+        """Se l'utente è loggato, un errore/vuoto su FEwhat_to_watch riprova autenticato e NON ricade MAI sulla home generica anonima."""
+        from backend.youtube_service import YouTubeMobileService
+
+        store_file = self.tmp_path / "yt_home_auth_store.json"
+        svc = YouTubeMobileService(store_path=store_file)
+        svc._is_authenticated = lambda: True  # type: ignore[method-assign]
+        anon_called = {"count": 0}
+        auth_attempts = {"count": 0}
+
+        def fake_get_home(tab: str = "videos"):
+            anon_called["count"] += 1
+            return {"ok": True, "tab": tab, "videos": [{"id": "GENERIC_ANON_VID"}], "posts": []}
+
+        def fake_post_fail(*args, **kwargs):
+            auth_attempts["count"] += 1
+            raise RuntimeError("transient network timeout")
+
+        svc.get_home = fake_get_home  # type: ignore[method-assign]
+        svc._innertube_post = fake_post_fail  # type: ignore[method-assign]
+
+        res = svc.get_recommended_home(tab="videos")
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error_code"], "YOUTUBE_AUTH_HOME_FAILED")
+        self.assertEqual(auth_attempts["count"], 2)  # 1o tentativo + 1 retry autenticato
+        self.assertEqual(anon_called["count"], 0)    # MAI fallback alla Home generica anonima!
+
+        # Solo se NON loggato usa la Home generica anonima
+        svc._is_authenticated = lambda: False  # type: ignore[method-assign]
+        res_guest = svc.get_recommended_home(tab="videos")
+        self.assertTrue(res_guest["ok"])
+        self.assertEqual(anon_called["count"], 1)
+        self.assertEqual(res_guest["videos"][0]["id"], "GENERIC_ANON_VID")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

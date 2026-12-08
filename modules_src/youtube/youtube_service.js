@@ -1681,6 +1681,7 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
       return runDiscoveryPage(pageNum, t);
     }
 
+    const isLoggedIn = hasCookieAuth(store) || hasOAuthAuth(store);
     const cookieStr = !_forceAnon && hasCookieAuth(store) ? String(store.auth.cookie).trim() : '';
 
     // Continuation reale di InnerTube / Browser Home FEwhat_to_watch
@@ -1725,11 +1726,22 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
             region: profile.region,
             videos: filtered.slice(0, 48),
             posts: [],
-            continuation: nextCont || 'page:2',
-            has_more: true,
+            continuation: nextCont || (isLoggedIn ? '' : 'page:2'),
+            has_more: isLoggedIn ? Boolean(nextCont) : true,
           };
         }
       } catch (_) {}
+      if (isLoggedIn) {
+        return {
+          ok: true,
+          tab: t,
+          region: profile.region,
+          videos: [],
+          posts: [],
+          continuation: '',
+          has_more: false,
+        };
+      }
       return runDiscoveryPage(2, t);
     }
 
@@ -1818,8 +1830,8 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
       } catch (_) {}
     }
 
-    // 4) Fallback standard youtubei.js (anonimo o se i passaggi sopra falliscono)
-    if (videos.length === 0) {
+    // 4) Fallback anonimo youtubei.js: CONSENTITO SOLO SE L'UTENTE NON HA UN ACCOUNT YOUTUBE LOGGATO!
+    if (videos.length === 0 && !isLoggedIn) {
       try {
         const resp = await yt.actions.execute('/browse', { browseId: 'FEwhat_to_watch' });
         const rawData = resp?.data || resp;
@@ -1852,7 +1864,7 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
       } catch (_) {}
     }
 
-    if (videos.length === 0) {
+    if (videos.length === 0 && !isLoggedIn) {
       try {
         const home = await yt.getHomeFeed();
         videos = extractVideosFromFeed(home);
@@ -1903,8 +1915,8 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
       } catch (_) {}
     }
 
-    // Usa la discovery sintetica SOLO se non siamo riusciti a caricare la Home reale (es. anonimo EU senza cookie/cronologia)
-    if (!gotRealPersonalizedHome && dedup.length < 12) {
+    // Usa la discovery sintetica generica SOLO se l'utente NON è loggato con un account YouTube!
+    if (!isLoggedIn && !gotRealPersonalizedHome && dedup.length < 12) {
       const disc = await runDiscoveryPage(1, t);
       for (const v of disc.videos || []) {
         if (!seen.has(v.id)) {
@@ -1915,10 +1927,24 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
       if (!nextCont) nextCont = 'page:2';
     }
 
-    if (dedup.length === 0 && !_forceAnon && hasCookieAuth(store)) {
-      return getRecommendedHome(tab, continuation, _retry, true);
+    // Se l'utente è loggato ma la Home personalizzata non è arrivata, MAI fare fallback anonimo:
+    // riprova 1 volta autenticato azzerando le cache client, poi segnala errore pulito.
+    if (isLoggedIn && (!gotRealPersonalizedHome || dedup.length === 0)) {
+      if (!_retry) {
+        browserHomeSessionCache.cookieHash = '';
+        resetInnertube();
+        return getRecommendedHome(tab, continuation, true, false);
+      }
+      return {
+        ok: false,
+        error_code: 'YOUTUBE_AUTH_HOME_FAILED',
+        auth_required: true,
+        retryable: true,
+        message: 'Impossibile caricare la Home personalizzata del tuo account YouTube. Riprova o ricollega l’account.',
+      };
     }
-    if (dedup.length === 0 && !_retry) {
+
+    if (!isLoggedIn && dedup.length === 0 && !_retry) {
       resetInnertube();
       return getRecommendedHome(tab, continuation, true, true);
     }
@@ -1929,10 +1955,26 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
       region: profile.region,
       videos: dedup.slice(0, 36),
       posts: [],
-      continuation: nextCont || 'page:2',
-      has_more: true,
+      continuation: nextCont || (isLoggedIn ? '' : 'page:2'),
+      has_more: isLoggedIn ? Boolean(nextCont) : true,
     };
   } catch (err) {
+    const storeNow = loadStore();
+    const stillLoggedIn = hasCookieAuth(storeNow) || hasOAuthAuth(storeNow);
+    if (stillLoggedIn) {
+      if (!_retry) {
+        browserHomeSessionCache.cookieHash = '';
+        resetInnertube();
+        return getRecommendedHome(tab, continuation, true, false);
+      }
+      return {
+        ok: false,
+        error_code: 'YOUTUBE_AUTH_HOME_FAILED',
+        auth_required: true,
+        retryable: true,
+        message: `Impossibile caricare la Home personalizzata del tuo account YouTube: ${err?.message || String(err)}`,
+      };
+    }
     if (!_forceAnon) return getRecommendedHome(tab, continuation, _retry, true);
     if (!_retry) {
       resetInnertube();
