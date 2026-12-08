@@ -1216,7 +1216,7 @@ export function SettingsPage() {
                 <div>
                   <h2>Manga · Siti, Soglie di Lettura &amp; Tracking</h2>
                   <p className={styles.hint}>
-                    Impostazioni predisposte per l&apos;App Manga globale (Comix.to, Asurascans.com, Mangaunion.com). Le preferenze Tipo B si sincronizzano già con l&apos;account.
+                    Gestisci siti manga (Comix.to, AsuraScans, MangaUnion e siti custom), soglie di lettura automatica, blocco popup e provider metadati. Le preferenze Tipo B si sincronizzano con l&apos;account.
                   </p>
                 </div>
                 <button
@@ -1443,9 +1443,21 @@ export function SettingsPage() {
                   <button
                     type="button"
                     className="sc-btn-secondary"
-                    onClick={() =>
-                      setSectionNotice('Partizione cookie manga predisposta e isolata (verrà attivata con il reader in Fase 3).')
-                    }
+                    onClick={async () => {
+                      try {
+                        if (window.scena?.manga?.clearData) {
+                          await window.scena.manga.clearData();
+                        } else {
+                          const cap = (window as unknown as {
+                            Capacitor?: { Plugins?: { ScenaBridge?: { clearMangaSiteData?: () => Promise<{ ok?: boolean }> } } };
+                          }).Capacitor?.Plugins?.ScenaBridge;
+                          if (cap?.clearMangaSiteData) await cap.clearMangaSiteData();
+                        }
+                        setSectionNotice('Cookie e cache della partizione isolata dei siti manga cancellati (account SCENA, YouTube e Twitch intatti).');
+                      } catch {
+                        setSectionNotice('Impossibile svuotare la cache dei siti manga.');
+                      }
+                    }}
                   >
                     <Trash2 size={14} />
                     <span>Cancella dati siti manga</span>

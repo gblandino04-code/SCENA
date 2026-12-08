@@ -30,6 +30,9 @@ import type {
   ISportMatchDetails,
   ISportStreamPlayback,
   ISkipSegmentsResponse,
+  IMangaChapterBookmark,
+  IMangaMetadataMatch,
+  IMangaOverviewResponse,
   IStoreOverview,
   ITwitchAdblockDiagnostics,
   ITwitchAuthStatus,
@@ -1341,6 +1344,58 @@ class ScenaApiClient {
 
   public resolveGenericModule(moduleId: string, mediaId: string): Promise<Record<string, unknown>> {
     return this.request('GET', `/api/v1/modules/${encodeURIComponent(moduleId)}/resolve?id=${encodeURIComponent(mediaId)}`);
+  }
+
+  /* --- App Manga (Fase 3) --- */
+  public getMangaOverview(): Promise<IMangaOverviewResponse> {
+    return this.request('GET', '/api/v1/manga/overview');
+  }
+
+  public getMangaTrackerScript(url: string): Promise<{ ok: true; script: string; resume_img_index: number; allowed_hosts: string[] }> {
+    return this.request('GET', `/api/v1/manga/tracker-script?url=${encodeURIComponent(url)}`);
+  }
+
+  public reportMangaEvent(payload: {
+    url: string;
+    title?: string;
+    img_index?: number;
+    total_imgs?: number;
+    ratio?: number;
+    dwell_sec?: number;
+    chapter_text?: string;
+  }): Promise<{ ok: true; history_recorded: boolean; chapter_marked_read: boolean; highest_updated: boolean; series_id: string; site_series_id: string }> {
+    return this.request('POST', '/api/v1/manga/event', payload);
+  }
+
+  public trackMangaSeries(payload: {
+    url?: string;
+    series_id?: string;
+    title?: string;
+    status?: string;
+    tracked?: boolean;
+  }): Promise<{ ok: true; series_id: string; tracked: boolean }> {
+    return this.request('POST', '/api/v1/manga/library', payload);
+  }
+
+  public saveMangaChapterBookmark(payload: {
+    url: string;
+    title?: string;
+    chapter_text?: string;
+    img_index?: number;
+  }): Promise<{ ok: true; bookmark: IMangaChapterBookmark }> {
+    return this.request('POST', '/api/v1/manga/bookmark', payload);
+  }
+
+  public removeMangaChapterBookmark(id: string): Promise<{ ok: true; removed: boolean; id: string }> {
+    return this.request('POST', '/api/v1/manga/bookmark/delete', { id });
+  }
+
+  public searchMangaCanonicalMetadata(query: string): Promise<{ ok: true; query: string; results: IMangaMetadataMatch[] }> {
+    return this.request('GET', `/api/v1/manga/metadata/search?q=${encodeURIComponent(query)}`);
+  }
+
+  public linkMangaSiteSeries(siteSeriesId: string, canonical: IMangaMetadataMatch): Promise<{ ok: true }> {
+    return this.request('POST', '/api/v1/manga/link', { site_series_id: siteSeriesId, canonical });
   }
 }
 

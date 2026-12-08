@@ -1335,6 +1335,130 @@ export interface IScenaElectronBridge {
   downloadCoreUpdate?: () => Promise<{ ok: boolean; state?: ICoreUpdateStatus; message?: string }>;
   installCoreUpdate?: () => Promise<{ ok: boolean; blockedByWatchParty?: boolean; message?: string }>;
   onCoreUpdateStatus?: (cb: (status: ICoreUpdateStatus) => void) => () => void;
+  manga?: {
+    open: (opts: {
+      url: string;
+      bounds?: { x: number; y: number; width: number; height: number };
+      adblockEnabled?: boolean;
+      allowedHosts?: string[];
+      adBlockDomains?: string[];
+    }) => Promise<{ ok: boolean; error?: string }>;
+    setBounds: (bounds: { x: number; y: number; width: number; height: number }) => Promise<{ ok: boolean }>;
+    navigate: (opts: { action: 'back' | 'forward' | 'reload' | 'load'; url?: string }) => Promise<{ ok: boolean }>;
+    close: () => Promise<{ ok: boolean }>;
+    clearData: () => Promise<{ ok: boolean; error?: string }>;
+    onState: (cb: (st: { url: string; title: string; canGoBack: boolean; canGoForward: boolean; loading: boolean }) => void) => () => void;
+    onEventAck: (cb: (ack: Record<string, unknown>) => void) => () => void;
+  };
+}
+
+/* --- App Manga (Fase 3) --- */
+export interface IMangaSiteEntry {
+  id: string;
+  domain: string;
+  name: string;
+  base_url: string;
+  hosts: string[];
+  description?: string;
+  ad_block_domains?: string[];
+  enabled: boolean;
+  custom?: boolean;
+}
+
+export interface IMangaSeries {
+  id: string;
+  title: string;
+  type: string;
+  cover_url: string;
+  mu_id?: string | null;
+  al_id?: string | null;
+  md_id?: string | null;
+  updated_at?: string;
+}
+
+export interface IMangaSiteSeries {
+  id: string;
+  series_id: string;
+  site_id: string;
+  slug: string;
+  url: string;
+  title?: string;
+}
+
+export interface IMangaProgress {
+  series_id: string;
+  site_series_id: string;
+  site_id: string;
+  url: string;
+  chapter_text: string;
+  chapter_num: number;
+  img_index: number;
+  ratio: number;
+  read_at: string;
+  updated_at: string;
+}
+
+export interface IMangaLibraryItem {
+  series: IMangaSeries;
+  library: { series_id: string; status: string; tracked: boolean; updated_at: string };
+  progress: IMangaProgress | null;
+  site_series: IMangaSiteSeries[];
+}
+
+export interface IMangaChapterBookmark {
+  id: string;
+  url: string;
+  site_id: string;
+  site_name: string;
+  series_id: string;
+  series_title: string;
+  chapter_text: string;
+  chapter_num: number;
+  img_index: number;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface IMangaHistoryEntry {
+  url: string;
+  site_id: string;
+  site_name: string;
+  series_id: string;
+  series_title: string;
+  chapter_text: string;
+  chapter_num: number;
+  img_index: number;
+  total_imgs?: number;
+  ratio: number;
+  visited_at: string;
+}
+
+export interface IMangaMetadataMatch {
+  provider: 'anilist' | 'mangaupdates' | 'mangadex' | string;
+  canonical_id: string;
+  mu_id?: string | null;
+  al_id?: string | null;
+  md_id?: string | null;
+  title: string;
+  type: string;
+  cover_url: string;
+  latest_chapter?: string | number | null;
+}
+
+export interface IMangaOverviewResponse {
+  ok: true;
+  sites: IMangaSiteEntry[];
+  library: IMangaLibraryItem[];
+  chapter_bookmarks: IMangaChapterBookmark[];
+  history: IMangaHistoryEntry[];
+  thresholds: {
+    read_scroll_ratio: number;
+    read_dwell_sec: number;
+    history_delay_sec: number;
+    auto_track_saved: boolean;
+    adblock_enabled: boolean;
+  };
 }
 
 declare global {

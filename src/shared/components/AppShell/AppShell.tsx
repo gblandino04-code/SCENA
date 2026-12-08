@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Bookmark,
+  BookOpen,
   CheckCircle2,
   ChevronRight,
   Download,
@@ -46,6 +47,7 @@ interface IAppShellProps {
 }
 
 const UTILITY_NAV = [
+  { to: '/manga', label: 'Manga', icon: BookOpen },
   { to: '/store', label: 'Store', icon: Store },
   { to: '/bookmarks', label: 'Bookmark', icon: Bookmark },
   { to: '/watch-party', label: 'WatchParty', icon: Users },
@@ -58,6 +60,7 @@ const SOURCE_LABELS: Record<string, string> = {
   sport: 'Sport',
   anime: 'Anime',
   movies_tv: 'Film & Serie TV',
+  manga: 'Manga',
 };
 
 function readHistoryIdx(): number {

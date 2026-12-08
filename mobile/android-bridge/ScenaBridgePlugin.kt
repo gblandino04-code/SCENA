@@ -1,10 +1,12 @@
 package com.scena.app
 
+import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -13,7 +15,19 @@ import android.os.Bundle
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.view.Gravity
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -277,6 +291,158 @@ class ScenaBridgePlugin : Plugin() {
             call.resolve(JSObject().put("ok", true).put("online", isOnline).put("wifi", isWifi))
         } catch (e: Exception) {
             call.resolve(JSObject().put("ok", true).put("online", true).put("wifi", true))
+        }
+    }
+
+    // =========================================================================
+    // App Manga (Fase 3) — Reader WebView nativo Android con origin allowlist
+    // =========================================================================
+    @PluginMethod
+    fun openMangaReader(call: PluginCall) {
+        val startUrl = call.getString("url") ?: ""
+        if (!startUrl.startsWith("http://") && !startUrl.startsWith("https://")) {
+            call.resolve(JSObject().put("ok", false).put("error", "URL non valido"))
+            return
+        }
+        val trackerScript = call.getString("trackerScript") ?: ""
+        val adblockEnabled = call.getBoolean("adblockEnabled", true) ?: true
+        val allowedHostsArr = call.getArray("allowedHosts")
+        val allowedHosts = mutableSetOf<String>()
+        if (allowedHostsArr != null) {
+            for (i in 0 until allowedHostsArr.length()) {
+                val h = allowedHostsArr.optString(i, "").lowercase().trim()
+                if (h.isNotEmpty()) allowedHosts.add(h)
+            }
+        }
+        val adDomains = setOf(
+            "doubleclick.net", "googlesyndication.com", "popads.net", "popcash.net",
+            "exoclick.com", "juicyads.com", "adsterra.com", "mgid.com", "taboola.com"
+        )
+
+        val act = activity
+        if (act == null) {
+            call.resolve(JSObject().put("ok", false).put("error", "Activity non disponibile"))
+            return
+        }
+
+        act.runOnUiThread {
+            try {
+                val dialog = Dialog(act, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+                val root = LinearLayout(act).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setBackgroundColor(Color.parseColor("#0D0F14"))
+                }
+
+                val toolbar = LinearLayout(act).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundColor(Color.parseColor("#141821"))
+                    setPadding(12, 10, 12, 10)
+                }
+
+                val webView = WebView(act)
+                val titleView = TextView(act).apply {
+                    text = "SCENA Manga"
+                    setTextColor(Color.WHITE)
+                    textSize = 14f
+                    maxLines = 1
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        setMargins(12, 0, 12, 0)
+                    }
+                }
+
+                fun makeBtn(label: String, onClick: () -> Unit): Button {
+                    return Button(act).apply {
+                        text = label
+                        textSize = 12f
+                        setTextColor(Color.WHITE)
+                        setBackgroundColor(Color.parseColor("#232938"))
+                        setPadding(18, 6, 18, 6)
+                        setOnClickListener { onClick() }
+                    }
+                }
+
+                toolbar.addView(makeBtn("←") { if (webView.canGoBack()) webView.goBack() })
+                toolbar.addView(makeBtn("↻") { webView.reload() })
+                toolbar.addView(titleView)
+                toolbar.addView(makeBtn("★ Salva") {
+                    val u = webView.url ?: startUrl
+                    val t = webView.title ?: ""
+                    notifyListeners("mangaBookmarkRequest", JSObject().put("url", u).put("title", t))
+                })
+                toolbar.addView(makeBtn("✕") { dialog.dismiss() })
+
+                webView.settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    setSupportMultipleWindows(false)
+                    builtInZoomControls = true
+                    displayZoomControls = false
+                }
+                webView.addJavascriptInterface(object {
+                    @JavascriptInterface
+                    fun reportProgress(payloadJson: String) {
+                        act.runOnUiThread {
+                            val curHost = try { Uri.parse(webView.url ?: "").host?.lowercase() ?: "" } catch (_: Exception) { "" }
+                            val allowed = allowedHosts.isEmpty() || allowedHosts.any { curHost == it || curHost.endsWith(".$it") }
+                            if (allowed) {
+                                notifyListeners("mangaReaderEvent", JSObject().put("payload", payloadJson))
+                            }
+                        }
+                    }
+                }, "ScenaMangaAndroid")
+
+                webView.webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                        if (adblockEnabled && request != null) {
+                            val h = request.url?.host?.lowercase() ?: ""
+                            if (adDomains.any { h == it || h.endsWith(".$it") }) {
+                                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                            }
+                        }
+                        return super.shouldInterceptRequest(view, request)
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        titleView.text = view?.title?.ifBlank { url ?: "SCENA Manga" } ?: "SCENA Manga"
+                        if (trackerScript.isNotBlank() && view != null) {
+                            view.evaluateJavascript(trackerScript, null)
+                        }
+                    }
+                }
+
+                root.addView(toolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                root.addView(webView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+                dialog.setContentView(root)
+                dialog.setOnDismissListener {
+                    try { webView.destroy() } catch (_: Exception) { }
+                    notifyListeners("mangaReaderClosed", JSObject().put("ok", true))
+                }
+                dialog.show()
+                webView.loadUrl(startUrl)
+                call.resolve(JSObject().put("ok", true))
+            } catch (e: Exception) {
+                call.resolve(JSObject().put("ok", false).put("error", e.message ?: "Errore apertura reader"))
+            }
+        }
+    }
+
+    @PluginMethod
+    fun clearMangaSiteData(call: PluginCall) {
+        val act = activity
+        if (act == null) {
+            call.resolve(JSObject().put("ok", true))
+            return
+        }
+        act.runOnUiThread {
+            try {
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+                call.resolve(JSObject().put("ok", true))
+            } catch (e: Exception) {
+                call.resolve(JSObject().put("ok", false).put("error", e.message ?: "Errore"))
+            }
         }
     }
 }

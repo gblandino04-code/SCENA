@@ -275,8 +275,10 @@ class AccountSyncManager:
         bookmark_manager: Any,
         data_dir: Optional[Path] = None,
         http_session: Optional[requests.Session] = None,
+        manga_service: Optional[Any] = None,
     ) -> None:
         self._bm = bookmark_manager
+        self._manga = manga_service
         self._dir = Path(data_dir) if data_dir is not None else DATA_DIR
         self._lock = threading.RLock()
         self._token_store = SecureTokenStore(storage_dir=self._dir)
@@ -943,6 +945,13 @@ class AccountSyncManager:
                     self._outbox.pop("__user_prefs__", None)
                     self._save_outbox_locked()
 
+            # 4) Sync Manga (Fase 3) se abilitato (`sync_manga_progress`)
+            if self._manga is not None and bool(cfg.get("sync_manga_progress", True)):
+                try:
+                    self._sync_manga_tables(base_url, headers, uid)
+                except Exception:
+                    pass
+
             now_int = int(time.time())
             with self._lock:
                 if max_cursor:
@@ -992,6 +1001,84 @@ class AccountSyncManager:
             if safe_patch:
                 apply_settings_patch(cfg, safe_patch)
                 save_local_config(cfg)
+
+    def _sync_manga_tables(self, base_url: str, headers: Dict[str, str], uid: str) -> None:
+        if self._manga is None:
+            return
+        # Pull tabelle Manga dell'utente (RLS auth.uid() = user_id su manga_library e manga_progress)
+        r_lib = self._http.get(f"{base_url}/rest/v1/manga_library?user_id=eq.{urllib.parse.quote(uid)}", headers=headers, timeout=10.0)
+        r_prog = self._http.get(f"{base_url}/rest/v1/manga_progress?user_id=eq.{urllib.parse.quote(uid)}", headers=headers, timeout=10.0)
+        r_ser = self._http.get(f"{base_url}/rest/v1/manga_series", headers=headers, timeout=10.0)
+        r_ss = self._http.get(f"{base_url}/rest/v1/manga_site_series", headers=headers, timeout=10.0)
+
+        rem_lib = r_lib.json() if (r_lib.status_code == 200 and r_lib.content) else []
+        rem_prog = r_prog.json() if (r_prog.status_code == 200 and r_prog.content) else []
+        rem_ser = r_ser.json() if (r_ser.status_code == 200 and r_ser.content) else []
+        rem_ss = r_ss.json() if (r_ss.status_code == 200 and r_ss.content) else []
+
+        self._manga.merge_remote_sync(
+            remote_series=rem_ser if isinstance(rem_ser, list) else [],
+            remote_site_series=rem_ss if isinstance(rem_ss, list) else [],
+            remote_library=rem_lib if isinstance(rem_lib, list) else [],
+            remote_progress=rem_prog if isinstance(rem_prog, list) else [],
+        )
+
+        # Push stato fuso (upsert con merge-duplicates)
+        exp = self._manga.export_sync_payload()
+        upsert_hdrs = {**headers, "Prefer": "resolution=merge-duplicates"}
+        if exp["series"]:
+            rows_s = [
+                {
+                    "id": str(s["id"]),
+                    "title": str(s.get("title") or ""),
+                    "type": str(s.get("type") or "manga"),
+                    "cover_url": str(s.get("cover_url") or ""),
+                    "mu_id": s.get("mu_id"),
+                    "al_id": s.get("al_id"),
+                    "md_id": s.get("md_id"),
+                }
+                for s in exp["series"]
+            ]
+            self._http.post(f"{base_url}/rest/v1/manga_series?on_conflict=id", json=rows_s, headers=upsert_hdrs, timeout=12.0)
+        if exp["site_series"]:
+            rows_ss = [
+                {
+                    "id": str(ss["id"]),
+                    "series_id": str(ss["series_id"]),
+                    "site_id": str(ss.get("site_id") or ""),
+                    "slug": str(ss.get("slug") or ""),
+                    "url": str(ss.get("url") or ""),
+                }
+                for ss in exp["site_series"]
+            ]
+            self._http.post(f"{base_url}/rest/v1/manga_site_series?on_conflict=id", json=rows_ss, headers=upsert_hdrs, timeout=12.0)
+        if exp["library"]:
+            rows_l = [
+                {
+                    "user_id": uid,
+                    "series_id": str(lb["series_id"]),
+                    "status": str(lb.get("status") or "reading"),
+                    "deleted_at": lb.get("deleted_at"),
+                }
+                for lb in exp["library"]
+            ]
+            self._http.post(f"{base_url}/rest/v1/manga_library?on_conflict=user_id,series_id", json=rows_l, headers=upsert_hdrs, timeout=12.0)
+        if exp["progress"]:
+            rows_p = [
+                {
+                    "user_id": uid,
+                    "series_id": str(pr["series_id"]),
+                    "site_series_id": str(pr.get("site_series_id") or ""),
+                    "chapter_text": str(pr.get("chapter_text") or ""),
+                    "chapter_num": float(pr.get("chapter_num") or 0.0),
+                    "img_index": int(pr.get("img_index") or 0),
+                    "ratio": float(pr.get("ratio") or 0.0),
+                    "read_at": str(pr.get("read_at") or format_utc_iso()),
+                    "deleted_at": pr.get("deleted_at"),
+                }
+                for pr in exp["progress"]
+            ]
+            self._http.post(f"{base_url}/rest/v1/manga_progress?on_conflict=user_id,series_id", json=rows_p, headers=upsert_hdrs, timeout=12.0)
 
     def start_background_poller(self) -> None:
         if self._poll_thread and self._poll_thread.is_alive():

@@ -101,6 +101,23 @@ contextBridge.exposeInMainWorld('scena', {
     ipcRenderer.on('scena:core-update-status', listener);
     return () => ipcRenderer.removeListener('scena:core-update-status', listener);
   },
+  manga: {
+    open: (opts) => ipcRenderer.invoke('scena:manga-open', opts),
+    setBounds: (bounds) => ipcRenderer.invoke('scena:manga-bounds', bounds),
+    navigate: (opts) => ipcRenderer.invoke('scena:manga-nav', opts),
+    close: () => ipcRenderer.invoke('scena:manga-close'),
+    clearData: () => ipcRenderer.invoke('scena:manga-clear-data'),
+    onState: (callback) => {
+      const listener = (_ev, payload) => callback(payload);
+      ipcRenderer.on('scena:manga-state', listener);
+      return () => ipcRenderer.removeListener('scena:manga-state', listener);
+    },
+    onEventAck: (callback) => {
+      const listener = (_ev, payload) => callback(payload);
+      ipcRenderer.on('scena:manga-event-ack', listener);
+      return () => ipcRenderer.removeListener('scena:manga-event-ack', listener);
+    },
+  },
 });
 
 contextBridge.exposeInMainWorld('scenaSpike', {

@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "sites": [
+    {
+      "id": "comix",
+      "domain": "comix.to",
+      "name": "Comix.to",
+      "base_url": "https://comix.to",
+      "hosts": ["comix.to", "www.comix.to"],
+      "description": "Catalogo manga, manhwa e manhua ad alta velocità con reader verticale.",
+      "series_url_regex": "/(?:title|manga|comic|series)/([^/?#]+)",
+      "chapter_url_regex": "/(?:title|manga|comic|series)/([^/?#]+)/(?:[^/?#]*?(?:ch(?:apter)?[-_.]?))?(\\d+(?:[.-]\\d+)?|extra|special|prologue)",
+      "reader_img_selectors": ["main img", ".reader img", ".chapter-images img", "img[data-src]", "img"],
+      "ad_block_domains": ["doubleclick.net", "googlesyndication.com", "popads.net", "popcash.net", "exoclick.com", "juicyads.com", "adsterra.com", "onclickalgo.com", "tsyndicate.com"]
+    },
+    {
+      "id": "asurascans",
+      "domain": "asurascans.com",
+      "name": "AsuraScans",
+      "base_url": "https://asuracomic.net",
+      "hosts": ["asurascans.com", "www.asurascans.com", "asuracomic.net", "www.asuracomic.net"],
+      "description": "Manhwa e webtoon action/fantasy tradotti da Asura Scans.",
+      "series_url_regex": "/series/([^/?#]+)",
+      "chapter_url_regex": "/series/([^/?#]+)/chapter/(\\d+(?:[.-]\\d+)?|extra|special|prologue)",
+      "reader_img_selectors": ["img[alt*='chapter' i]", "div.w-full img", "main img", "img"],
+      "ad_block_domains": ["doubleclick.net", "googlesyndication.com", "popads.net", "popcash.net", "exoclick.com", "adsterra.com", "mgid.com", "taboola.com"]
+    },
+    {
+      "id": "mangaunion",
+      "domain": "mangaunion.com",
+      "name": "MangaUnion",
+      "base_url": "https://mangaunion.com",
+      "hosts": ["mangaunion.com", "www.mangaunion.com"],
+      "description": "Manga, manhwa e manhua multi-genere con capitoli aggiornati.",
+      "series_url_regex": "/(?:manga|series|comic)/([^/?#]+)",
+      "chapter_url_regex": "/(?:manga|series|comic)/([^/?#]+)/(?:chapter[-_.]?|ch[-_.]?)(\\d+(?:[.-]\\d+)?|extra|special|prologue)",
+      "reader_img_selectors": [".reading-content img", ".chapter-content img", "main img", "img"],
+      "ad_block_domains": ["doubleclick.net", "googlesyndication.com", "popads.net", "popcash.net", "exoclick.com", "adsterra.com", "propellerads.com"]
+    }
+  ]
+}

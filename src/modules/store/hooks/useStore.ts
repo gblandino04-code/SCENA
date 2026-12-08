@@ -13,6 +13,7 @@ export const BUILTIN_APP_ICONS: Record<string, string> = {
   sport: './app-icons/sport.png',
   anime: './app-icons/anime.png',
   movies_tv: './app-icons/movies_tv.png',
+  manga: './app-icons/manga.png',
 };
 
 export function resolveModuleRoute(mod: { id: string; ui_page?: string }): string {
@@ -22,6 +23,7 @@ export function resolveModuleRoute(mod: { id: string; ui_page?: string }): strin
   if (ui === 'sport') return '/sport';
   if (ui === 'anime') return '/anime';
   if (ui === 'movies_tv') return '/movies-tv';
+  if (ui === 'manga') return '/manga';
   return `/app/${encodeURIComponent(mod.id)}`;
 }
 

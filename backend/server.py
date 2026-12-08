@@ -20,6 +20,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from .account_sync import AccountSyncError, AccountSyncManager
+from .manga_service import MangaService, build_injected_tracker_script, load_manga_sites_registry
 from .bookmarks import BookmarkManager
 from .cast_manager import CastManager
 from .config import (
@@ -311,7 +312,9 @@ class ScenaBackendServer:
             lambda: self.module_manager.get_adapter("anime"),
             twitch_client=lambda: self.module_manager.get_adapter("twitch"),
         )
-        self.account_sync = AccountSyncManager(self.bookmarks)
+        self.manga_service = MangaService()
+        self.account_sync = AccountSyncManager(self.bookmarks, manga_service=self.manga_service)
+        self.manga_service.set_sync_listener(lambda: self.account_sync._schedule_debounced_sync())
         self.bookmarks.set_sync_listener(
             lambda op, item: (
                 self.account_sync.enqueue_bookmark_tombstone(item)
@@ -1030,6 +1033,38 @@ class ScenaBackendServer:
                     # --- Account & Cloud Sync (Fase 2) ---
                     if path == "/api/v1/account/status":
                         self._send_json(200, app.account_sync.get_status())
+                        return
+
+                    # --- App Manga (Fase 3) ---
+                    if path == "/api/v1/manga/overview":
+                        self._send_json(200, app.manga_service.get_overview())
+                        return
+
+                    if path == "/api/v1/manga/resume":
+                        u = (qs.get("url") or [""])[0]
+                        self._send_json(200, app.manga_service.get_resume_position(u))
+                        return
+
+                    if path == "/api/v1/manga/metadata/search":
+                        q = (qs.get("q") or [""])[0]
+                        self._send_json(200, app.manga_service.search_canonical_metadata(q))
+                        return
+
+                    if path == "/api/v1/manga/tracker-script":
+                        u = (qs.get("url") or [""])[0]
+                        resume_pos = app.manga_service.get_resume_position(u) if u else {"img_index": 0}
+                        sites = load_manga_sites_registry()
+                        allowed_hosts = [h for s in sites for h in (s.get("hosts") or [])]
+                        script_js = build_injected_tracker_script(
+                            resume_img_index=int(resume_pos.get("img_index") or 0),
+                            allowed_hosts=allowed_hosts,
+                        )
+                        self._send_json(200, {
+                            "ok": True,
+                            "script": script_js,
+                            "resume_img_index": int(resume_pos.get("img_index") or 0),
+                            "allowed_hosts": allowed_hosts,
+                        })
                         return
 
                     # --- Sport (VAZN + logos_clean.zip + ITALIA + match details) ---
@@ -2135,6 +2170,65 @@ class ScenaBackendServer:
                                 return
                         except AccountSyncError as exc:
                             self._send_json(400, api_error(exc.code, exc.message, retryable=exc.retryable))
+                            return
+
+                    # --- App Manga (Fase 3) ---
+                    if path.startswith("/api/v1/manga/"):
+                        try:
+                            if path == "/api/v1/manga/event":
+                                self._send_json(
+                                    200,
+                                    app.manga_service.record_reader_event(
+                                        url=str(body.get("url") or ""),
+                                        title=str(body.get("title") or ""),
+                                        img_index=int(body.get("img_index") or 0),
+                                        total_imgs=int(body.get("total_imgs") or 0),
+                                        ratio=float(body.get("ratio") or 0.0),
+                                        dwell_sec=int(body.get("dwell_sec") or 0),
+                                        chapter_text_override=str(body.get("chapter_text") or ""),
+                                    ),
+                                )
+                                return
+                            if path == "/api/v1/manga/library":
+                                self._send_json(
+                                    200,
+                                    app.manga_service.track_series(
+                                        url=str(body.get("url") or ""),
+                                        series_id=str(body.get("series_id") or ""),
+                                        title=str(body.get("title") or ""),
+                                        status=str(body.get("status") or "reading"),
+                                        tracked=bool(body.get("tracked", True)),
+                                    ),
+                                )
+                                return
+                            if path == "/api/v1/manga/bookmark":
+                                self._send_json(
+                                    200,
+                                    app.manga_service.save_chapter_bookmark(
+                                        url=str(body.get("url") or ""),
+                                        title=str(body.get("title") or ""),
+                                        chapter_text=str(body.get("chapter_text") or ""),
+                                        img_index=int(body.get("img_index") or 0),
+                                    ),
+                                )
+                                return
+                            if path == "/api/v1/manga/bookmark/delete":
+                                self._send_json(
+                                    200,
+                                    app.manga_service.remove_chapter_bookmark(str(body.get("id") or "")),
+                                )
+                                return
+                            if path == "/api/v1/manga/link":
+                                self._send_json(
+                                    200,
+                                    app.manga_service.link_site_series_to_canonical(
+                                        str(body.get("site_series_id") or ""),
+                                        body.get("canonical") if isinstance(body.get("canonical"), dict) else {},
+                                    ),
+                                )
+                                return
+                        except ValueError as exc:
+                            self._send_json(400, api_error("MANGA_INVALID_REQUEST", str(exc), retryable=False))
                             return
 
                     # --- WatchParty ---

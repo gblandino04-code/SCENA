@@ -5,7 +5,7 @@
  * - Instrada i flussi YouTube (HLS, MP4 e split adaptive) tramite proxy locale con supporto Range
  */
 
-const { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, Notification, screen, session, shell } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, Notification, screen, session, shell, WebContentsView } = require('electron');
 const { spawn, spawnSync } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -3457,6 +3457,262 @@ if (gotTheLock) {
     });
   });
 }
+
+// =============================================================================
+// App Manga (Fase 3) — Browser isolato (WebContentsView partition persist:scena-manga)
+// =============================================================================
+let mangaView = null;
+let mangaViewAttached = false;
+let mangaAllowedHosts = new Set(['comix.to', 'www.comix.to', 'asurascans.com', 'www.asurascans.com', 'asuracomic.net', 'www.asuracomic.net', 'mangaunion.com', 'www.mangaunion.com']);
+let mangaAdBlockDomains = new Set(['doubleclick.net', 'googlesyndication.com', 'popads.net', 'popcash.net', 'exoclick.com', 'juicyads.com', 'adsterra.com', 'onclickalgo.com', 'tsyndicate.com', 'mgid.com', 'taboola.com', 'propellerads.com']);
+let mangaAdblockEnabled = true;
+let mangaSessionHooked = false;
+
+function isHostInSet(host, setObj) {
+  const h = String(host || '').toLowerCase().trim();
+  if (!h) return false;
+  for (const item of setObj) {
+    if (h === item || h.endsWith('.' + item)) return true;
+  }
+  return false;
+}
+
+function sendMangaStateToRenderer() {
+  if (!mainWindow || mainWindow.isDestroyed() || !mangaView) return;
+  try {
+    const wc = mangaView.webContents;
+    if (!wc || wc.isDestroyed()) return;
+    mainWindow.webContents.send('scena:manga-state', {
+      url: wc.getURL() || '',
+      title: wc.getTitle() || '',
+      canGoBack: wc.navigationHistory ? wc.navigationHistory.canGoBack() : wc.canGoBack(),
+      canGoForward: wc.navigationHistory ? wc.navigationHistory.canGoForward() : wc.canGoForward(),
+      loading: wc.isLoading(),
+    });
+  } catch (_) { }
+}
+
+function fetchBackendJsonLocal(method, apiPath, bodyObj = null) {
+  return new Promise((resolve) => {
+    if (!backendPort) return resolve(null);
+    const payload = bodyObj ? Buffer.from(JSON.stringify(bodyObj), 'utf-8') : null;
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: backendPort,
+        path: apiPath,
+        method,
+        headers: {
+          'X-Scena-Token': BACKEND_TOKEN,
+          ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': payload.length } : {}),
+        },
+        timeout: 6000,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          try {
+            resolve(JSON.parse(Buffer.concat(chunks).toString('utf-8')));
+          } catch (_) {
+            resolve(null);
+          }
+        });
+      }
+    );
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => {
+      try { req.destroy(); } catch (_) { }
+      resolve(null);
+    });
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+async function injectMangaTrackerForCurrentPage() {
+  if (!mangaView) return;
+  const wc = mangaView.webContents;
+  if (!wc || wc.isDestroyed()) return;
+  const curUrl = wc.getURL() || '';
+  if (!curUrl.startsWith('http://') && !curUrl.startsWith('https://')) return;
+  try {
+    const host = new URL(curUrl).hostname.toLowerCase();
+    if (mangaAllowedHosts.size > 0 && !isHostInSet(host, mangaAllowedHosts)) return;
+  } catch (_) {
+    return;
+  }
+  const resp = await fetchBackendJsonLocal('GET', `/api/v1/manga/tracker-script?url=${encodeURIComponent(curUrl)}`);
+  if (resp && resp.ok && typeof resp.script === 'string' && resp.script.length > 0) {
+    try {
+      await wc.executeJavaScript(resp.script, true);
+    } catch (_) { }
+  }
+}
+
+function ensureMangaView() {
+  if (!mainWindow || mainWindow.isDestroyed()) return null;
+  const mangaSess = session.fromPartition('persist:scena-manga');
+  if (!mangaSessionHooked) {
+    mangaSessionHooked = true;
+    try {
+      mangaSess.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => {
+        if (mangaAdblockEnabled) {
+          try {
+            const h = new URL(details.url).hostname.toLowerCase();
+            if (isHostInSet(h, mangaAdBlockDomains)) {
+              return callback({ cancel: true });
+            }
+          } catch (_) { }
+        }
+        return callback({});
+      });
+    } catch (_) { }
+  }
+
+  if (!mangaView) {
+    mangaView = new WebContentsView({
+      webPreferences: {
+        partition: 'persist:scena-manga',
+        preload: path.join(__dirname, 'mangaPreload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    const wc = mangaView.webContents;
+    wc.setWindowOpenHandler(({ url }) => {
+      // Blocca popup pubblicitari; se è sullo stesso dominio consentito, apri nella stessa vista
+      try {
+        const h = new URL(url).hostname.toLowerCase();
+        if (isHostInSet(h, mangaAllowedHosts)) {
+          wc.loadURL(url).catch(() => { });
+        }
+      } catch (_) { }
+      return { action: 'deny' };
+    });
+    wc.on('did-start-loading', sendMangaStateToRenderer);
+    wc.on('did-stop-loading', sendMangaStateToRenderer);
+    wc.on('did-navigate', sendMangaStateToRenderer);
+    wc.on('did-navigate-in-page', () => {
+      sendMangaStateToRenderer();
+      injectMangaTrackerForCurrentPage().catch(() => { });
+    });
+    wc.on('page-title-updated', sendMangaStateToRenderer);
+    wc.on('did-finish-load', () => {
+      sendMangaStateToRenderer();
+      injectMangaTrackerForCurrentPage().catch(() => { });
+    });
+  }
+  if (!mangaViewAttached) {
+    try {
+      mainWindow.contentView.addChildView(mangaView);
+      mangaViewAttached = true;
+    } catch (_) { }
+  }
+  return mangaView;
+}
+
+ipcMain.handle('scena:manga-open', async (_ev, opts = {}) => {
+  const url = String(opts.url || '').trim();
+  if (!url.startsWith('http://') && !url.startsWith('https://')) {
+    return { ok: false, error: 'URL non valido' };
+  }
+  if (typeof opts.adblockEnabled === 'boolean') mangaAdblockEnabled = opts.adblockEnabled;
+  if (Array.isArray(opts.allowedHosts) && opts.allowedHosts.length > 0) {
+    mangaAllowedHosts = new Set(opts.allowedHosts.map((h) => String(h || '').toLowerCase()).filter(Boolean));
+  }
+  if (Array.isArray(opts.adBlockDomains) && opts.adBlockDomains.length > 0) {
+    for (const d of opts.adBlockDomains) {
+      const cd = String(d || '').toLowerCase().trim();
+      if (cd) mangaAdBlockDomains.add(cd);
+    }
+  }
+  const view = ensureMangaView();
+  if (!view) return { ok: false, error: 'Finestra principale non pronta' };
+  if (opts.bounds && typeof opts.bounds === 'object') {
+    const b = opts.bounds;
+    view.setBounds({
+      x: Math.max(0, Math.round(Number(b.x) || 0)),
+      y: Math.max(0, Math.round(Number(b.y) || 0)),
+      width: Math.max(100, Math.round(Number(b.width) || 800)),
+      height: Math.max(100, Math.round(Number(b.height) || 600)),
+    });
+  }
+  try {
+    await view.webContents.loadURL(url);
+  } catch (_) { }
+  sendMangaStateToRenderer();
+  return { ok: true };
+});
+
+ipcMain.handle('scena:manga-bounds', (_ev, bounds = {}) => {
+  if (!mangaView || !mangaViewAttached) return { ok: false };
+  try {
+    mangaView.setBounds({
+      x: Math.max(0, Math.round(Number(bounds.x) || 0)),
+      y: Math.max(0, Math.round(Number(bounds.y) || 0)),
+      width: Math.max(0, Math.round(Number(bounds.width) || 0)),
+      height: Math.max(0, Math.round(Number(bounds.height) || 0)),
+    });
+    return { ok: true };
+  } catch (_) {
+    return { ok: false };
+  }
+});
+
+ipcMain.handle('scena:manga-nav', async (_ev, opts = {}) => {
+  if (!mangaView) return { ok: false };
+  const wc = mangaView.webContents;
+  const action = String(opts.action || '');
+  try {
+    if (action === 'back') wc.goBack();
+    else if (action === 'forward') wc.goForward();
+    else if (action === 'reload') wc.reload();
+    else if (action === 'load' && opts.url) await wc.loadURL(String(opts.url));
+    sendMangaStateToRenderer();
+    return { ok: true };
+  } catch (_) {
+    return { ok: false };
+  }
+});
+
+ipcMain.handle('scena:manga-close', () => {
+  if (mangaView && mangaViewAttached && mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.contentView.removeChildView(mangaView);
+    } catch (_) { }
+    mangaViewAttached = false;
+  }
+  return { ok: true };
+});
+
+ipcMain.handle('scena:manga-clear-data', async () => {
+  try {
+    const mangaSess = session.fromPartition('persist:scena-manga');
+    await mangaSess.clearStorageData();
+    await mangaSess.clearCache();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+});
+
+ipcMain.on('scena:manga-reader-event', async (ev, payloadStr) => {
+  try {
+    const senderUrl = ev.sender?.getURL?.() || '';
+    const senderHost = senderUrl ? new URL(senderUrl).hostname.toLowerCase() : '';
+    if (mangaAllowedHosts.size > 0 && !isHostInSet(senderHost, mangaAllowedHosts)) {
+      return; // Origin non in allowlist -> ignorato!
+    }
+    const parsed = JSON.parse(String(payloadStr || '{}'));
+    if (!parsed || typeof parsed !== 'object' || !parsed.url) return;
+    const ack = await fetchBackendJsonLocal('POST', '/api/v1/manga/event', parsed);
+    if (ack && ack.ok && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('scena:manga-event-ack', ack);
+    }
+  } catch (_) { }
+});
 
 app.on('before-quit', () => {
   if (backgroundExitTimer) {
