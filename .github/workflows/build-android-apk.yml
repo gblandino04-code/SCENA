@@ -34,6 +34,34 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Setup Gradle Cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure Google Maven Central Mirror (prevent HTTP 429 on GitHub runners)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat << 'EOF' > ~/.gradle/init.d/maven-central-mirror.gradle
+          def GOOGLE_MAVEN_CENTRAL = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+          def configureMirror = { RepositoryHandler repos ->
+              repos.all { ArtifactRepository repo ->
+                  if (repo instanceof MavenArtifactRepository) {
+                      def u = repo.url.toString()
+                      if (u.startsWith("https://repo.maven.apache.org/maven2") || u.startsWith("https://repo1.maven.org/maven2")) {
+                          repo.url = GOOGLE_MAVEN_CENTRAL
+                      }
+                  }
+              }
+          }
+          gradle.beforeSettings { settings ->
+              configureMirror(settings.buildscript.repositories)
+              configureMirror(settings.pluginManagement.repositories)
+          }
+          gradle.allprojects { project ->
+              configureMirror(project.buildscript.repositories)
+              configureMirror(project.repositories)
+          }
+          EOF
+
       - name: Setup Python 3.12
         uses: actions/setup-python@v5
         with:
@@ -58,12 +86,10 @@ jobs:
 
       - name: Build Debug APK
         working-directory: android
-        run: ./gradlew assembleDebug
+        run: ./gradlew assembleDebug --no-daemon --max-workers=2 -Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.repository.max.tentatives=6
 
       - name: Upload SCENA Android APK
         uses: actions/upload-artifact@v4
         with:
           name: SCENA-Android-APK
           path: android/app/build/outputs/apk/debug/*.apk
-
-

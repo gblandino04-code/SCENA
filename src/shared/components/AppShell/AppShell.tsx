@@ -47,7 +47,6 @@ interface IAppShellProps {
 }
 
 const UTILITY_NAV = [
-  { to: '/manga', label: 'Manga', icon: BookOpen },
   { to: '/store', label: 'Store', icon: Store },
   { to: '/bookmarks', label: 'Bookmark', icon: Bookmark },
   { to: '/watch-party', label: 'WatchParty', icon: Users },
@@ -82,7 +81,28 @@ export function AppShell({
   onInstallCoreUpdate,
   onInstallModuleUpdate,
 }: IAppShellProps) {
-  const installedApps = storeOverview?.installed || [];
+  const installedApps = useMemo(() => {
+    const list = [...(storeOverview?.installed || [])];
+    if (!list.some((m) => m.id === 'manga')) {
+      list.push({
+        id: 'manga',
+        name: 'Manga',
+        description: 'Manga, manhwa e manhua da browser isolato con tracking e sync.',
+        icon: 'icon.png',
+        category: 'manga',
+        version: '1.0.0',
+        min_core: '0.1.0',
+        watchparty_protocol: 1,
+        ui_page: 'manga',
+        permissions: ['network', 'local_storage'],
+        dependencies: [],
+        changelog: 'App Manga globale con Comix.to, AsuraScans e MangaUnion.',
+        installed: true,
+        previous_versions: [],
+      });
+    }
+    return list;
+  }, [storeOverview?.installed]);
   const moduleUpdates = storeOverview?.updates || [];
   const storeBadgeCount = storeOverview?.badge_count || 0;
   const wpConnected = Boolean(watchPartyState?.connected);
@@ -326,7 +346,9 @@ export function AppShell({
               ? 'anime'
               : location.pathname.startsWith('/movies-tv')
                 ? 'movies_tv'
-                : '';
+                : location.pathname.startsWith('/manga')
+                  ? 'manga'
+                  : '';
 
     return {
       sourceId: sectionModuleId,
@@ -811,6 +833,14 @@ export function AppShell({
           >
             <Home size={19} strokeWidth={1.85} />
             <span>Home</span>
+          </NavLink>
+          <NavLink
+            to="/manga"
+            className={({ isActive }) => `sc-mobile-tab ${isActive ? 'sc-mobile-tab-active' : ''}`}
+            style={isWpGuest ? { pointerEvents: 'none', opacity: 0.38 } : undefined}
+          >
+            <BookOpen size={19} strokeWidth={1.85} />
+            <span>Manga</span>
           </NavLink>
           {UTILITY_NAV.map((item) => {
             const Icon = item.icon;

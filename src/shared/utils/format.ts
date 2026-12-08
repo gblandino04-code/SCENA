@@ -37,6 +37,8 @@ export function getSourceLabel(source: ScenaSource): string {
       return 'Anime';
     case 'movies_tv':
       return 'Film & Serie TV';
+    case 'manga':
+      return 'Manga';
     default: {
       const s = String(source || '').trim();
       if (!s) return 'App';
@@ -67,6 +69,7 @@ export function getSectionPathByLocation(pathname: string, search = ''): string 
   if (pathname.startsWith('/sport')) return '/sport';
   if (pathname.startsWith('/anime')) return '/anime';
   if (pathname.startsWith('/movies-tv')) return '/movies-tv';
+  if (pathname.startsWith('/manga')) return '/manga';
   if (pathname.startsWith('/bookmarks')) return '/bookmarks';
   if (pathname.startsWith('/watch-party')) return '/watch-party';
   if (pathname.startsWith('/settings')) return '/settings';
@@ -82,6 +85,7 @@ export function getSectionLabelByPath(pathname: string, search = ''): string {
   if (sec === '/sport') return 'Sport';
   if (sec === '/anime') return 'Anime';
   if (sec === '/movies-tv') return 'Film & Serie TV';
+  if (sec === '/manga') return 'Manga';
   if (sec === '/bookmarks') return 'Bookmark';
   if (sec === '/watch-party') return 'WatchParty';
   if (sec === '/settings') return 'Impostazioni';
@@ -96,6 +100,7 @@ export function getSearchPlaceholderByPath(pathname: string, search = ''): strin
   if (sec === '/sport') return 'Filtra squadre, leghe o eventi…';
   if (sec === '/anime') return 'Cerca anime su AnimeUnion…';
   if (sec === '/movies-tv') return 'Cerca film e serie TV…';
+  if (sec === '/manga') return 'Scegli un sito manga o apri la tua libreria…';
   if (sec === '/bookmarks') return 'Filtra nei tuoi Bookmark…';
   return 'Cerca in SCENA (apre YouTube)…';
 }

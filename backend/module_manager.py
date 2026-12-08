@@ -55,7 +55,7 @@ _RE_MOD_ID = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
 _RE_SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 _RE_SHA256 = re.compile(r"^[a-fA-F0-9]{64}$")
 
-ALLOWED_CATEGORIES = frozenset(("video", "live", "sport", "anime", "movies_tv", "other"))
+ALLOWED_CATEGORIES = frozenset(("video", "live", "sport", "anime", "movies_tv", "manga", "other"))
 ALLOWED_PERMISSIONS = frozenset((
     "network",
     "proxy_hls",
@@ -64,7 +64,7 @@ ALLOWED_PERMISSIONS = frozenset((
     "ipc_main",
     "watch_party",
 ))
-ALLOWED_UI_PAGES = frozenset(("generic", "youtube", "twitch", "sport", "anime", "movies_tv"))
+ALLOWED_UI_PAGES = frozenset(("generic", "youtube", "twitch", "sport", "anime", "movies_tv", "manga"))
 
 # Librerie Python e runtime condivisi garantiti nel Core di SCENA
 CORE_SHARED_DEPS = frozenset((

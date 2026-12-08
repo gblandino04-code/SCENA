@@ -52,6 +52,13 @@ def patch_root_gradle() -> None:
     if not fp.is_file():
         raise RuntimeError(f"Non trovato: {fp}. Esegui prima `npx cap add android`.")
     txt = fp.read_text(encoding="utf-8")
+    # Prepend Google's official Maven Central mirror to avoid HTTP 429 Too Many Requests on CI runners
+    mirror_url = "https://maven-central.storage-download.googleapis.com/maven2/"
+    if mirror_url not in txt:
+        txt = txt.replace(
+            "mavenCentral()",
+            f"maven {{ url '{mirror_url}' }}\n        mavenCentral()",
+        )
     txt = re.sub(
         r"com\.android\.tools\.build:gradle:[^'\"]+",
         "com.android.tools.build:gradle:8.7.3",
@@ -70,7 +77,20 @@ def patch_root_gradle() -> None:
             1,
         )
     fp.write_text(txt, encoding="utf-8")
-    print(f"OK {fp} -> AGP 8.7.3 + Kotlin 2.0.21 + Chaquopy 16.0.0")
+    print(f"OK {fp} -> AGP 8.7.3 + Kotlin 2.0.21 + Chaquopy 16.0.0 + Google Maven Central Mirror")
+
+    gp = ANDROID_DIR / "gradle.properties"
+    gp_txt = gp.read_text(encoding="utf-8") if gp.is_file() else ""
+    if "org.gradle.internal.repository.max.tentatives" not in gp_txt:
+        gp_txt = gp_txt.rstrip() + (
+            "\n\n# HTTP retry & timeout resilience against transient Maven 429/5xx\n"
+            "systemProp.org.gradle.internal.http.connectionTimeout=120000\n"
+            "systemProp.org.gradle.internal.http.socketTimeout=120000\n"
+            "systemProp.org.gradle.internal.repository.max.tentatives=6\n"
+            "systemProp.org.gradle.internal.repository.initial.backoff=2000\n"
+        )
+        gp.write_text(gp_txt, encoding="utf-8")
+        print(f"OK {gp} -> HTTP retry & timeout properties")
 
 
 def patch_app_gradle() -> None:
