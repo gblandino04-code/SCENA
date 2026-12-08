@@ -11,6 +11,9 @@ hiddenimports = [
     "backend.server",
     "backend.config",
     "backend.bookmarks",
+    "backend.account_sync",
+    "backend.secure_token_store",
+    "backend.manga_service",
     "backend.cast_manager",
     "backend.firestick_cast",
     "backend.watch_party",
@@ -64,6 +67,9 @@ for pkg in ("Cryptodome", "cryptography", "requests", "urllib3", "PIL"):
         pass
 
 datas = []
+build_defaults_file = ROOT / "backend" / "build_defaults.json"
+if build_defaults_file.is_file():
+    datas.append((str(build_defaults_file), "backend"))
 binaries = []
 
 for pkg in ("certifi", "tzdata"):

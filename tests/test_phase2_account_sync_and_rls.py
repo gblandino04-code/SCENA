@@ -356,7 +356,12 @@ class TestPhase2AccountSyncAndRLS(unittest.TestCase):
         self.assertFalse(enc_file.is_file())
 
     def test_2_service_role_key_hard_block_and_sql_rls_audit(self) -> None:
+        from backend.account_sync import load_build_supabase_defaults
+        def_url, def_key = load_build_supabase_defaults()
+        self.assertTrue(def_url.startswith("https://"))
+        self.assertTrue(def_key.startswith("sb_publishable_") or def_key.startswith("eyJ"))
         # Allowed public keys
+        assert_not_service_role_key(def_key)
         assert_not_service_role_key(self.anon_jwt)
         assert_not_service_role_key("sb_publishable_abc123")
         # Blocked secret/service_role keys

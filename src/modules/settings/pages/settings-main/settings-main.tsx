@@ -582,7 +582,9 @@ export function SettingsPage() {
                 <div>
                   <h2>Account SCENA &amp; Cloud Sync</h2>
                   <p className={styles.hint}>
-                    Sincronizza Bookmarks e preferenze tra Windows e Android tramite Supabase Free. La modalità ospite resta sempre attiva senza obbligo di account.
+                    Sincronizza Bookmarks, Manga e preferenze tra Windows e Android. La modalità ospite resta sempre attiva senza obbligo di account.
+                    <br />
+                    <strong>I dati dell&apos;account sono salvati sul server dell&apos;amministratore di SCENA.</strong>
                   </p>
                 </div>
                 <button
@@ -1120,15 +1122,15 @@ export function SettingsPage() {
                 </div>
               ) : null}
 
-              {/* Avanzate: endpoint Supabase, polling, reset stato sync */}
-              <details className={styles.advancedBox} open={!accountStatusQuery.data?.configured}>
+              {/* Avanzate: endpoint Supabase (override opzionale per test/migrazione), polling, reset stato sync */}
+              <details className={styles.advancedBox} open={accountStatusQuery.data ? !accountStatusQuery.data.configured : false}>
                 <summary className={styles.advancedSummary}>
-                  Avanzate (chiavi pubbliche Supabase, intervallo di polling e reset stato sync)
+                  Avanzate (override endpoint Supabase per test/migrazione, polling e reset stato sync)
                 </summary>
                 <div className={styles.advancedBody}>
                   <p className={styles.helper} style={{ margin: 0 }}>
-                    Inserisci l&apos;URL del tuo progetto Supabase Free e la sola chiave pubblica{' '}
-                    <code>anon / publishable</code> (<strong>MAI</strong> inserire <code>service_role</code>: viene bloccata automaticamente per sicurezza).
+                    Il server predefinito è già incorporato nella build. Lascia vuoti i campi per usare quello predefinito, oppure inserisci un URL e una chiave pubblica{' '}
+                    <code>anon / publishable</code> per sovrascriverlo (<strong>MAI</strong> inserire <code>service_role</code>: viene bloccata automaticamente).
                   </p>
                   <div className={styles.row}>
                     <input
@@ -1136,14 +1138,14 @@ export function SettingsPage() {
                       className={styles.input}
                       value={sbUrlDraft}
                       onChange={(e) => setSbUrlDraft(e.target.value)}
-                      placeholder="https://<project-ref>.supabase.co"
+                      placeholder="Predefinito di build attivo (opzionale: https://<project>.supabase.co)"
                     />
                     <input
                       type="password"
                       className={styles.input}
                       value={sbAnonDraft}
                       onChange={(e) => setSbAnonDraft(e.target.value)}
-                      placeholder="SUPABASE_ANON_KEY (eyJ... o sb_publishable_...)"
+                      placeholder="Predefinito di build attivo (opzionale: sb_publishable_... / anon)"
                     />
                     <button
                       type="button"

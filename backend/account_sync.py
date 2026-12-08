@@ -60,6 +60,26 @@ class AccountSyncError(RuntimeError):
         self.retryable = retryable
 
 
+def load_build_supabase_defaults() -> Tuple[str, str]:
+    """Carica SUPABASE_URL e SUPABASE_ANON_KEY predefiniti dal file di config di build (backend/build_defaults.json).
+    Applica sempre la guardia anti-service_role anche sui valori predefiniti."""
+    cfg_path = Path(__file__).resolve().parent / "build_defaults.json"
+    if not cfg_path.is_file():
+        return "", ""
+    try:
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return "", ""
+        url = str(raw.get("supabase_url") or "").strip().rstrip("/")
+        anon_key = str(raw.get("supabase_anon_key") or "").strip()
+        assert_not_service_role_key(anon_key)
+        return url, anon_key
+    except AccountSyncError:
+        raise
+    except Exception:
+        return "", ""
+
+
 def assert_not_service_role_key(api_key: str) -> None:
     """Impedisce tassativamente l'uso accidentale di una chiave service_role o secret nell'app client."""
     k = str(api_key or "").strip()
@@ -308,8 +328,9 @@ class AccountSyncManager:
 
     def _supabase_endpoints(self) -> Tuple[str, str]:
         cfg = load_local_config()
-        url = str(os.environ.get("SCENA_SUPABASE_URL") or cfg.get("supabase_url") or "").strip().rstrip("/")
-        anon_key = str(os.environ.get("SCENA_SUPABASE_ANON_KEY") or cfg.get("supabase_anon_key") or "").strip()
+        def_url, def_key = load_build_supabase_defaults()
+        url = str(os.environ.get("SCENA_SUPABASE_URL") or cfg.get("supabase_url") or def_url or "").strip().rstrip("/")
+        anon_key = str(os.environ.get("SCENA_SUPABASE_ANON_KEY") or cfg.get("supabase_anon_key") or def_key or "").strip()
         assert_not_service_role_key(anon_key)
         return url, anon_key
 
