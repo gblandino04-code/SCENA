@@ -506,14 +506,20 @@ class ModuleManager:
         if not zp.is_file():
             raise ModuleError("FILE_NOT_FOUND", f"Archivio modulo non trovato: {zp}")
 
-        zip_bytes = zp.read_bytes()
-        actual_sha = hashlib.sha256(zip_bytes).hexdigest()
+        actual_sha = sha256_file(zp)
+        actual_size = zp.stat().st_size
         if expected_sha256 and actual_sha.lower() != expected_sha256.strip().lower():
-            raise ModuleError("HASH_MISMATCH", "SHA256 dell'archivio .zip non valido (file corrotto o alterato).")
+            exp_short = expected_sha256.strip().lower()[:12]
+            raise ModuleError(
+                "HASH_MISMATCH",
+                f"SHA256 dell'archivio .zip non valido (file corrotto o non allineato alla release). "
+                f"Atteso {exp_short}..., ottenuto {actual_sha[:12]}... ({actual_size} byte).",
+            )
 
         if require_signature:
             if not sig_b64:
                 raise ModuleError("INVALID_SIGNATURE", "Firma Ed25519 mancante per l'installazione del modulo.")
+            zip_bytes = zp.read_bytes()
             if not verify_ed25519_sig(zip_bytes, sig_b64, self.catalog_pubkey_b64):
                 raise ModuleError("INVALID_SIGNATURE", "Firma Ed25519 dell'archivio .zip non valida.")
 
@@ -625,10 +631,58 @@ class ModuleManager:
         if parsed.scheme == "file":
             local_p = Path(urllib.request.url2pathname(parsed.path))
             return local_p.read_bytes()
-        r = self._http.get(u, timeout=timeout)
+        r = self._http.get(u, timeout=(10.0, timeout), headers={"Accept-Encoding": "identity"})
         if r.status_code != 200:
             raise ModuleError("NETWORK_ERROR", f"HTTP {r.status_code} su {u}")
         return r.content
+
+    def _download_url_to_file(
+        self,
+        url: str,
+        dest_path: Path,
+        expected_size: int = 0,
+        read_timeout: float = 120.0,
+        retries: int = 3,
+    ) -> int:
+        u = self._validate_remote_url(url)
+        parsed = urllib.parse.urlsplit(u)
+        if parsed.scheme == "file":
+            local_p = Path(urllib.request.url2pathname(parsed.path))
+            shutil.copyfile(local_p, dest_path)
+            return dest_path.stat().st_size
+
+        last_exc: Optional[Exception] = None
+        for attempt in range(1, max(1, retries) + 1):
+            try:
+                with self._http.get(
+                    u,
+                    stream=True,
+                    timeout=(15.0, read_timeout),
+                    headers={"Accept-Encoding": "identity"},
+                ) as r:
+                    if r.status_code != 200:
+                        raise ModuleError("NETWORK_ERROR", f"HTTP {r.status_code} su {u}")
+                    hdr_len_raw = r.headers.get("Content-Length")
+                    hdr_len = int(hdr_len_raw) if (hdr_len_raw and hdr_len_raw.isdigit()) else 0
+                    written = 0
+                    with dest_path.open("wb") as fh:
+                        for chunk in r.iter_content(chunk_size=262144):
+                            if chunk:
+                                fh.write(chunk)
+                                written += len(chunk)
+                    if hdr_len > 0 and written != hdr_len:
+                        raise ModuleError("INCOMPLETE_DOWNLOAD", f"Download troncato ({written}/{hdr_len} byte).")
+                    if expected_size > 0 and written != expected_size and attempt < retries:
+                        raise ModuleError("SIZE_MISMATCH", f"Dimensione scaricata ({written} B) diversa dal catalogo ({expected_size} B).")
+                    return written
+            except Exception as exc:
+                last_exc = exc
+                if attempt < retries:
+                    time.sleep(min(4.0, float(attempt)))
+                    continue
+        if isinstance(last_exc, ModuleError):
+            raise last_exc
+        raise ModuleError("NETWORK_ERROR", f"Download fallito da {u}: {last_exc}")
 
     def fetch_catalog(self, catalog_url: str = "", force: bool = False) -> Dict[str, Any]:
         with self._lock:
@@ -684,12 +738,12 @@ class ModuleManager:
             raise ModuleError("INVALID_CATALOG", f"SHA256 mancante nel catalogo per '{mid}'.")
         min_ver = str(entry.get("min_version") or entry.get("version") or "").strip()
 
-        raw_zip = self._read_url_bytes(url, timeout=60.0)
+        expected_size = int(entry.get("size") or 0)
         fd, tmp_name = tempfile.mkstemp(prefix=f"scena_{mid}_", suffix=".zip")
         os.close(fd)
         tmp_zip = Path(tmp_name)
         try:
-            tmp_zip.write_bytes(raw_zip)
+            self._download_url_to_file(url, tmp_zip, expected_size=expected_size, read_timeout=120.0, retries=3)
             # L'autenticità è garantita dalla firma Ed25519 su index.json + SHA256 esatto dello zip elencato
             return self.install_from_zip(
                 tmp_zip,

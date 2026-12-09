@@ -95,6 +95,17 @@ def cmd_keygen(out_dir: Path, write_pubkey: bool = False, force: bool = False) -
     return {"private_key": str(priv_path), "public_key_file": str(pub_path), "public_key_b64": pub_b64}
 
 
+FIXED_ZIP_DATE = (2025, 1, 1, 0, 0, 0)
+
+
+def _write_deterministic_zip_entry(zf: zipfile.ZipFile, src_file: Path, arcname: str, compress_type: int) -> None:
+    zi = zipfile.ZipInfo(filename=arcname, date_time=FIXED_ZIP_DATE)
+    zi.compress_type = compress_type
+    zi.external_attr = 0o644 << 16
+    with src_file.open("rb") as src_f, zf.open(zi, "w") as dst_f:
+        shutil.copyfileobj(src_f, dst_f, length=262144)
+
+
 def _pack_logos_zip(logos_src: Path, dest_zip: Path) -> int:
     count = 0
     with zipfile.ZipFile(dest_zip, "w", compression=zipfile.ZIP_STORED) as zf:
@@ -102,7 +113,7 @@ def _pack_logos_zip(logos_src: Path, dest_zip: Path) -> int:
             if not p.is_file():
                 continue
             rel = p.relative_to(logos_src).as_posix()
-            zf.write(p, arcname=rel)
+            _write_deterministic_zip_entry(zf, p, rel, zipfile.ZIP_STORED)
             count += 1
     return count
 
@@ -182,7 +193,7 @@ def pack_module(
                 rel = fp.relative_to(tmp_stage).as_posix()
                 # Non ricomprimere archivi già compressi o zip di PNG
                 comp = zipfile.ZIP_STORED if rel.endswith(".zip") else zipfile.ZIP_DEFLATED
-                zf.write(fp, arcname=rel, compress_type=comp)
+                _write_deterministic_zip_entry(zf, fp, rel, comp)
 
         archive_sha = sha256_file(zip_path)
         archive_size = zip_path.stat().st_size

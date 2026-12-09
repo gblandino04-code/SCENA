@@ -873,20 +873,29 @@ export function PlayerPage() {
     }
   }, [effectiveUrl, useYouTubeIframe, youtubeEmbedSrc]);
 
-  const bumpHud = useCallback(() => {
-    setHudVisible(true);
-    if (hudTimerRef.current !== null) {
-      window.clearTimeout(hudTimerRef.current);
-      hudTimerRef.current = null;
-    }
-    if (controlsHideDelayMs > 0) {
-      hudTimerRef.current = window.setTimeout(() => {
-        if (!hudHoveringControlsRef.current) {
-          setHudVisible(false);
-        }
-      }, controlsHideDelayMs);
-    }
-  }, [controlsHideDelayMs]);
+  const bumpHud = useCallback(
+    (delayOverrideMs?: number) => {
+      setHudVisible(true);
+      if (hudTimerRef.current !== null) {
+        window.clearTimeout(hudTimerRef.current);
+        hudTimerRef.current = null;
+      }
+      const effectiveDelay =
+        typeof delayOverrideMs === 'number' && delayOverrideMs > 0
+          ? delayOverrideMs
+          : isFullscreen
+            ? 3000
+            : controlsHideDelayMs;
+      if (effectiveDelay > 0) {
+        hudTimerRef.current = window.setTimeout(() => {
+          if (!hudHoveringControlsRef.current) {
+            setHudVisible(false);
+          }
+        }, effectiveDelay);
+      }
+    },
+    [controlsHideDelayMs, isFullscreen]
+  );
 
   const sendYtBridgeCommand = useCallback(
     (payload: {
@@ -2091,6 +2100,27 @@ export function PlayerPage() {
       videoEl.pause();
     }
   }, [bumpHud, isPlaying, isWpGuest, mpvEmbeddedActive, snapToLiveEdge, streamQuery.data?.isLive, useYouTubeIframe, sendYtBridgeCommand, wpState?.connected, wpState?.is_leader]);
+
+  const handleVideoStageClick = useCallback(() => {
+    if (isMiniMode) return;
+    if (isFullscreen) {
+      if (hudVisible) {
+        if (hudTimerRef.current !== null) {
+          window.clearTimeout(hudTimerRef.current);
+          hudTimerRef.current = null;
+        }
+        hudHoveringControlsRef.current = false;
+        setHudVisible(false);
+      } else {
+        hudHoveringControlsRef.current = false;
+        bumpHud(3000);
+      }
+      return;
+    }
+    if (!isWpGuest) {
+      handleTogglePlay();
+    }
+  }, [bumpHud, handleTogglePlay, hudVisible, isFullscreen, isMiniMode, isWpGuest]);
 
   const handleSeekRelative = useCallback(
     (deltaSec: number) => {
@@ -3604,7 +3634,14 @@ export function PlayerPage() {
 
   return (
     <div className={rootClassName} style={miniInlineStyle}>
-      {!isMiniMode ? <WatchPartyBar state={wpState} /> : null}
+      {!isMiniMode ? (
+        <WatchPartyBar
+          state={wpState}
+          chatOpen={showWpChat}
+          unreadCount={wpUnreadCount}
+          onToggleChat={() => setShowWpChat((v) => !v)}
+        />
+      ) : null}
 
       {streamQuery.error && !isMiniMode ? (
         apiErr?.code === 'DOMAIN_UNREACHABLE' ? (
@@ -3655,8 +3692,7 @@ export function PlayerPage() {
                 }
               : undefined
           }
-          onMouseMove={!isMiniMode ? bumpHud : undefined}
-          onMouseEnter={!isMiniMode ? bumpHud : undefined}
+          onPointerMove={(e) => { if (!isMiniMode && e.pointerType === 'mouse') bumpHud(); }}
         >
           <div
             className={styles.playerColumn}
@@ -3693,8 +3729,7 @@ export function PlayerPage() {
                     }
                   : undefined
               }
-              onMouseMove={!isMiniMode ? bumpHud : undefined}
-              onMouseEnter={!isMiniMode ? bumpHud : undefined}
+              onPointerMove={(e) => { if (!isMiniMode && e.pointerType === 'mouse') bumpHud(); }}
               onMouseLeave={() => {
                 if (!isMiniMode && !isFullscreen) setHudVisible(true);
               }}
@@ -3737,7 +3772,7 @@ export function PlayerPage() {
                     ref={videoRef}
                     className={styles.video}
                     playsInline
-                    onClick={isMiniMode || isWpGuest ? undefined : handleTogglePlay}
+                    onClick={isMiniMode ? undefined : handleVideoStageClick}
                     onDoubleClick={isMiniMode ? undefined : handleToggleFullscreen}
                   />
                   <audio ref={audioRef} className={styles.hiddenAudio} />
@@ -4249,6 +4284,9 @@ export function PlayerPage() {
               <div
                 ref={twixyDeckRef}
                 className={`${styles.twixyDeck} ${hideFsControls || useNativeMpvFsOverlay ? styles.controlsBarHidden : ''}`}
+                onPointerDown={() => {
+                  if (isFullscreen) bumpHud(3000);
+                }}
                 onMouseEnter={() => {
                   hudHoveringControlsRef.current = true;
                   setHudVisible(true);
@@ -4416,23 +4454,6 @@ export function PlayerPage() {
                         <span>{clipCreating ? 'Esporto…' : 'Clip'}</span>
                       </button>
                     ) : null}
-
-                    <button
-                      type="button"
-                      className={`${styles.twixyTextBtn} ${wpState?.connected || (showTwitchChat && twitchSidebarTab === 'party') ? styles.twixyBtnAccent : ''}`}
-                      onClick={() => {
-                        if (showTwitchChat && twitchSidebarTab === 'party') {
-                          setTwitchSidebarTab('chat');
-                        } else {
-                          setShowTwitchChat(true);
-                          setTwitchSidebarTab('party');
-                        }
-                      }}
-                      title="Watch Party — Apri pannello stanza e chat privata"
-                    >
-                      <Users size={14} />
-                      <span>{wpState?.connected ? `Watch Party (${wpState.peers.length})` : 'Watch Party'}</span>
-                    </button>
                   </div>
 
                   <div className={styles.twixyGroupRight}>
@@ -4521,6 +4542,9 @@ export function PlayerPage() {
             ) : !isMiniMode ? (
               <div
                 className={`${styles.controlsBar} ${hideFsControls ? styles.controlsBarHidden : ''}`}
+                onPointerDown={() => {
+                  if (isFullscreen) bumpHud(3000);
+                }}
                 onMouseEnter={() => {
                   hudHoveringControlsRef.current = true;
                   setHudVisible(true);
@@ -4681,19 +4705,6 @@ export function PlayerPage() {
                         />
                       </>
                     ) : null}
-
-                    {originalContentShareUrl ? (
-                      <button
-                        type="button"
-                        className={`${styles.ctrlBtn} ${shareCopied ? styles.ctrlBtnActive : ''}`}
-                        onClick={() => void handleShareOriginalLink()}
-                        title={`Condividi link originale (${originalContentShareUrl})`}
-                        aria-label="Condividi link originale"
-                      >
-                        {shareCopied ? <Check size={14} /> : <Share2 size={14} />}
-                        {shareCopied ? 'Link copiato' : 'Condividi'}
-                      </button>
-                    ) : null}
                   </div>
 
                   <div className={styles.controlsRight}>
@@ -4784,6 +4795,20 @@ export function PlayerPage() {
                       </select>
                     ) : null}
 
+                    <div className={styles.controlsActionsGroup}>
+
+                    {originalContentShareUrl ? (
+                      <button
+                        type="button"
+                        className={`${styles.ctrlBtn} ${shareCopied ? styles.ctrlBtnActive : ''}`}
+                        onClick={() => void handleShareOriginalLink()}
+                        title={`Condividi link originale (${originalContentShareUrl})`}
+                        aria-label="Condividi link originale"
+                      >
+                        {shareCopied ? <Check size={14} /> : <Share2 size={14} />}
+                        {shareCopied ? 'Link copiato' : 'Condividi'}
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       className={`${styles.ctrlBtn} ${isBookmarked ? styles.ctrlBtnActive : ''}`}
@@ -4813,30 +4838,6 @@ export function PlayerPage() {
                       <Cast size={14} />
                       {castSession?.active ? 'In trasmissione' : 'Trasmetti'}
                     </button>
-
-                    <button
-                      type="button"
-                      className={`${styles.wpMiniPill} ${wpState?.connected ? styles.wpMiniPillActive : ''}`}
-                      onClick={() => navigate('/watch-party')}
-                    >
-                      <Users size={14} />
-                      {wpState?.connected ? `${wpState.peers.length} in stanza` : 'WatchParty'}
-                    </button>
-
-                    {wpState?.connected ? (
-                      <button
-                        type="button"
-                        className={`${styles.ctrlBtn} ${showWpChat ? styles.ctrlBtnActive : ''}`}
-                        onClick={() => setShowWpChat((v) => !v)}
-                        title={showWpChat ? 'Nascondi chat WatchParty' : 'Mostra chat WatchParty'}
-                      >
-                        <MessageSquare size={14} />
-                        Chat WP
-                        {!showWpChat && wpUnreadCount > 0 ? (
-                          <span className={styles.wpUnreadBadge}>{wpUnreadCount > 9 ? '9+' : wpUnreadCount}</span>
-                        ) : null}
-                      </button>
-                    ) : null}
 
                     {target.source === 'twitch' && !isWpGuest ? (
                       <>
@@ -4904,7 +4905,11 @@ export function PlayerPage() {
                       </>
                     ) : null}
 
-                    {isMultiEpisodeContent && !isWpGuest ? (
+                    </div>
+
+                    <div className={styles.controlsPlaybackOptionsGroup}>
+                      <span className={styles.mobilePlaybackLabel}>Riproduzione:</span>
+                      {isMultiEpisodeContent && !isWpGuest ? (
                       <button
                         type="button"
                         className={`${styles.ctrlBtn} ${autoNextEnabled ? styles.ctrlBtnActive : ''}`}
@@ -4971,7 +4976,10 @@ export function PlayerPage() {
                       {isFullscreen ? <Minimize size={15} /> : <Maximize size={15} />}
                     </button>
 
-                    {!isWpGuest ? (
+                                        </div>
+
+                    <div className={styles.controlsCloseGroup}>
+                      {!isWpGuest ? (
                       <>
                         <span className={styles.controlsDivider} aria-hidden="true" />
 
@@ -4987,6 +4995,7 @@ export function PlayerPage() {
                         </button>
                       </>
                     ) : null}
+                    </div>
                   </div>
                 </div>
               </div>

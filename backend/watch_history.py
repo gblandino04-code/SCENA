@@ -63,6 +63,9 @@ def build_history_entry_id(data: Dict[str, Any]) -> str:
                 return f"movies_tv:tv:{media_id}:ep{ep_id}"
         return f"movies_tv:movie:{media_id}"
 
+    if source == "manga":
+        return f"manga:{media_id}"
+
     return f"{source}:{media_id}"
 
 

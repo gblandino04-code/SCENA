@@ -1397,6 +1397,35 @@ class ScenaApiClient {
   public linkMangaSiteSeries(siteSeriesId: string, canonical: IMangaMetadataMatch): Promise<{ ok: true }> {
     return this.request('POST', '/api/v1/manga/link', { site_series_id: siteSeriesId, canonical });
   }
+
+  public clearMangaHistory(): Promise<{ ok: true; cleared: number }> {
+    return this.request('POST', '/api/v1/manga/history/clear', {});
+  }
+
+  public removeMangaHistoryItem(url: string): Promise<{ ok: true; removed: boolean }> {
+    return this.request('POST', '/api/v1/manga/history/delete', { url });
+  }
+
+  public checkMangaNewChapters(seriesId = '', scope: 'all' | 'it' | 'global' = 'all'): Promise<{ ok: true; busy?: boolean; checked: number; updated: number; new_chapters_count: number; overview: IMangaOverviewResponse }> {
+    return this.request('POST', '/api/v1/manga/check-releases', { series_id: seriesId, scope });
+  }
+
+  public markMangaSeriesRead(seriesId: string): Promise<{ ok: true; series_id: string; overview: IMangaOverviewResponse }> {
+    return this.request('POST', '/api/v1/manga/series/mark-read', { series_id: seriesId });
+  }
+
+  public confirmMangaUpdatesMatch(payload: { series_id: string; mu_id: string; title?: string; cover_url?: string }): Promise<{ ok: true; overview: IMangaOverviewResponse }> {
+    return this.request('POST', '/api/v1/manga/series/confirm-mu', payload);
+  }
+
+  public setMangaSeriesStatus(payload: {
+    series_id: string;
+    publication_status?: 'ongoing' | 'completed' | 'hiatus' | 'unknown';
+    preferred_lang?: 'auto' | 'all' | 'it' | 'en';
+    notify_enabled?: boolean;
+  }): Promise<{ ok: true; series_id: string }> {
+    return this.request('POST', '/api/v1/manga/series/status', payload);
+  }
 }
 
 export const scenaClient = new ScenaApiClient();

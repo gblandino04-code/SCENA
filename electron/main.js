@@ -1292,19 +1292,19 @@ async function startYouTubeDownload(opts = {}) {
             : `best[height<=${parsedQ}][ext=mp4]/best[ext=mp4]/best`;
           const ytdlpArgs = format === 'mp3'
             ? [
-                '--no-playlist', '--newline', '--progress', '--force-overwrites',
-                '-x', '--audio-format', 'mp3', '--audio-quality', '192K',
-                '-o', outTpl,
-                ...(ffmpegBin ? ['--ffmpeg-location', path.dirname(ffmpegBin)] : []),
-                ytUrl,
-              ]
+              '--no-playlist', '--newline', '--progress', '--force-overwrites',
+              '-x', '--audio-format', 'mp3', '--audio-quality', '192K',
+              '-o', outTpl,
+              ...(ffmpegBin ? ['--ffmpeg-location', path.dirname(ffmpegBin)] : []),
+              ytUrl,
+            ]
             : [
-                '--no-playlist', '--newline', '--progress', '--force-overwrites',
-                '-f', mp4FormatSel,
-                ...(ffmpegBin ? ['--merge-output-format', 'mp4', '--remux-video', 'mp4', '--ffmpeg-location', path.dirname(ffmpegBin)] : []),
-                '-o', outTpl,
-                ytUrl,
-              ];
+              '--no-playlist', '--newline', '--progress', '--force-overwrites',
+              '-f', mp4FormatSel,
+              ...(ffmpegBin ? ['--merge-output-format', 'mp4', '--remux-video', 'mp4', '--ffmpeg-location', path.dirname(ffmpegBin)] : []),
+              '-o', outTpl,
+              ytUrl,
+            ];
           await runYtDlpAsync(ytdlpBin, ytdlpArgs, ctrl, (pct, msg) => {
             emitYtDownloadProgress({ downloadId, videoId, format, status: pct >= 95 ? 'converting' : 'downloading', progress: pct, message: msg, filePath: targetPath });
           });
@@ -2556,13 +2556,13 @@ function createMainWindow(forceShow = false) {
     icon: iconPath,
     ...(process.platform === 'win32'
       ? {
-          titleBarStyle: 'hidden',
-          titleBarOverlay: {
-            color: initPal.topbar,
-            symbolColor: initPal.symbol,
-            height: 32,
-          },
-        }
+        titleBarStyle: 'hidden',
+        titleBarOverlay: {
+          color: initPal.topbar,
+          symbolColor: initPal.symbol,
+          height: 32,
+        },
+      }
       : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -2807,7 +2807,7 @@ function destroyMpvOverlayWindow() {
   if (mpvOverlayWindow && !mpvOverlayWindow.isDestroyed()) {
     try {
       mpvOverlayWindow.destroy();
-    } catch (_) {}
+    } catch (_) { }
   }
   mpvOverlayWindow = null;
 }
@@ -3677,7 +3677,21 @@ ipcMain.handle('scena:manga-nav', async (_ev, opts = {}) => {
   }
 });
 
-ipcMain.handle('scena:manga-close', () => {
+ipcMain.handle('scena:manga-close', async () => {
+  if (mangaView && mangaViewAttached) {
+    try {
+      const wc = mangaView.webContents;
+      if (wc && !wc.isDestroyed()) {
+        const payload = await Promise.race([
+          wc.executeJavaScript("(function(){try{return window.__scenaMangaFlush ? window.__scenaMangaFlush('close') : null;}catch(e){return null;}})()", true),
+          new Promise((r) => setTimeout(() => r(null), 400)),
+        ]);
+        if (payload && typeof payload === 'object' && payload.url) {
+          await fetchBackendJsonLocal('POST', '/api/v1/manga/event', { ...payload, reason: 'close' });
+        }
+      }
+    } catch (_) { }
+  }
   if (mangaView && mangaViewAttached && mainWindow && !mainWindow.isDestroyed()) {
     try {
       mainWindow.contentView.removeChildView(mangaView);

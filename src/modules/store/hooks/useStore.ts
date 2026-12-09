@@ -13,7 +13,7 @@ export const BUILTIN_APP_ICONS: Record<string, string> = {
   sport: './app-icons/sport.png',
   anime: './app-icons/anime.png',
   movies_tv: './app-icons/movies_tv.png',
-  manga: './app-icons/manga.png',
+  manga: './app-icons/manga.png?v=6',
 };
 
 export function resolveModuleRoute(mod: { id: string; ui_page?: string }): string {

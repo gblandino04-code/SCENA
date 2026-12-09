@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">SCENA</string>
+    <string name="title_activity_main">SCENA</string>
+    <string name="package_name">com.scena.app</string>
+    <string name="custom_url_scheme">com.scena.app</string>
+</resources>

@@ -1,4 +1,4 @@
-import { RefreshCw, LogOut } from 'lucide-react';
+import { RefreshCw, LogOut, MessageSquare } from 'lucide-react';
 import type { IWatchPartyState } from '@/shared/types/scena.types';
 import { useWatchPartyActions } from '../../hooks/useWatchParty';
 import { useWatchPartyUiStore } from '../../stores/watchParty.store';
@@ -6,9 +6,12 @@ import styles from './WatchPartyBar.module.css';
 
 interface IWatchPartyBarProps {
   state?: IWatchPartyState;
+  chatOpen?: boolean;
+  unreadCount?: number;
+  onToggleChat?: () => void;
 }
 
-export function WatchPartyBar({ state }: IWatchPartyBarProps) {
+export function WatchPartyBar({ state, chatOpen, unreadCount = 0, onToggleChat }: IWatchPartyBarProps) {
   const syncStatusText = useWatchPartyUiStore((s) => s.syncStatusText);
   const { requestSync, reconnectRoom, leaveRoom } = useWatchPartyActions();
 
@@ -46,6 +49,16 @@ export function WatchPartyBar({ state }: IWatchPartyBarProps) {
       </div>
 
       <div className={styles.actions}>
+        {state.connected && onToggleChat ? (
+          <button
+            type="button"
+            className={`${chatOpen ? 'sc-btn-primary' : 'sc-btn-secondary'} ${styles.smallBtn}`}
+            onClick={onToggleChat}
+          >
+            <MessageSquare size={12} />
+            Chat{!chatOpen && unreadCount > 0 ? ` (${unreadCount > 9 ? '9+' : unreadCount})` : ''}
+          </button>
+        ) : null}
         {isDisconnected || isReconnecting ? (
           <button
             type="button"

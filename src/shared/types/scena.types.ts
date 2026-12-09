@@ -1125,6 +1125,9 @@ export interface ISettingsData {
   manga_metadata_providers?: string[];
   manga_notify_new_chapters?: boolean;
   manga_notify_interval_min?: number;
+  manga_default_check_mode?: 'auto' | 'it' | 'en' | 'all';
+  manga_check_on_startup?: boolean;
+  manga_count_decimal_chapters?: boolean;
   notify_enabled?: boolean;
   notify_on_app_open?: boolean;
   notify_keep_background?: boolean;
@@ -1359,6 +1362,7 @@ export interface IMangaSiteEntry {
   name: string;
   base_url: string;
   hosts: string[];
+  lang?: string;
   description?: string;
   ad_block_domains?: string[];
   enabled: boolean;
@@ -1370,6 +1374,7 @@ export interface IMangaSeries {
   title: string;
   type: string;
   cover_url: string;
+  publication_status?: 'ongoing' | 'completed' | 'hiatus' | 'unknown' | string;
   mu_id?: string | null;
   al_id?: string | null;
   md_id?: string | null;
@@ -1393,15 +1398,72 @@ export interface IMangaProgress {
   chapter_text: string;
   chapter_num: number;
   img_index: number;
+  scroll_ratio?: number;
+  page_num?: number;
+  total_pages?: number;
+  reading_mode?: string;
   ratio: number;
   read_at: string;
   updated_at: string;
 }
 
+export interface IMangaLastRead {
+  url: string;
+  site_id: string;
+  site_name?: string;
+  chapter_text: string;
+  chapter_num: number;
+  img_index: number;
+  total_imgs?: number;
+  scroll_ratio?: number;
+  page_num?: number;
+  total_pages?: number;
+  reading_mode?: string;
+  ratio?: number;
+  updated_at?: string;
+}
+
+export interface IMangaMuCandidate {
+  mu_id: string;
+  title: string;
+  year?: string;
+  latest_chapter?: string | number | null;
+  url?: string;
+  cover_url?: string;
+}
+
+export interface IMangaReleaseInfo {
+  check_state?: 'never_checked' | 'up_to_date' | 'has_new' | 'source_error' | 'needs_verification' | 'match_uncertain' | string;
+  source_scope?: 'local' | 'global' | string;
+  latest_chapter_text: string;
+  latest_chapter_num: number;
+  latest_chapter_lang: string;
+  latest_chapter_source: string;
+  latest_chapter_url: string;
+  next_unread_chapter_text?: string;
+  next_unread_chapter_url?: string;
+  has_new_chapters: boolean;
+  unread_count: number;
+  match_confidence?: string;
+  mu_candidates?: IMangaMuCandidate[];
+  error_message?: string;
+  checked_at: string;
+}
+
 export interface IMangaLibraryItem {
   series: IMangaSeries;
-  library: { series_id: string; status: string; tracked: boolean; updated_at: string };
+  library: {
+    series_id: string;
+    status: string;
+    publication_status?: 'ongoing' | 'completed' | 'hiatus' | 'unknown' | string;
+    preferred_lang?: 'all' | 'it' | 'en' | string;
+    notify_enabled?: boolean;
+    tracked: boolean;
+    updated_at: string;
+  };
   progress: IMangaProgress | null;
+  last_read?: IMangaLastRead | null;
+  release_info?: IMangaReleaseInfo;
   site_series: IMangaSiteSeries[];
 }
 
@@ -1415,6 +1477,10 @@ export interface IMangaChapterBookmark {
   chapter_text: string;
   chapter_num: number;
   img_index: number;
+  scroll_ratio?: number;
+  page_num?: number;
+  total_pages?: number;
+  reading_mode?: string;
   title: string;
   created_at: string;
   updated_at: string;
@@ -1430,6 +1496,10 @@ export interface IMangaHistoryEntry {
   chapter_num: number;
   img_index: number;
   total_imgs?: number;
+  scroll_ratio?: number;
+  page_num?: number;
+  total_pages?: number;
+  reading_mode?: string;
   ratio: number;
   visited_at: string;
 }
@@ -1450,8 +1520,13 @@ export interface IMangaOverviewResponse {
   ok: true;
   sites: IMangaSiteEntry[];
   library: IMangaLibraryItem[];
+  ongoing_series?: IMangaLibraryItem[];
+  completed_series?: IMangaLibraryItem[];
+  new_chapters_count?: number;
+  last_release_check_at?: string;
   chapter_bookmarks: IMangaChapterBookmark[];
   history: IMangaHistoryEntry[];
+  history_enabled?: boolean;
   thresholds: {
     read_scroll_ratio: number;
     read_dwell_sec: number;

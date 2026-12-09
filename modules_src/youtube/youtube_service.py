@@ -62,16 +62,45 @@ def sanitize_youtube_diagnostic_text(raw: Any) -> str:
 
 
 def validate_youtube_cookie_string(raw_input: str) -> Tuple[bool, str, str, str]:
-    """Estrae e valida i cookie obbligatori di sessione (SID o __Secure-1PSID/3PSID) + SAPISID.
-    Restituisce (is_valid, cleaned_cookie, error_code, human_message). Nessun cookie SOCS fisso iniettato."""
+    """Estrae e valida i cookie obbligatori di sessione (SID o __Secure-1PSID/3PSID) + SAPISID."""
     s = str(raw_input or "").strip()
     if not s:
         return (False, "", "EMPTY_COOKIE", "Inserisci l'header Cookie copiato da youtube.com.")
-    m_hdr = re.search(r"(?:^|\n)\s*-H\s+['\"]cookie:\s*([^'\"]+)['\"]", s, re.I)
-    if m_hdr:
-        s = m_hdr.group(1).strip()
-    elif s.lower().startswith("cookie:"):
-        s = s[7:].strip()
+
+    if s.startswith("{") and s.endswith("}"):
+        try:
+            parsed = json.loads(s)
+            if isinstance(parsed, dict) and isinstance(parsed.get("cookie"), str):
+                s = parsed["cookie"].strip()
+        except Exception:
+            pass
+
+    if (
+        re.match(r"^curl\s", s, re.I)
+        or re.search(r"\b-H\s+['\"^]*cookie:", s, re.I)
+        or re.search(r"\b(?:-b|--cookie)\s", s, re.I)
+        or re.search(r'"cookie"\s*:\s*"', s, re.I)
+    ):
+        cleaned_cmd = re.sub(r"\^\r?\n", " ", s)
+        cleaned_cmd = re.sub(r"\^([&\"<>|^%])", r"\1", cleaned_cmd)
+        for rx in (
+            r"(?:-b|--cookie)\s+['\"]([^'\"]+)['\"]",
+            r"-H\s+['\"]cookie:\s*([^'\"]+)['\"]",
+            r'"cookie"\s*:\s*"([^"]+)"',
+            r"cookie:\s*([^\r\n]+)",
+        ):
+            m_cmd = re.search(rx, cleaned_cmd, re.I)
+            if m_cmd and m_cmd.group(1):
+                s = m_cmd.group(1).strip()
+                break
+
+    s = re.sub(r"^cookie\s*:\s*", "", s, flags=re.I).strip().strip("'\"")
+    s = re.sub(r"[\r\n]+", " ", s).strip()
+
+    if not _extract_cookie_value(s, "SAPISID"):
+        alias_val = _extract_cookie_value(s, "__Secure-3PAPISID") or _extract_cookie_value(s, "__Secure-1PAPISID")
+        if alias_val:
+            s = f"{s}; SAPISID={alias_val}"
 
     has_session_sid = any(bool(_extract_cookie_value(s, k)) for k in _MANDATORY_SESSION_COOKIES)
     if not has_session_sid:
@@ -568,6 +597,74 @@ class YouTubeMobileService:
                 return {"Authorization": f"Bearer {token}"}
         return {}
 
+    def _get_tv_oauth_client_identity(self, force_refresh: bool = False) -> Tuple[str, str]:
+        """Estrae dinamicamente (client_id, client_secret) da https://www.youtube.com/tv
+        usando le stesse regex ufficiali di youtubei.js (Constants.OAUTH.REGEX)."""
+        now = time.time()
+        cached = getattr(self, "_tv_client_identity_cache", None)
+        if not force_refresh and isinstance(cached, tuple) and len(cached) == 3:
+            c_id, c_sec, c_ts = cached
+            if c_id and c_sec and (now - float(c_ts)) < 21600:
+                return c_id, c_sec
+
+        tv_headers = {
+            "User-Agent": _TV_UA,
+            "Referer": "https://www.youtube.com/tv",
+            "Accept-Language": "en-US",
+        }
+        try:
+            r_tv = self._http.get("https://www.youtube.com/tv", headers=tv_headers, timeout=12.0)
+            if r_tv.status_code == 200 and r_tv.text:
+                html = r_tv.text
+                script_urls: List[str] = []
+                # 1) Regex esatta di youtubei.js Constants.OAUTH.REGEX.TV_SCRIPT + varianti ordine attributi
+                for rx in (
+                    r'<script\s+id="base-js"\s+src="([^"]+)"[^>]*></script>',
+                    r'<script[^>]+id=["\']base-js["\'][^>]+src=["\']([^"\']+)["\']',
+                    r'<script[^>]+src=["\']([^"\']+)["\'][^>]+id=["\']base-js["\']',
+                    r'["\'](/s/tv/[^"\']+\.js[^"\']*)["\']',
+                    r'["\'](https://www\.youtube\.com/s/tv/[^"\']+\.js[^"\']*)["\']',
+                    r'src=["\']([^"\']*tv-player[^"\']*\.js[^"\']*)["\']',
+                    r'src=["\']([^"\']*base\.js[^"\']*)["\']',
+                ):
+                    for m in re.finditer(rx, html, re.I):
+                        u = m.group(1).strip().replace("\\/", "/")
+                        if u.startswith("//"):
+                            u = "https:" + u
+                        elif u.startswith("/"):
+                            u = "https://www.youtube.com" + u
+                        if u.startswith("http") and u not in script_urls:
+                            script_urls.append(u)
+
+                for su in script_urls[:6]:
+                    try:
+                        r_js = self._http.get(su, headers=tv_headers, timeout=18.0)
+                        if r_js.status_code != 200 or not r_js.text:
+                            continue
+                        js_txt = r_js.text
+                        # 2) Regex esatta di youtubei.js Constants.OAUTH.REGEX.CLIENT_IDENTITY:
+                        #    clientId:"(?<client_id>[^"]+)",[^"]*?:"(?<client_secret>[^"]+)"
+                        for pat in (
+                            r'clientId:"([^"]+)",[^"]*?:"([^"]+)"',
+                            r"clientId:'([^']+)',[^']*?:'([^']+)'",
+                            r'clientId\s*:\s*["\']([0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com)["\']\s*,\s*[^:\s]+\s*:\s*["\']([A-Za-z0-9_-]{12,80})["\']',
+                            r'["\']([0-9]{8,}-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com)["\']\s*,\s*["\']([A-Za-z0-9_-]{16,64})["\']',
+                        ):
+                            m_id = re.search(pat, js_txt)
+                            if m_id:
+                                g1, g2 = m_id.group(1).strip(), m_id.group(2).strip()
+                                if ".apps.googleusercontent.com" in g1 or len(g1) > 20:
+                                    c_id, c_sec = (g1, g2) if (".apps.googleusercontent.com" in g1 or len(g1) >= len(g2)) else (g2, g1)
+                                    self._tv_client_identity_cache = (c_id, c_sec, now)
+                                    self._log_diag("Identita OAuth2 YouTube TV estratta dinamicamente da youtube.com/tv.")
+                                    return c_id, c_sec
+                    except Exception:
+                        continue
+        except Exception as exc:
+            self._log_diag(f"Estrazione dinamica OAuth TV non riuscita: {exc}")
+
+        return _YT_TV_CLIENT_ID, _YT_TV_CLIENT_SECRET
+
     def _ensure_fresh_oauth_token(self, oauth: Dict[str, Any]) -> str:
         exp = float(oauth.get("expires_at") or 0)
         token = str(oauth.get("access_token") or "")
@@ -576,29 +673,39 @@ class YouTubeMobileService:
             return token
         if not refresh_token:
             return token
-        try:
-            r = self._http.post(
-                "https://oauth2.googleapis.com/token",
-                data={
-                    "client_id": _YT_TV_CLIENT_ID,
-                    "client_secret": _YT_TV_CLIENT_SECRET,
-                    "refresh_token": refresh_token,
-                    "grant_type": "refresh_token",
-                },
-                timeout=10.0,
-            )
-            if r.status_code == 200:
-                data = r.json()
-                new_tok = str(data.get("access_token") or "")
-                if new_tok:
-                    with self._lock:
-                        cur = self._store.setdefault("auth", {}).setdefault("oauth", {})
-                        cur["access_token"] = new_tok
-                        cur["expires_at"] = time.time() + int(data.get("expires_in") or 3600)
-                    self._save_store()
-                    return new_tok
-        except Exception:
-            pass
+        cid = str(oauth.get("client_id") or "").strip()
+        csec = str(oauth.get("client_secret") or "").strip()
+        if not cid or not csec:
+            cid, csec = self._get_tv_oauth_client_identity()
+
+        payload = {
+            "client_id": cid,
+            "client_secret": csec,
+            "refresh_token": refresh_token,
+            "grant_type": "refresh_token",
+        }
+        for tok_url in ("https://www.youtube.com/o/oauth2/token", "https://oauth2.googleapis.com/token"):
+            try:
+                r = self._http.post(
+                    tok_url,
+                    json=payload,
+                    headers={"Content-Type": "application/json", "User-Agent": _TV_UA},
+                    timeout=10.0,
+                )
+                if r.status_code == 200:
+                    data = r.json()
+                    new_tok = str(data.get("access_token") or "")
+                    if new_tok:
+                        with self._lock:
+                            cur = self._store.setdefault("auth", {}).setdefault("oauth", {})
+                            cur["access_token"] = new_tok
+                            cur["client_id"] = cid
+                            cur["client_secret"] = csec
+                            cur["expires_at"] = time.time() + int(data.get("expires_in") or 3600)
+                        self._save_store()
+                        return new_tok
+            except Exception:
+                continue
         return token
 
     def _is_authenticated(self) -> bool:
@@ -700,6 +807,7 @@ class YouTubeMobileService:
             headers["Origin"] = _YT_ORIGIN
             headers["X-YouTube-Client-Name"] = "7"
             headers["X-YouTube-Client-Version"] = _TVHTML5_CLIENT_VERSION
+            headers["X-Goog-AuthUser"] = "0"
         elif effective_kind == "TV_EMBED":
             ctx = {
                 "client": {
@@ -816,8 +924,6 @@ class YouTubeMobileService:
         cookie_override: Optional[str] = None,
         oauth_override: Optional[Dict[str, Any]] = None,
     ) -> Tuple[bool, str, str, str, str]:
-        """Verifica realmente le credenziali su Innertube (TVHTML5 per OAuth, WEB + X-Goog-AuthUser=0 per Cookie).
-        Restituisce (is_valid, name, handle, avatar, error_message)."""
         is_oauth = oauth_override is not None or (cookie_override is None and self._active_auth_mode() == "oauth")
         ck_kind = "TVHTML5" if is_oauth else "WEB"
         try:
@@ -833,20 +939,36 @@ class YouTubeMobileService:
             ok_login, name, handle, avatar = self._extract_profile_and_logged_in(data)
             if ok_login:
                 return (True, name, handle, avatar, "")
-            # Per OAuth TVHTML5, account_menu può non restituire activeAccountHeaderRenderer su alcuni profili TV:
-            # verifica allora browse FEsubscriptions su TVHTML5
+
             if is_oauth:
-                sub_data = self._innertube_post(
-                    "browse",
-                    {"browseId": "FEsubscriptions"},
-                    client_kind="TVHTML5",
-                    use_auth=True,
-                    timeout=10.0,
-                    oauth_override=oauth_override,
-                )
-                ok_sub, s_name, s_handle, s_avatar = self._extract_profile_and_logged_in(sub_data)
-                if ok_sub or "error" not in sub_data:
-                    return (True, s_name or "Account YouTube (TV)", s_handle, s_avatar, "")
+                for ep, body in (("account/accounts_list", {}), ("browse", {"browseId": "FEsubscriptions"})):
+                    try:
+                        extra_data = self._innertube_post(
+                            ep,
+                            body,
+                            client_kind="TVHTML5",
+                            use_auth=True,
+                            timeout=10.0,
+                            oauth_override=oauth_override,
+                        )
+                        ok_sub, s_name, s_handle, s_avatar = self._extract_profile_and_logged_in(extra_data)
+                        if ok_sub or (isinstance(extra_data, dict) and "error" not in extra_data):
+                            if s_name in ("", "Account YouTube") and oauth_override and oauth_override.get("access_token"):
+                                try:
+                                    ru = self._http.get(
+                                        "https://www.googleapis.com/oauth2/v3/userinfo",
+                                        headers={"Authorization": f"Bearer {oauth_override['access_token']}"},
+                                        timeout=6.0,
+                                    )
+                                    if ru.status_code == 200:
+                                        uj = ru.json() or {}
+                                        s_name = str(uj.get("name") or uj.get("given_name") or s_name).strip()
+                                        s_avatar = str(uj.get("picture") or s_avatar).strip()
+                                except Exception:
+                                    pass
+                            return (True, s_name or "Account YouTube (TV)", s_handle, s_avatar, "")
+                    except Exception:
+                        continue
             return (
                 False,
                 "",
@@ -864,35 +986,69 @@ class YouTubeMobileService:
         return ("Account YouTube", "", "")
 
     def start_device_auth(self) -> Dict[str, Any]:
-        r = self._http.post(
-            "https://oauth2.googleapis.com/device/code",
-            data={
-                "client_id": _YT_TV_CLIENT_ID,
-                "scope": _YT_OAUTH_SCOPE,
-                "device_id": str(uuid.uuid4()),
-                "device_model": "SCENA Mobile",
-            },
-            timeout=12.0,
-        )
-        if r.status_code != 200:
-            raise RuntimeError(f"Avvio login YouTube fallito (HTTP {r.status_code})")
-        data = r.json()
-        flow = {
-            "device_code": str(data.get("device_code") or ""),
-            "user_code": str(data.get("user_code") or ""),
-            "verification_url": str(data.get("verification_url") or "https://www.google.com/device"),
-            "expires_at": time.time() + int(data.get("expires_in") or 1800),
-            "interval": int(data.get("interval") or 5),
+        cid, csec = self._get_tv_oauth_client_identity(force_refresh=False)
+        device_id = str(uuid.uuid4())
+        payload = {
+            "client_id": cid,
+            "scope": _YT_OAUTH_SCOPE,
+            "device_id": device_id,
+            "device_model": "ytlr::",
         }
-        with self._lock:
-            self._device_flow = flow
-        return {
-            "ok": True,
-            "user_code": flow["user_code"],
-            "verification_url": flow["verification_url"],
-            "expires_in": int(data.get("expires_in") or 1800),
-            "interval": flow["interval"],
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": _TV_UA,
         }
+        endpoints = [
+            ("https://www.youtube.com/o/oauth2/device/code", "https://www.youtube.com/o/oauth2/token"),
+            ("https://oauth2.googleapis.com/device/code", "https://oauth2.googleapis.com/token"),
+        ]
+        last_status = 0
+        last_detail = ""
+
+        for retry_identity in (False, True):
+            if retry_identity:
+                cid, csec = self._get_tv_oauth_client_identity(force_refresh=True)
+                payload["client_id"] = cid
+            for code_url, token_url in endpoints:
+                try:
+                    r = self._http.post(code_url, json=payload, headers=headers, timeout=12.0)
+                    last_status = r.status_code
+                    if r.status_code == 200:
+                        data = r.json()
+                        if not data.get("user_code") or not data.get("device_code"):
+                            last_detail = str(data.get("error_description") or data.get("error") or "risposta incompleta")
+                            continue
+                        flow = {
+                            "device_code": str(data.get("device_code") or ""),
+                            "user_code": str(data.get("user_code") or ""),
+                            "verification_url": str(data.get("verification_url") or "https://www.google.com/device"),
+                            "expires_at": time.time() + int(data.get("expires_in") or 1800),
+                            "interval": int(data.get("interval") or 5),
+                            "client_id": cid,
+                            "client_secret": csec,
+                            "token_url": token_url,
+                        }
+                        with self._lock:
+                            self._device_flow = flow
+                        self._log_diag(f"Device Flow YouTube avviato via {code_url} (HTTP 200).")
+                        return {
+                            "ok": True,
+                            "user_code": flow["user_code"],
+                            "verification_url": flow["verification_url"],
+                            "expires_in": int(data.get("expires_in") or 1800),
+                            "interval": flow["interval"],
+                        }
+                    try:
+                        err_j = r.json() if r.content else {}
+                        last_detail = str(err_j.get("error_description") or err_j.get("error") or "")
+                    except Exception:
+                        last_detail = ""
+                    self._log_diag(f"Device Flow {code_url} -> HTTP {r.status_code} ({last_detail})")
+                except Exception as exc:
+                    last_detail = str(exc)
+
+        suffix = f" ({last_detail})" if last_detail else ""
+        raise RuntimeError(f"Avvio login YouTube fallito (HTTP {last_status or 'ERR'}){suffix}")
 
     def poll_device_auth(self) -> Dict[str, Any]:
         with self._lock:
@@ -904,16 +1060,25 @@ class YouTubeMobileService:
                 self._device_flow = None
             return {"ok": True, "status": "expired", "authenticated": False, "message": "Codice scaduto."}
 
-        r = self._http.post(
-            "https://oauth2.googleapis.com/token",
-            data={
-                "client_id": _YT_TV_CLIENT_ID,
-                "client_secret": _YT_TV_CLIENT_SECRET,
-                "code": flow["device_code"],
-                "grant_type": "http://oauth.net/grant_type/device/1.0",
-            },
-            timeout=10.0,
-        )
+        cid = str(flow.get("client_id") or _YT_TV_CLIENT_ID)
+        csec = str(flow.get("client_secret") or _YT_TV_CLIENT_SECRET)
+        tok_url = str(flow.get("token_url") or "https://oauth2.googleapis.com/token")
+        payload = {
+            "client_id": cid,
+            "client_secret": csec,
+            "code": flow["device_code"],
+            "grant_type": "http://oauth.net/grant_type/device/1.0",
+        }
+        if "youtube.com/o/oauth2/token" in tok_url:
+            r = self._http.post(
+                tok_url,
+                json=payload,
+                headers={"Content-Type": "application/json", "User-Agent": _TV_UA},
+                timeout=10.0,
+            )
+        else:
+            r = self._http.post(tok_url, data=payload, timeout=10.0)
+
         data = r.json() if r.content else {}
         err = str(data.get("error") or "")
         if err in ("authorization_pending", "slow_down"):
@@ -922,7 +1087,12 @@ class YouTubeMobileService:
             if err in ("expired_token", "access_denied"):
                 with self._lock:
                     self._device_flow = None
-            return {"ok": True, "status": "expired" if err == "expired_token" else "error", "authenticated": False, "message": err}
+            return {
+                "ok": True,
+                "status": "expired" if err == "expired_token" else "error",
+                "authenticated": False,
+                "message": str(data.get("error_description") or err),
+            }
 
         access_token = str(data.get("access_token") or "")
         if not access_token:
@@ -931,17 +1101,14 @@ class YouTubeMobileService:
         oauth_candidate = {
             "access_token": access_token,
             "refresh_token": str(data.get("refresh_token") or ""),
+            "client_id": cid,
+            "client_secret": csec,
             "expires_at": time.time() + int(data.get("expires_in") or 3600),
         }
         ok_live, name, handle, avatar, err_msg = self._verify_credentials_live(oauth_override=oauth_candidate)
         if not ok_live:
             self._log_diag(f"Device Flow OAuth rifiutato alla verifica TVHTML5: {err_msg}")
-            return {
-                "ok": True,
-                "status": "error",
-                "authenticated": False,
-                "message": err_msg or "Token OAuth rifiutato da YouTube.",
-            }
+            return {"ok": True, "status": "error", "authenticated": False, "message": err_msg or "Token OAuth rifiutato da YouTube."}
 
         with self._lock:
             self._device_flow = None
@@ -964,7 +1131,43 @@ class YouTubeMobileService:
         }
 
     def login_with_token(self, raw_input: str) -> Dict[str, Any]:
-        is_valid_fmt, cleaned_cookie, err_code, human_msg = validate_youtube_cookie_string(raw_input)
+        raw = str(raw_input or "").strip()
+        oauth_candidate: Optional[Dict[str, Any]] = None
+        if raw.startswith("{") and raw.endswith("}"):
+            try:
+                parsed_json = json.loads(raw)
+                if isinstance(parsed_json, dict) and parsed_json.get("access_token"):
+                    oauth_candidate = {
+                        "access_token": str(parsed_json.get("access_token") or "").strip(),
+                        "refresh_token": str(parsed_json.get("refresh_token") or "").strip(),
+                        "client_id": str(parsed_json.get("client_id") or "").strip(),
+                        "client_secret": str(parsed_json.get("client_secret") or "").strip(),
+                        "expires_at": float(parsed_json.get("expires_at") or (time.time() + 3600)),
+                    }
+            except Exception:
+                pass
+        elif re.match(r"^ya29\.[A-Za-z0-9._\-]+$", raw):
+            oauth_candidate = {"access_token": raw, "refresh_token": "", "expires_at": time.time() + 3600}
+
+        if oauth_candidate is not None:
+            ok_live, name, handle, avatar, live_err = self._verify_credentials_live(oauth_override=oauth_candidate)
+            if not ok_live:
+                msg = live_err or "Token OAuth YouTube rifiutato o scaduto."
+                self._log_diag(f"Verifica live token OAuth manuale fallita: {msg}")
+                raise ValueError(msg)
+            with self._lock:
+                self._store["auth"]["cookie"] = ""
+                self._store["auth"]["oauth"] = oauth_candidate
+                self._store["auth"]["account_name"] = name
+                self._store["auth"]["account_handle"] = handle
+                self._store["auth"]["account_avatar"] = avatar
+                self._auth_valid_state = True
+                self._last_auth_error = ""
+            self._save_store()
+            self._log_diag("Login manuale OAuth verificato con successo su TVHTML5.")
+            return self.get_auth_status()
+
+        is_valid_fmt, cleaned_cookie, err_code, human_msg = validate_youtube_cookie_string(raw)
         if not is_valid_fmt:
             self._log_diag(f"Validazione cookie fallita ({err_code}): {human_msg}")
             raise ValueError(human_msg)

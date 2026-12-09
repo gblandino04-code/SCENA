@@ -1,0 +1,478 @@
+package com.scena.app
+
+import android.app.Dialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import android.view.Gravity
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.getcapacitor.JSObject
+import com.getcapacitor.Plugin
+import com.getcapacitor.PluginCall
+import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.CapacitorPlugin
+
+@CapacitorPlugin(name = "ScenaBridge")
+class ScenaBridgePlugin : Plugin() {
+
+    private fun ensureServiceStarted() {
+        if (ScenaBackendService.isRunning || ScenaBackendService.isReady) return
+        val intent = Intent(context, ScenaBackendService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent)
+        } else {
+            context.startService(intent)
+        }
+    }
+
+    override fun load() {
+        super.load()
+        ensureServiceStarted()
+    }
+
+    @PluginMethod
+    fun getBackendInfo(call: PluginCall) {
+        if (!ScenaBackendService.isRunning && !ScenaBackendService.isReady && ScenaBackendService.lastError == null) {
+            ensureServiceStarted()
+        }
+        val ret = JSObject()
+        val port = ScenaBackendService.backendPort
+        ret.put("ok", ScenaBackendService.isReady && port > 0)
+        ret.put("baseUrl", if (port > 0) "http://127.0.0.1:$port" else "")
+        ret.put("port", port)
+        ret.put("token", ScenaBackendService.backendToken)
+        ret.put("python", "chaquopy-${ScenaBackendService.pythonVersion}")
+        ret.put("platform", "android")
+        ret.put("ready", ScenaBackendService.isReady)
+        ret.put("error", ScenaBackendService.lastError ?: "")
+        call.resolve(ret)
+    }
+
+    @PluginMethod
+    fun restartBackend(call: PluginCall) {
+        ScenaBackendService.lastError = null
+        ensureServiceStarted()
+        val ret = JSObject()
+        ret.put("ok", true)
+        call.resolve(ret)
+    }
+
+    @PluginMethod
+    fun openExternal(call: PluginCall) {
+        val url = call.getString("url")?.trim() ?: ""
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            val ret = JSObject()
+            ret.put("ok", false)
+            call.resolve(ret)
+            return
+        }
+        try {
+            // Apre nel browser di sistema / Chrome Custom Tab (MAI nella WebView incorporata per evitare Google disallowed_useragent)
+            val uri = Uri.parse(url)
+            val act = activity
+            val customTabExtras = Bundle().apply {
+                putBinder("android.support.customtabs.extra.SESSION", null)
+            }
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                putExtras(customTabExtras)
+                if (act == null) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            if (act != null) {
+                act.startActivity(intent)
+            } else {
+                context.startActivity(intent)
+            }
+            val ret = JSObject()
+            ret.put("ok", true)
+            ret.put("mode", "custom_tab_or_system_browser")
+            call.resolve(ret)
+        } catch (e: Exception) {
+            val ret = JSObject()
+            ret.put("ok", false)
+            ret.put("error", e.message ?: "openExternal failed")
+            call.resolve(ret)
+        }
+    }
+
+    @PluginMethod
+    fun copyText(call: PluginCall) {
+        val text = call.getString("text") ?: ""
+        val act = activity
+        if (act == null) {
+            val ret = JSObject()
+            ret.put("ok", false)
+            call.resolve(ret)
+            return
+        }
+        act.runOnUiThread {
+            try {
+                val cm = act.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("SCENA", text))
+                val ret = JSObject()
+                ret.put("ok", true)
+                call.resolve(ret)
+            } catch (e: Exception) {
+                val ret = JSObject()
+                ret.put("ok", false)
+                ret.put("error", e.message ?: "copyText failed")
+                call.resolve(ret)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun setFullscreen(call: PluginCall) {
+        val fullscreen = call.getBoolean("fullscreen") ?: false
+        val landscape = call.getBoolean("landscape") ?: fullscreen
+        val act = activity
+        if (act == null) {
+            call.resolve(JSObject().put("ok", false))
+            return
+        }
+        act.runOnUiThread {
+            try {
+                val window = act.window
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                if (fullscreen) {
+                    controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                    if (landscape) {
+                        act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    }
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    controller.show(WindowInsetsCompat.Type.systemBars())
+                    act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
+                call.resolve(JSObject().put("ok", true).put("fullscreen", fullscreen))
+            } catch (e: Exception) {
+                call.resolve(JSObject().put("ok", false).put("error", e.message ?: "setFullscreen failed"))
+            }
+        }
+    }
+
+    @PluginMethod
+    fun setKeepScreenOn(call: PluginCall) {
+        val enabled = call.getBoolean("enabled") ?: false
+        val act = activity
+        if (act == null) {
+            call.resolve(JSObject().put("ok", false))
+            return
+        }
+        act.runOnUiThread {
+            try {
+                if (enabled) {
+                    act.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    act.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                call.resolve(JSObject().put("ok", true).put("enabled", enabled))
+            } catch (e: Exception) {
+                call.resolve(JSObject().put("ok", false))
+            }
+        }
+    }
+
+    // --- Android Keystore AES-256-GCM (sostituisce la deprecata EncryptedSharedPreferences) ---
+    private val keystoreAlias = "scena_supabase_aes_gcm_v1"
+
+    private fun getOrCreateKeystoreKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = ks.getEntry(keystoreAlias, null) as? KeyStore.SecretKeyEntry
+        if (existing != null) return existing.secretKey
+        val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val spec = KeyGenParameterSpec.Builder(
+            keystoreAlias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        kg.init(spec)
+        return kg.generateKey()
+    }
+
+    private fun secureSessionFile(): File = File(context.filesDir, "scena_keystore_session.gcm")
+
+    @PluginMethod
+    fun secureStoreWrite(call: PluginCall) {
+        val payload = call.getString("value") ?: ""
+        try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKeystoreKey())
+            val iv = cipher.iv
+            val ct = cipher.doFinal(payload.toByteArray(Charsets.UTF_8))
+            val combined = ByteArray(1 + iv.size + ct.size)
+            combined[0] = iv.size.toByte()
+            System.arraycopy(iv, 0, combined, 1, iv.size)
+            System.arraycopy(ct, 0, combined, 1 + iv.size, ct.size)
+            secureSessionFile().writeText(Base64.encodeToString(combined, Base64.NO_WRAP), Charsets.UTF_8)
+            call.resolve(JSObject().put("ok", true).put("backend", "AndroidKeyStore/AES-256-GCM"))
+        } catch (e: Exception) {
+            call.resolve(JSObject().put("ok", false).put("error", e.message ?: "Keystore write failed"))
+        }
+    }
+
+    @PluginMethod
+    fun secureStoreRead(call: PluginCall) {
+        try {
+            val f = secureSessionFile()
+            if (!f.exists()) {
+                call.resolve(JSObject().put("ok", true).put("value", ""))
+                return
+            }
+            val combined = Base64.decode(f.readText(Charsets.UTF_8), Base64.NO_WRAP)
+            val ivLen = combined[0].toInt() and 0xFF
+            val iv = combined.copyOfRange(1, 1 + ivLen)
+            val ct = combined.copyOfRange(1 + ivLen, combined.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKeystoreKey(), GCMParameterSpec(128, iv))
+            val pt = String(cipher.doFinal(ct), Charsets.UTF_8)
+            call.resolve(JSObject().put("ok", true).put("value", pt))
+        } catch (e: Exception) {
+            call.resolve(JSObject().put("ok", false).put("value", "").put("error", e.message ?: "Keystore read failed"))
+        }
+    }
+
+    @PluginMethod
+    fun secureStoreClear(call: PluginCall) {
+        try {
+            val f = secureSessionFile()
+            if (f.exists()) f.delete()
+            call.resolve(JSObject().put("ok", true))
+        } catch (e: Exception) {
+            call.resolve(JSObject().put("ok", false))
+        }
+    }
+
+    @PluginMethod
+    fun getNetworkInfo(call: PluginCall) {
+        try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val net = cm.activeNetwork
+            val caps = if (net != null) cm.getNetworkCapabilities(net) else null
+            val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+            val isOnline = caps != null
+            call.resolve(JSObject().put("ok", true).put("online", isOnline).put("wifi", isWifi))
+        } catch (e: Exception) {
+            call.resolve(JSObject().put("ok", true).put("online", true).put("wifi", true))
+        }
+    }
+
+    // =========================================================================
+    // App Manga (Fase 3) — Reader WebView nativo Android con origin allowlist
+    // =========================================================================
+    @PluginMethod
+    fun openMangaReader(call: PluginCall) {
+        val startUrl = call.getString("url") ?: ""
+        if (!startUrl.startsWith("http://") && !startUrl.startsWith("https://")) {
+            call.resolve(JSObject().put("ok", false).put("error", "URL non valido"))
+            return
+        }
+        val trackerScript = call.getString("trackerScript") ?: ""
+        val adblockEnabled = call.getBoolean("adblockEnabled", true) ?: true
+        val allowedHostsArr = call.getArray("allowedHosts")
+        val allowedHosts = mutableSetOf<String>()
+        if (allowedHostsArr != null) {
+            for (i in 0 until allowedHostsArr.length()) {
+                val h = allowedHostsArr.optString(i, "").lowercase().trim()
+                if (h.isNotEmpty()) allowedHosts.add(h)
+            }
+        }
+        val adDomains = setOf(
+            "doubleclick.net", "googlesyndication.com", "popads.net", "popcash.net",
+            "exoclick.com", "juicyads.com", "adsterra.com", "mgid.com", "taboola.com"
+        )
+
+        val act = activity
+        if (act == null) {
+            call.resolve(JSObject().put("ok", false).put("error", "Activity non disponibile"))
+            return
+        }
+
+        act.runOnUiThread {
+            try {
+                val dialog = Dialog(act, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+                val root = LinearLayout(act).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setBackgroundColor(Color.parseColor("#0D0F14"))
+                }
+
+                val toolbar = LinearLayout(act).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundColor(Color.parseColor("#141821"))
+                    setPadding(12, 10, 12, 10)
+                }
+
+                val webView = WebView(act)
+                val titleView = TextView(act).apply {
+                    text = "SCENA Manga"
+                    setTextColor(Color.WHITE)
+                    textSize = 14f
+                    maxLines = 1
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        setMargins(12, 0, 12, 0)
+                    }
+                }
+
+                fun makeBtn(label: String, onClick: () -> Unit): Button {
+                    return Button(act).apply {
+                        text = label
+                        textSize = 12f
+                        setTextColor(Color.WHITE)
+                        setBackgroundColor(Color.parseColor("#232938"))
+                        setPadding(18, 6, 18, 6)
+                        setOnClickListener { onClick() }
+                    }
+                }
+
+                toolbar.addView(makeBtn("←") { if (webView.canGoBack()) webView.goBack() })
+                toolbar.addView(makeBtn("↻") { webView.reload() })
+                toolbar.addView(titleView)
+                toolbar.addView(makeBtn("+ Segui") {
+                    val u = webView.url ?: startUrl
+                    val t = webView.title ?: ""
+                    try {
+                        webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('open');}catch(e){}})()", null)
+                    } catch (_: Exception) { }
+                    notifyListeners("mangaTrackRequest", JSObject().put("url", u).put("title", t))
+                    Toast.makeText(act, "Serie aggiunta al tracking SCENA", Toast.LENGTH_SHORT).show()
+                })
+                toolbar.addView(makeBtn("★ Salva") {
+                    val u = webView.url ?: startUrl
+                    val t = webView.title ?: ""
+                    try {
+                        webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('bookmark');}catch(e){}})()") {
+                            notifyListeners("mangaBookmarkRequest", JSObject().put("url", u).put("title", t))
+                        }
+                    } catch (_: Exception) {
+                        notifyListeners("mangaBookmarkRequest", JSObject().put("url", u).put("title", t))
+                    }
+                    Toast.makeText(act, "Segnalibro capitolo salvato", Toast.LENGTH_SHORT).show()
+                })
+                toolbar.addView(makeBtn("✕") {
+                    try {
+                        webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('close');}catch(e){}})()") {
+                            dialog.dismiss()
+                        }
+                    } catch (_: Exception) {
+                        dialog.dismiss()
+                    }
+                })
+
+                webView.settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    setSupportMultipleWindows(false)
+                    builtInZoomControls = true
+                    displayZoomControls = false
+                }
+                webView.addJavascriptInterface(object {
+                    @JavascriptInterface
+                    fun reportProgress(payloadJson: String) {
+                        act.runOnUiThread {
+                            val curHost = try { Uri.parse(webView.url ?: "").host?.lowercase() ?: "" } catch (_: Exception) { "" }
+                            val allowed = allowedHosts.isEmpty() || allowedHosts.any { curHost == it || curHost.endsWith(".$it") }
+                            if (allowed) {
+                                notifyListeners("mangaReaderEvent", JSObject().put("payload", payloadJson))
+                            }
+                        }
+                    }
+                }, "ScenaMangaAndroid")
+
+                webView.webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                        if (adblockEnabled && request != null) {
+                            val h = request.url?.host?.lowercase() ?: ""
+                            if (adDomains.any { h == it || h.endsWith(".$it") }) {
+                                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                            }
+                        }
+                        return super.shouldInterceptRequest(view, request)
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        titleView.text = view?.title?.ifBlank { url ?: "SCENA Manga" } ?: "SCENA Manga"
+                        if (trackerScript.isNotBlank() && view != null) {
+                            view.evaluateJavascript(trackerScript, null)
+                        }
+                    }
+                }
+
+                root.addView(toolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                root.addView(webView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+                dialog.setContentView(root)
+                dialog.setOnCancelListener {
+                    try {
+                        webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('close');}catch(e){}})()", null)
+                    } catch (_: Exception) { }
+                }
+                dialog.setOnDismissListener {
+                    try { webView.destroy() } catch (_: Exception) { }
+                    notifyListeners("mangaReaderClosed", JSObject().put("ok", true))
+                }
+                dialog.show()
+                webView.loadUrl(startUrl)
+                call.resolve(JSObject().put("ok", true))
+            } catch (e: Exception) {
+                call.resolve(JSObject().put("ok", false).put("error", e.message ?: "Errore apertura reader"))
+            }
+        }
+    }
+
+    @PluginMethod
+    fun clearMangaSiteData(call: PluginCall) {
+        val act = activity
+        if (act == null) {
+            call.resolve(JSObject().put("ok", true))
+            return
+        }
+        act.runOnUiThread {
+            try {
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+                call.resolve(JSObject().put("ok", true))
+            } catch (e: Exception) {
+                call.resolve(JSObject().put("ok", false).put("error", e.message ?: "Errore"))
+            }
+        }
+    }
+}

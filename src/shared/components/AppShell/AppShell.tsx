@@ -4,7 +4,6 @@ import {
   ArrowLeft,
   ArrowRight,
   Bookmark,
-  BookOpen,
   CheckCircle2,
   ChevronRight,
   Download,
@@ -83,24 +82,6 @@ export function AppShell({
 }: IAppShellProps) {
   const installedApps = useMemo(() => {
     const list = [...(storeOverview?.installed || [])];
-    if (!list.some((m) => m.id === 'manga')) {
-      list.push({
-        id: 'manga',
-        name: 'Manga',
-        description: 'Manga, manhwa e manhua da browser isolato con tracking e sync.',
-        icon: 'icon.png',
-        category: 'manga',
-        version: '1.0.0',
-        min_core: '0.1.0',
-        watchparty_protocol: 1,
-        ui_page: 'manga',
-        permissions: ['network', 'local_storage'],
-        dependencies: [],
-        changelog: 'App Manga globale con Comix.to, AsuraScans e MangaUnion.',
-        installed: true,
-        previous_versions: [],
-      });
-    }
     return list;
   }, [storeOverview?.installed]);
   const moduleUpdates = storeOverview?.updates || [];
@@ -833,14 +814,6 @@ export function AppShell({
           >
             <Home size={19} strokeWidth={1.85} />
             <span>Home</span>
-          </NavLink>
-          <NavLink
-            to="/manga"
-            className={({ isActive }) => `sc-mobile-tab ${isActive ? 'sc-mobile-tab-active' : ''}`}
-            style={isWpGuest ? { pointerEvents: 'none', opacity: 0.38 } : undefined}
-          >
-            <BookOpen size={19} strokeWidth={1.85} />
-            <span>Manga</span>
           </NavLink>
           {UTILITY_NAV.map((item) => {
             const Icon = item.icon;

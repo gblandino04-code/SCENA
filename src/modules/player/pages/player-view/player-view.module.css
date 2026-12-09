@@ -1928,3 +1928,168 @@
     max-height: 380px;
   }
 }
+/* =========================================================================
+   Parte 6: Layout Mobile Ordinato (senza fullscreen) & Fullscreen 1 riga
+   ========================================================================= */
+.controlsActionsGroup,
+.controlsPlaybackOptionsGroup,
+.controlsCloseGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mobilePlaybackLabel {
+  display: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--secondary-text-color);
+  white-space: nowrap;
+}
+
+/* Fullscreen (desktop e telefono orizzontale): timeline sopra + tutto su UNA sola riga */
+.stageLayoutFullscreen .controlsBar {
+  padding: 12px 14px 10px;
+  gap: 8px;
+}
+
+.stageLayoutFullscreen .controlsRow {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  gap: 6px;
+  justify-content: flex-start;
+  align-items: center;
+}
+
+.stageLayoutFullscreen .controlsRow::-webkit-scrollbar {
+  display: none;
+}
+
+.stageLayoutFullscreen .controlsLeft,
+.stageLayoutFullscreen .controlsRight,
+.stageLayoutFullscreen .controlsActionsGroup,
+.stageLayoutFullscreen .controlsPlaybackOptionsGroup,
+.stageLayoutFullscreen .controlsCloseGroup {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.stageLayoutFullscreen .ctrlBtn,
+.stageLayoutFullscreen .closePlayerBtn,
+.stageLayoutFullscreen .select {
+  height: 30px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.stageLayoutFullscreen .volumeRange {
+  width: 72px;
+  flex-shrink: 0;
+}
+
+.stageLayoutFullscreen .twixyRow2 {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.stageLayoutFullscreen .twixyRow2::-webkit-scrollbar {
+  display: none;
+}
+
+/* Mobile verticale (senza fullscreen): righe ordinate come da mockup */
+@media (max-width: 768px) {
+  .stageLayout:not(.stageLayoutFullscreen) .controlsBar {
+    padding: 10px;
+    gap: 10px;
+    border-radius: 12px;
+  }
+
+  .stageLayout:not(.stageLayoutFullscreen) .controlsRow {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .stageLayout:not(.stageLayoutFullscreen) .controlsLeft {
+    width: 100%;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .stageLayout:not(.stageLayoutFullscreen) .controlsLeft .volumeRange {
+    flex: 1 1 70px;
+    min-width: 60px;
+  }
+
+  .stageLayout:not(.stageLayoutFullscreen) .controlsRight {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .stageLayout:not(.stageLayoutFullscreen) .controlsActionsGroup {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .stageLayout:not(.stageLayoutFullscreen) .controlsActionsGroup .ctrlBtn {
+    width: 100%;
+    justify-content: center;
+    height: 36px;
+    border-radius: 8px;
+  }
+
+  .stageLayout:not(.stageLayoutFullscreen) .controlsPlaybackOptionsGroup {
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 8px;
+    border-radius: 10px;
+    background: var(--search-bar-color);
+    border: 1px solid var(--border-subtle-color);
+  }
+
+  .stageLayout:not(.stageLayoutFullscreen) .mobilePlaybackLabel {
+    display: inline-flex;
+    align-items: center;
+    margin-right: 2px;
+  }
+
+  .stageLayout:not(.stageLayoutFullscreen) .controlsPlaybackOptionsGroup .ctrlBtn {
+    height: 32px;
+    border-radius: 8px;
+  }
+
+  .stageLayout:not(.stageLayoutFullscreen) .controlsDivider {
+    display: none;
+  }
+
+  .stageLayout:not(.stageLayoutFullscreen) .controlsCloseGroup {
+    width: 100%;
+    display: flex;
+    justify-content: flex-start;
+  }
+
+  .stageLayout:not(.stageLayoutFullscreen) .closePlayerBtn {
+    height: 36px;
+    padding: 0 14px;
+    border-radius: 8px;
+  }
+}

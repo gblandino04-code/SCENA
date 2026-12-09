@@ -27,6 +27,7 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.security.KeyStore
@@ -365,12 +366,36 @@ class ScenaBridgePlugin : Plugin() {
                 toolbar.addView(makeBtn("←") { if (webView.canGoBack()) webView.goBack() })
                 toolbar.addView(makeBtn("↻") { webView.reload() })
                 toolbar.addView(titleView)
+                toolbar.addView(makeBtn("+ Segui") {
+                    val u = webView.url ?: startUrl
+                    val t = webView.title ?: ""
+                    try {
+                        webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('open');}catch(e){}})()", null)
+                    } catch (_: Exception) { }
+                    notifyListeners("mangaTrackRequest", JSObject().put("url", u).put("title", t))
+                    Toast.makeText(act, "Serie aggiunta al tracking SCENA", Toast.LENGTH_SHORT).show()
+                })
                 toolbar.addView(makeBtn("★ Salva") {
                     val u = webView.url ?: startUrl
                     val t = webView.title ?: ""
-                    notifyListeners("mangaBookmarkRequest", JSObject().put("url", u).put("title", t))
+                    try {
+                        webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('bookmark');}catch(e){}})()") {
+                            notifyListeners("mangaBookmarkRequest", JSObject().put("url", u).put("title", t))
+                        }
+                    } catch (_: Exception) {
+                        notifyListeners("mangaBookmarkRequest", JSObject().put("url", u).put("title", t))
+                    }
+                    Toast.makeText(act, "Segnalibro capitolo salvato", Toast.LENGTH_SHORT).show()
                 })
-                toolbar.addView(makeBtn("✕") { dialog.dismiss() })
+                toolbar.addView(makeBtn("✕") {
+                    try {
+                        webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('close');}catch(e){}})()") {
+                            dialog.dismiss()
+                        }
+                    } catch (_: Exception) {
+                        dialog.dismiss()
+                    }
+                })
 
                 webView.settings.apply {
                     javaScriptEnabled = true
@@ -415,6 +440,11 @@ class ScenaBridgePlugin : Plugin() {
                 root.addView(toolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
                 root.addView(webView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
                 dialog.setContentView(root)
+                dialog.setOnCancelListener {
+                    try {
+                        webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('close');}catch(e){}})()", null)
+                    } catch (_: Exception) { }
+                }
                 dialog.setOnDismissListener {
                     try { webView.destroy() } catch (_: Exception) { }
                     notifyListeners("mangaReaderClosed", JSObject().put("ok", true))

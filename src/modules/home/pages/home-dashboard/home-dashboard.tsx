@@ -61,7 +61,7 @@ const APP_CARDS_META: Record<string, IAppCardMeta> = {
     label: 'Manga',
     desc: 'Manga, manhwa e manhua da browser con tracking',
     route: '/manga',
-    iconPath: './app-icons/manga.png?v=3',
+    iconPath: './app-icons/manga.png?v=6',
   },
 };
 
@@ -229,24 +229,6 @@ export function HomePage() {
 
   const installedApps = useMemo(() => {
     const raw = [...(storeOverview?.installed || [])];
-    if (!raw.some((m) => m.id === 'manga')) {
-      raw.push({
-        id: 'manga',
-        name: 'Manga',
-        description: 'Manga, manhwa e manhua da browser isolato con tracking e sync.',
-        icon: 'icon.png',
-        category: 'manga',
-        version: '1.0.0',
-        min_core: '0.1.0',
-        watchparty_protocol: 1,
-        ui_page: 'manga',
-        permissions: ['network', 'local_storage'],
-        dependencies: [],
-        changelog: 'App Manga globale con Comix.to, AsuraScans e MangaUnion.',
-        installed: true,
-        previous_versions: [],
-      });
-    }
     return raw.sort((a, b) => {
       const oa = APP_CARDS_META[a.id]?.order ?? 99;
       const ob = APP_CARDS_META[b.id]?.order ?? 99;

@@ -67,6 +67,7 @@ DEFAULT_HISTORY_ENABLED: Dict[str, bool] = {
     "anime": True,
     "movies_tv": True,
     "sport": True,
+    "manga": True,
 }
 
 DEFAULT_MANGA_ENABLED_SITES: Dict[str, bool] = {
@@ -575,6 +576,28 @@ SETTINGS_SCHEMA: Dict[str, Dict[str, Any]] = {
         "scope": "device",
         "platform": "all",
     },
+    "manga_default_check_mode": {
+        "default": "auto",
+        "type": "enum",
+        "choices": ("auto", "it", "en", "all"),
+        "section": "manga",
+        "scope": "user_pref",
+        "platform": "all",
+    },
+    "manga_check_on_startup": {
+        "default": True,
+        "type": "bool",
+        "section": "manga",
+        "scope": "device",
+        "platform": "all",
+    },
+    "manga_count_decimal_chapters": {
+        "default": True,
+        "type": "bool",
+        "section": "manga",
+        "scope": "user_pref",
+        "platform": "all",
+    },
     "manga_notify_interval_min": {
         "default": 60,
         "type": "int",
@@ -727,6 +750,16 @@ def extract_syncable_user_preferences(cfg: Dict[str, Any]) -> Dict[str, Any]:
     for key, spec in SETTINGS_SCHEMA.items():
         if spec.get("scope") == "user_pref":
             out[key] = copy.deepcopy(cfg.get(key, spec["default"]))
+    # Migrazione automatica: rimuove siti legacy mangatime.org/.net dismessi
+    _drop_legacy_mangatime = ("mangatime.org", "www.mangatime.org", "mangatime.net", "www.mangatime.net")
+    if isinstance(out.get("manga_enabled_sites"), dict):
+        for _dk in _drop_legacy_mangatime:
+            out["manga_enabled_sites"].pop(_dk, None)
+    if isinstance(out.get("manga_custom_sites"), list):
+        out["manga_custom_sites"] = [
+            _cs for _cs in out["manga_custom_sites"]
+            if not (isinstance(_cs, dict) and any(_dk in str(_cs.get("domain") or _cs.get("url") or "").lower() for _dk in ("mangatime.org", "mangatime.net")))
+        ]
     return out
 
 

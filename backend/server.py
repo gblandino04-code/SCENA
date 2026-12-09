@@ -664,6 +664,7 @@ class ScenaBackendServer:
     def start(self) -> int:
         app = self
         self.bookmarks.start_background_checker()
+        self.manga_service.start_background_checker()
         self.account_sync.start_background_poller()
         self._start_catalog_poller()
         self._start_sport_prewarm()
@@ -1057,6 +1058,9 @@ class ScenaBackendServer:
                         allowed_hosts = [h for s in sites for h in (s.get("hosts") or [])]
                         script_js = build_injected_tracker_script(
                             resume_img_index=int(resume_pos.get("img_index") or 0),
+                            resume_scroll_ratio=float(resume_pos.get("scroll_ratio") or 0.0),
+                            resume_page_num=int(resume_pos.get("page_num") or 0),
+                            resume_reading_mode=str(resume_pos.get("reading_mode") or ""),
                             allowed_hosts=allowed_hosts,
                         )
                         self._send_json(200, {
@@ -2012,6 +2016,12 @@ class ScenaBackendServer:
                         return
 
                     if path == "/api/v1/history/clear":
+                        _clr_src = str(body.get("source") or "").strip().lower()
+                        if _clr_src in ("", "manga"):
+                            try:
+                                app.manga_service.clear_history()
+                            except Exception:
+                                pass
                         self._send_json(200, app.watch_history.clear(str(body.get("source") or "")))
                         return
 
@@ -2186,6 +2196,11 @@ class ScenaBackendServer:
                                         ratio=float(body.get("ratio") or 0.0),
                                         dwell_sec=int(body.get("dwell_sec") or 0),
                                         chapter_text_override=str(body.get("chapter_text") or ""),
+                                        scroll_ratio=float(body.get("scroll_ratio") or 0.0),
+                                        page_num=int(body.get("page_num") or 0),
+                                        total_pages=int(body.get("total_pages") or 0),
+                                        reading_mode=str(body.get("reading_mode") or ""),
+                                        reason=str(body.get("reason") or "tick"),
                                     ),
                                 )
                                 return
@@ -2209,13 +2224,59 @@ class ScenaBackendServer:
                                         title=str(body.get("title") or ""),
                                         chapter_text=str(body.get("chapter_text") or ""),
                                         img_index=int(body.get("img_index") or 0),
+                                        scroll_ratio=float(body.get("scroll_ratio") or 0.0),
+                                        page_num=int(body.get("page_num") or 0),
+                                        total_pages=int(body.get("total_pages") or 0),
+                                        reading_mode=str(body.get("reading_mode") or ""),
                                     ),
                                 )
+                                return
+                            if path == "/api/v1/manga/history/clear":
+                                res_mh = app.manga_service.clear_history()
+                                try:
+                                    app.watch_history.clear("manga")
+                                except Exception:
+                                    pass
+                                self._send_json(200, res_mh)
+                                return
+                            if path == "/api/v1/manga/history/delete":
+                                self._send_json(200, app.manga_service.remove_history_item(str(body.get("url") or "")))
                                 return
                             if path == "/api/v1/manga/bookmark/delete":
                                 self._send_json(
                                     200,
                                     app.manga_service.remove_chapter_bookmark(str(body.get("id") or "")),
+                                )
+                                return
+                            if path == "/api/v1/manga/ingest-feed":
+                                self._send_json(200, app.manga_service.ingest_feed_html(str(body.get("source") or "mangaunion"), str(body.get("html") or "")))
+                                return
+                            if path == "/api/v1/manga/series/mark-read":
+                                self._send_json(200, app.manga_service.mark_series_as_read(str(body.get("series_id") or "")))
+                                return
+                            if path == "/api/v1/manga/series/confirm-mu":
+                                self._send_json(
+                                    200,
+                                    app.manga_service.confirm_mangaupdates_match(
+                                        series_id=str(body.get("series_id") or ""),
+                                        mu_id=str(body.get("mu_id") or ""),
+                                        title=str(body.get("title") or ""),
+                                        cover_url=str(body.get("cover_url") or ""),
+                                    ),
+                                )
+                                return
+                            if path == "/api/v1/manga/check-releases":
+                                self._send_json(200, app.manga_service.check_new_chapters(str(body.get("series_id") or ""), scope=str(body.get("scope") or "all"), mangaunion_html=str(body.get("mangaunion_html") or "")))
+                                return
+                            if path == "/api/v1/manga/series/status":
+                                self._send_json(
+                                    200,
+                                    app.manga_service.set_series_status(
+                                        series_id=str(body.get("series_id") or ""),
+                                        publication_status=body.get("publication_status"),
+                                        preferred_lang=body.get("preferred_lang"),
+                                        notify_enabled=body.get("notify_enabled"),
+                                    ),
                                 )
                                 return
                             if path == "/api/v1/manga/link":

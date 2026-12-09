@@ -288,7 +288,7 @@ export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeA
                   setManualAuthInput(e.target.value);
                   if (manualError) setManualError('');
                 }}
-                placeholder="Incolla header Cookie completo (con SID e SAPISID)…"
+                placeholder="Incolla Cookie completo, cURL/fetch o token ya29…"
                 disabled={manualBusy}
                 style={{
                   flex: 1,

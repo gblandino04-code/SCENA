@@ -812,7 +812,7 @@ export function TwitchPage() {
 
             <form className={styles.tokenForm} onSubmit={handleManualTokenSubmit}>
               <label className={styles.tokenLabel} htmlFor="twitch-oauth-token-input">
-                Oppure incolla direttamente un token OAuth Twitch:
+                Oppure incolla un token OAuth o il cookie auth-token di Twitch:
               </label>
               <div className={styles.tokenRow}>
                 <input
@@ -821,7 +821,7 @@ export function TwitchPage() {
                   className={styles.tokenInput}
                   value={manualToken}
                   onChange={(e) => setManualToken(e.target.value)}
-                  placeholder="Token OAuth Twitch…"
+                  placeholder="Token OAuth o cookie auth-token=…"
                 />
                 <button type="submit" className="sc-btn-secondary" disabled={loginWithToken.isPending}>
                   Connetti

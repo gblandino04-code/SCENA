@@ -82,6 +82,7 @@ const HISTORY_SOURCES: Array<{ id: string; label: string }> = [
   { id: 'youtube', label: 'YouTube' },
   { id: 'twitch', label: 'Twitch' },
   { id: 'sport', label: 'Sport' },
+  { id: 'manga', label: 'Manga' },
 ];
 
 const THEME_OPTIONS: Array<{ id: ScenaTheme; label: string; desc: string }> = [
@@ -257,6 +258,7 @@ export function SettingsPage() {
     youtube: true,
     twitch: true,
     sport: true,
+    manga: true,
   };
 
   const notifyEnabled = settingsData?.settings?.notify_enabled !== false;
@@ -320,6 +322,10 @@ export function SettingsPage() {
       await scenaClient.clearWatchHistory(source);
       if (!source || source === 'youtube') {
         await window.scena?.youtube?.clearHistory?.();
+      }
+      if (!source || source === 'manga') {
+        await scenaClient.clearMangaHistory().catch(() => {});
+        queryClient.invalidateQueries({ queryKey: ['manga', 'overview'] });
       }
       queryClient.invalidateQueries({ queryKey: ['watch-history'] });
       refreshYtHistoryStats();
@@ -1308,6 +1314,34 @@ export function SettingsPage() {
                     onChange={(e) => updateSettings.mutate({ manga_notify_new_chapters: e.target.checked })}
                   />
                 </label>
+
+                <label className={styles.toggleRow}>
+                  <div>
+                    <strong>
+                      Controlla nuovi capitoli all&apos;avvio <span className={styles.scopePillA}>Dispositivo · Tipo A</span>
+                    </strong>
+                    <span>Esegue un controllo di recupero all&apos;apertura di SCENA per rilevare capitoli usciti ad app chiusa.</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settingsData?.settings?.manga_check_on_startup !== false}
+                    onChange={(e) => updateSettings.mutate({ manga_check_on_startup: e.target.checked })}
+                  />
+                </label>
+
+                <label className={styles.toggleRow}>
+                  <div>
+                    <strong>
+                      Conta i capitoli .5 / decimali <span className={styles.scopePillB}>Sincronizzata · Tipo B</span>
+                    </strong>
+                    <span>Include capitoli reali come 12.5 nel conteggio +N dei nuovi capitoli (disattiva per contare solo i capitoli interi).</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settingsData?.settings?.manga_count_decimal_chapters !== false}
+                    onChange={(e) => updateSettings.mutate({ manga_count_decimal_chapters: e.target.checked })}
+                  />
+                </label>
               </div>
 
               <div className={styles.selectGrid}>
@@ -1391,6 +1425,26 @@ export function SettingsPage() {
                     <option value={60}>Ogni 1 ora (predefinito)</option>
                     <option value={180}>Ogni 3 ore</option>
                     <option value={360}>Ogni 6 ore</option>
+                  </select>
+                </label>
+
+                <label className={styles.fieldBox}>
+                  <span>
+                    Motore controllo predefinito <span className={styles.scopePillB}>Tipo B</span>
+                  </span>
+                  <select
+                    className={styles.selectInput}
+                    value={settingsData?.settings?.manga_default_check_mode || 'auto'}
+                    onChange={(e) =>
+                      updateSettings.mutate({
+                        manga_default_check_mode: e.target.value as 'auto' | 'it' | 'en' | 'all',
+                      })
+                    }
+                  >
+                    <option value="auto">Auto (segue la fonte che leggi)</option>
+                    <option value="it">Solo ITA (MangaUnion /ultime-aggiunte)</option>
+                    <option value="en">Solo Globale / EN (MangaUpdates)</option>
+                    <option value="all">Tutte (senza mescolare contatori)</option>
                   </select>
                 </label>
               </div>
