@@ -20,10 +20,11 @@ android {
     namespace = "com.scena.app"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
+        targetSdk 36
         ndk { abiFilters "arm64-v8a" }
         applicationId "com.scena.app"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 3
+        versionCode 5
         versionName "2.3.2"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
