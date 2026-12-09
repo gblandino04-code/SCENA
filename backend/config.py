@@ -54,7 +54,7 @@ elif IS_FROZEN:
 else:
     MODULES_DIR = DATA_DIR / "modules"
 
-CORE_VERSION = os.environ.get("SCENA_CORE_VERSION", "").strip() or "2.3.2"
+CORE_VERSION = os.environ.get("SCENA_CORE_VERSION", "").strip() or "2.3.3"
 WATCHPARTY_PROTOCOL = 1
 DEFAULT_CATALOG_URL = "https://github.com/gblandino04-code/SCENA/releases/latest/download/index.json"
 DEFAULT_WP_LINK_BASE_URL = "https://gblandino04-code.github.io/SCENA/join.html"
