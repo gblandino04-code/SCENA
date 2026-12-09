@@ -101,18 +101,21 @@ jobs:
             exit 1
           fi
           echo "OK persistent debug.keystore verificato!"
-      - name: Build Debug APK
+      - name: Build Release APK
+        env:
+          SCENA_VERSION_CODE: ${{ github.run_number }}
+          SCENA_KEYSTORE_PATH: /home/runner/.android/debug.keystore
         working-directory: android
-        run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon --max-workers=2 -Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.repository.max.tentatives=6
+        run: chmod +x gradlew && ./gradlew assembleRelease --no-daemon --max-workers=2 -Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.repository.max.tentatives=6
 
       - name: Verify APK signing certificate
         run: |
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          "$APKSIGNER" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk
+          "$APKSIGNER" verify --print-certs android/app/build/outputs/apk/release/app-release.apk
       - name: Rename APK with version and build number
         run: |
           VER=$(node -p "require('./package.json').version")
-          cp android/app/build/outputs/apk/debug/app-debug.apk "android/app/build/outputs/apk/debug/SCENA-v${VER}-b${{ github.run_number }}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "android/app/build/outputs/apk/debug/SCENA-v${VER}-b${{ github.run_number }}.apk"
 
       - name: Upload SCENA Android APK
         uses: actions/upload-artifact@v4

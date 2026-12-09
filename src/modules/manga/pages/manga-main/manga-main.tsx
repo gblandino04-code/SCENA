@@ -15,8 +15,7 @@ import {
   RefreshCw,
   Star,
   Trash2,
-  X,
-} from 'lucide-react';
+  X,, Maximize, Minimize } from 'lucide-react';
 import { scenaClient } from '@/shared/api-client/scenaClient';
 import type { IMangaMetadataMatch, IMangaSiteEntry } from '@/shared/types/scena.types';
 import styles from './manga-main.module.css';
@@ -259,6 +258,23 @@ export function MangaPage() {
     window.open(clean, '_blank', 'noopener,noreferrer');
   };
 
+  const [isBrowserFullscreen, setIsBrowserFullscreen] = useState(false);
+  const handleToggleBrowserFullscreen = () => {
+    const nextFs = !Boolean(document.fullscreenElement || isBrowserFullscreen);
+    setIsBrowserFullscreen(nextFs);
+    if (nextFs) {
+      document.documentElement.requestFullscreen?.().catch(() => {
+        window.scena?.setWindowFullscreen?.(true).catch(() => {});
+      });
+    } else if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {
+        window.scena?.setWindowFullscreen?.(false).catch(() => {});
+      });
+    } else {
+      window.scena?.setWindowFullscreen?.(false).catch(() => {});
+    }
+  };
+
   const closeBrowser = async () => {
     setReaderOpen(false);
     await window.scena?.manga?.close?.().catch(() => { });
@@ -444,6 +460,15 @@ export function MangaPage() {
               <button type="button" className="sc-btn-primary" onClick={handleSaveChapterBookmark}>
                 <Bookmark size={14} />
                 <span>Salva capitolo</span>
+              </button>
+              <button
+                type="button"
+                className="sc-btn-secondary"
+                onClick={handleToggleBrowserFullscreen}
+                title={isBrowserFullscreen ? 'Esci da schermo intero' : 'Schermo intero'}
+              >
+                {isBrowserFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}
+                <span>{isBrowserFullscreen ? 'Riduci' : 'Schermo intero'}</span>
               </button>
               <button type="button" className="sc-btn-secondary" onClick={closeBrowser} title="Chiudi reader">
                 <X size={14} />

@@ -90,7 +90,7 @@ class ScenaBackendService : Service() {
                 env?.callAttr("__setitem__", "SCENA_DATA_DIR", dataDir.absolutePath)
                 env?.callAttr("__setitem__", "SCENA_MODULES_DIR", modulesDir.absolutePath)
                 env?.callAttr("__setitem__", "SCENA_CONFIG_PATH", configPath.absolutePath)
-                env?.callAttr("__setitem__", "SCENA_CORE_VERSION", "2.3.5")
+                env?.callAttr("__setitem__", "SCENA_CORE_VERSION", "2.3.6")
                 env?.callAttr("__setitem__", "SCENA_MOBILE", "android")
 
                 val serverMod = py.getModule("backend.server")

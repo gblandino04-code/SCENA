@@ -59,7 +59,7 @@ _PROXY_NET_STATS = {
 _LAST_APPLIED_PROFILE = None  # {"profile": dict, "channel": str, "mono": float}
 _PROFILE_INHERIT_MAX_AGE_SEC = 20.0
 
-_WORKSPACE_MIRROR_ROOT = r"d:\Progetti\Twixy Complete - Copia"
+_WORKSPACE_MIRROR_ROOT = r"<twixy-workspace>"
 _MAX_LOG_BYTES = 8 * 1024 * 1024  # 8 MB per file con rotazione automatica .1
 
 

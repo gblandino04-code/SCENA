@@ -16,6 +16,11 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.view.Gravity
+import android.widget.FrameLayout
+import android.view.MotionEvent
+import android.view.GestureDetector
+import android.os.Looper
+import android.os.Handler
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
@@ -326,76 +331,158 @@ class ScenaBridgePlugin : Plugin() {
             return
         }
 
+        fun stripResumeFromTracker(script: String): String {
+            return script
+                .replace(Regex("""var\s+RESUME_IMG_INDEX\s*=\s*[^;]+;"""), "var RESUME_IMG_INDEX = 0;")
+                .replace(Regex("""var\s+RESUME_PAGE_NUM\s*=\s*[^;]+;"""), "var RESUME_PAGE_NUM = 0;")
+                .replace(Regex("""var\s+RESUME_SCROLL_RATIO\s*=\s*[^;]+;"""), "var RESUME_SCROLL_RATIO = 0;")
+        }
+
         act.runOnUiThread {
             try {
                 val dialog = Dialog(act, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
-                val root = LinearLayout(act).apply {
-                    orientation = LinearLayout.VERTICAL
+                val container = FrameLayout(act).apply {
                     setBackgroundColor(Color.parseColor("#0D0F14"))
                 }
 
-                val toolbar = LinearLayout(act).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setBackgroundColor(Color.parseColor("#141821"))
-                    setPadding(12, 10, 12, 10)
-                }
-
                 val webView = WebView(act)
-                val titleView = TextView(act).apply {
-                    text = "SCENA Manga"
+                var initialResumeConsumed = false
+                val uiHandler = Handler(Looper.getMainLooper())
+
+                val settingsBtn = Button(act).apply {
+                    text = "? Impostazioni"
+                    textSize = 13f
+                    isAllCaps = false
                     setTextColor(Color.WHITE)
-                    textSize = 14f
-                    maxLines = 1
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        setMargins(12, 0, 12, 0)
+                    setBackgroundColor(Color.parseColor("#E6141821"))
+                    setPadding(28, 14, 28, 14)
+                    visibility = View.GONE
+                }
+                val hideSettingsRunnable = Runnable {
+                    settingsBtn.visibility = View.GONE
+                }
+
+                fun showSettingsBtnTemporarily() {
+                    uiHandler.removeCallbacks(hideSettingsRunnable)
+                    settingsBtn.visibility = View.VISIBLE
+                    uiHandler.postDelayed(hideSettingsRunnable, 3000L)
+                }
+
+                fun toggleSettingsBtn() {
+                    if (settingsBtn.visibility == View.VISIBLE) {
+                        uiHandler.removeCallbacks(hideSettingsRunnable)
+                        settingsBtn.visibility = View.GONE
+                    } else {
+                        showSettingsBtnTemporarily()
                     }
                 }
 
-                fun makeBtn(label: String, onClick: () -> Unit): Button {
-                    return Button(act).apply {
-                        text = label
-                        textSize = 12f
+                fun openSettingsMenu() {
+                    uiHandler.removeCallbacks(hideSettingsRunnable)
+                    settingsBtn.visibility = View.GONE
+
+                    val menuDialog = Dialog(act)
+                    val panel = LinearLayout(act).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setBackgroundColor(Color.parseColor("#141821"))
+                        setPadding(32, 28, 32, 28)
+                    }
+                    val header = TextView(act).apply {
+                        text = webView.title?.ifBlank { "Impostazioni Reader" } ?: "Impostazioni Reader"
                         setTextColor(Color.WHITE)
-                        setBackgroundColor(Color.parseColor("#232938"))
-                        setPadding(18, 6, 18, 6)
-                        setOnClickListener { onClick() }
+                        textSize = 15f
+                        maxLines = 1
+                        setPadding(0, 0, 0, 18)
                     }
-                }
+                    panel.addView(header)
 
-                toolbar.addView(makeBtn("←") { if (webView.canGoBack()) webView.goBack() })
-                toolbar.addView(makeBtn("↻") { webView.reload() })
-                toolbar.addView(titleView)
-                toolbar.addView(makeBtn("+ Segui") {
-                    val u = webView.url ?: startUrl
-                    val t = webView.title ?: ""
-                    try {
-                        webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('open');}catch(e){}})()", null)
-                    } catch (_: Exception) { }
-                    notifyListeners("mangaTrackRequest", JSObject().put("url", u).put("title", t))
-                    Toast.makeText(act, "Serie aggiunta al tracking SCENA", Toast.LENGTH_SHORT).show()
-                })
-                toolbar.addView(makeBtn("★ Salva") {
-                    val u = webView.url ?: startUrl
-                    val t = webView.title ?: ""
-                    try {
-                        webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('bookmark');}catch(e){}})()") {
+                    fun addAction(title: String, desc: String, onClick: () -> Unit) {
+                        val row = LinearLayout(act).apply {
+                            orientation = LinearLayout.VERTICAL
+                            setBackgroundColor(Color.parseColor("#232938"))
+                            setPadding(24, 18, 24, 18)
+                            layoutParams = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT
+                            ).apply { setMargins(0, 0, 0, 14) }
+                            setOnClickListener {
+                                menuDialog.dismiss()
+                                onClick()
+                            }
+                        }
+                        val tvTitle = TextView(act).apply {
+                            text = title
+                            setTextColor(Color.WHITE)
+                            textSize = 14f
+                        }
+                        val tvDesc = TextView(act).apply {
+                            text = desc
+                            setTextColor(Color.parseColor("#B0B8C8"))
+                            textSize = 12f
+                            setPadding(0, 4, 0, 0)
+                        }
+                        row.addView(tvTitle)
+                        row.addView(tvDesc)
+                        panel.addView(row)
+                    }
+
+                    addAction("+ Segui serie", "Aggiunge la serie al tracking automatico dei capitoli letti.") {
+                        val u = webView.url ?: startUrl
+                        val t = webView.title ?: ""
+                        try {
+                            webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('open');}catch(e){}})()", null)
+                        } catch (_: Exception) { }
+                        notifyListeners("mangaTrackRequest", JSObject().put("url", u).put("title", t))
+                        Toast.makeText(act, "Serie aggiunta al tracking SCENA", Toast.LENGTH_SHORT).show()
+                    }
+                    addAction("? Salva capitolo", "Salva il capitolo corrente e la posizione nei segnalibri.") {
+                        val u = webView.url ?: startUrl
+                        val t = webView.title ?: ""
+                        try {
+                            webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('bookmark');}catch(e){}})()") {
+                                notifyListeners("mangaBookmarkRequest", JSObject().put("url", u).put("title", t))
+                            }
+                        } catch (_: Exception) {
                             notifyListeners("mangaBookmarkRequest", JSObject().put("url", u).put("title", t))
                         }
-                    } catch (_: Exception) {
-                        notifyListeners("mangaBookmarkRequest", JSObject().put("url", u).put("title", t))
+                        Toast.makeText(act, "Segnalibro capitolo salvato", Toast.LENGTH_SHORT).show()
                     }
-                    Toast.makeText(act, "Segnalibro capitolo salvato", Toast.LENGTH_SHORT).show()
-                })
-                toolbar.addView(makeBtn("✕") {
-                    try {
-                        webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('close');}catch(e){}})()") {
+                    addAction("? Indietro", "Torna alla pagina o al capitolo precedente nel browser.") {
+                        if (webView.canGoBack()) webView.goBack()
+                    }
+                    addAction("? Ricarica", "Ricarica la pagina corrente del sito manga.") {
+                        webView.reload()
+                    }
+                    addAction("? Chiudi reader", "Salva il punto di lettura attuale e torna a SCENA.") {
+                        try {
+                            webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('close');}catch(e){}})()") {
+                                dialog.dismiss()
+                            }
+                        } catch (_: Exception) {
                             dialog.dismiss()
                         }
-                    } catch (_: Exception) {
-                        dialog.dismiss()
+                    }
+
+                    menuDialog.setContentView(panel)
+                    menuDialog.window?.setLayout(
+                        (act.resources.displayMetrics.widthPixels * 0.90).toInt(),
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                    menuDialog.show()
+                }
+
+                settingsBtn.setOnClickListener { openSettingsMenu() }
+
+                val gestureDetector = GestureDetector(act, object : GestureDetector.SimpleOnGestureListener() {
+                    override fun onDoubleTap(e: MotionEvent): Boolean {
+                        toggleSettingsBtn()
+                        return true
                     }
                 })
+                webView.setOnTouchListener { _, event ->
+                    gestureDetector.onTouchEvent(event)
+                    false
+                }
 
                 webView.settings.apply {
                     javaScriptEnabled = true
@@ -430,22 +517,39 @@ class ScenaBridgePlugin : Plugin() {
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
-                        titleView.text = view?.title?.ifBlank { url ?: "SCENA Manga" } ?: "SCENA Manga"
                         if (trackerScript.isNotBlank() && view != null) {
-                            view.evaluateJavascript(trackerScript, null)
+                            val isFirstStart = !initialResumeConsumed && (url == null || url.trimEnd('/') == startUrl.trimEnd('/'))
+                            initialResumeConsumed = true
+                            val scriptToRun = if (isFirstStart) {
+                                trackerScript
+                            } else {
+                                "try{window.scrollTo(0,0);}catch(e){}\n" + stripResumeFromTracker(trackerScript)
+                            }
+                            view.evaluateJavascript(scriptToRun, null)
                         }
                     }
                 }
 
-                root.addView(toolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-                root.addView(webView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-                dialog.setContentView(root)
+                container.addView(
+                    webView,
+                    FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                )
+                container.addView(
+                    settingsBtn,
+                    FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        gravity = Gravity.TOP or Gravity.START
+                        setMargins(24, 32, 0, 0)
+                    }
+                )
+
+                dialog.setContentView(container)
                 dialog.setOnCancelListener {
                     try {
                         webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('close');}catch(e){}})()", null)
                     } catch (_: Exception) { }
                 }
                 dialog.setOnDismissListener {
+                    uiHandler.removeCallbacks(hideSettingsRunnable)
                     try { webView.destroy() } catch (_: Exception) { }
                     notifyListeners("mangaReaderClosed", JSObject().put("ok", true))
                 }
@@ -584,6 +688,62 @@ class ScenaBridgePlugin : Plugin() {
                     }
                 }
                 conn.disconnect()
+
+                // verifica integrita APK scaricato (magic bytes PK, dimensione, firma SHA-256, versionCode)
+                if (totalBytes > 0L && downloaded != totalBytes) {
+                    outFile.delete()
+                    call.resolve(JSObject().put("ok", false).put("message", "Download incompleto ($downloaded / $totalBytes byte). Riprova."))
+                    return@Thread
+                }
+                val head = ByteArray(2)
+                val headRead = java.io.FileInputStream(outFile).use { it.read(head) }
+                if (headRead < 2 || head[0] != 0x50.toByte() || head[1] != 0x4B.toByte()) {
+                    outFile.delete()
+                    call.resolve(JSObject().put("ok", false).put("message", "Il file scaricato non ? un APK valido (intestazione non valida)."))
+                    return@Thread
+                }
+
+                fun extractCertSha256(pInfo: android.content.pm.PackageInfo?): String? {
+                    if (pInfo == null) return null
+                    val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        pInfo.signingInfo?.let { if (it.hasMultipleSigners()) it.apkContentsSigners else it.signingCertificateHistory }
+                    } else {
+                        @Suppress("DEPRECATION") pInfo.signatures
+                    }
+                    val certBytes = sigs?.firstOrNull()?.toByteArray() ?: return null
+                    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(certBytes)
+                    return digest.joinToString("") { "%02x".format(it) }
+                }
+
+                val pm = act.packageManager
+                val sigFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+                } else {
+                    @Suppress("DEPRECATION") android.content.pm.PackageManager.GET_SIGNATURES
+                }
+                val installedInfo = pm.getPackageInfo(act.packageName, sigFlag)
+                val archiveInfo = pm.getPackageArchiveInfo(outFile.absolutePath, sigFlag)
+                if (archiveInfo == null) {
+                    outFile.delete()
+                    call.resolve(JSObject().put("ok", false).put("message", "Impossibile leggere il pacchetto APK scaricato."))
+                    return@Thread
+                }
+
+                val installedSha = extractCertSha256(installedInfo)
+                val archiveSha = extractCertSha256(archiveInfo)
+                if (installedSha != null && archiveSha != null && installedSha != archiveSha) {
+                    outFile.delete()
+                    call.resolve(JSObject().put("ok", false).put("message", "Questa versione ? firmata con una chiave diversa: disinstalla SCENA e installala di nuovo"))
+                    return@Thread
+                }
+
+                val installedVc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) installedInfo.longVersionCode else @Suppress("DEPRECATION") installedInfo.versionCode.toLong()
+                val archiveVc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) archiveInfo.longVersionCode else @Suppress("DEPRECATION") archiveInfo.versionCode.toLong()
+                if (archiveVc < installedVc) {
+                    outFile.delete()
+                    call.resolve(JSObject().put("ok", false).put("message", "L'APK scaricato ha versionCode ($archiveVc) inferiore a quello installato ($installedVc)."))
+                    return@Thread
+                }
 
                 val apkUri = androidx.core.content.FileProvider.getUriForFile(
                     act,

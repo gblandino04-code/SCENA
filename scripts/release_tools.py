@@ -1,3 +1,4 @@
+import os
 """Strumenti di rilascio SCENA: keygen Ed25519, packaging moduli .zip, aggiornamento e firma index.json."""
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ if str(REPO_ROOT) not in sys.path:
 from backend.module_manager import sha256_file, validate_manifest
 
 DEFAULT_KEYS_DIR = Path.home() / ".scena-keys"
-DEFAULT_LOGOS_SRC = Path(r"D:\Progetti\VAZN\logos_clean")
+DEFAULT_LOGOS_SRC = Path(os.environ.get("SCENA_LOGOS_SRC", "assets/logos"))
 DEFAULT_RELEASE_BASE_URL = "https://github.com/gblandino04-code/SCENA/releases/latest/download"
 
 

@@ -1591,14 +1591,21 @@ class MangaService:
             if reached_read_threshold:
                 chapter_marked_read = True
 
-            if (reached_read_threshold or immediate_chapter_update) and is_tracked and auto_track:
+            if parsed["is_chapter"] and is_tracked and auto_track:
                 prev = self._store["progress"].get(sid) if isinstance(self._store["progress"].get(sid), dict) else None
                 prev_num = float(prev.get("chapter_num", -9999.0)) if prev else -9999.0
+                prev_ratio = float(prev.get("ratio", 0.0)) if prev else 0.0
+                prev_img = int(prev.get("img_index", 0) or 0) if prev else 0
                 new_num = float(parsed["chapter_num"])
                 ch_positions = dict((prev or {}).get("chapter_positions") or {})
                 ch_positions[parsed["url"]] = clean_img_idx
 
-                if prev is None or new_num >= prev_num:
+                should_advance = (
+                    prev is None
+                    or new_num > prev_num
+                    or (new_num == prev_num and (clean_ratio > prev_ratio or clean_img_idx > prev_img or is_open_or_exit))
+                )
+                if should_advance:
                     self._store["progress"][sid] = {
                         "series_id": sid,
                         "site_series_id": ss["id"],

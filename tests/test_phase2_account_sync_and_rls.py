@@ -313,7 +313,7 @@ class TestPhase2AccountSyncAndRLS(unittest.TestCase):
             "sync_auto_enabled": False,  # deterministic manual sync calls in test
             "sport_default_filter": "italy",
             "theme": "dark",
-            "download_dir": r"C:\Users\PC\Downloads\SCENA",
+            "download_dir": r"C:\Users\ExampleUser\Downloads\SCENA",
             "twitch_playback_profile": "stable_anti_ad",
         })
         cfg_path.write_text(json.dumps(cfg_data, indent=2), encoding="utf-8")
@@ -503,7 +503,7 @@ class TestPhase2AccountSyncAndRLS(unittest.TestCase):
                     "yt_oauth_token": "ya29.a0AfB_SECRET_SHOULD_NEVER_SYNC",
                     "session_cookie": "SID=abc; SAPISID=xyz",
                     "raw_token_val": "ya29.inline_secret",
-                    "local_cache": r"C:\Users\gblan\Videos\ep1.mp4",
+                    "local_cache": r"C:\Users\ExampleUser\Videos\ep1.mp4",
                 },
             })
             # Force newer local updated_at so Device 2 wins LWW metadata (title, pinned=True)
@@ -601,7 +601,7 @@ class TestPhase2AccountSyncAndRLS(unittest.TestCase):
             c1_after = cfg_mod.load_local_config()
             self.assertEqual(c1_after["sport_default_filter"], "all")
             self.assertEqual(c1_after["theme"], "black")
-            self.assertEqual(c1_after["download_dir"], r"C:\Users\PC\Downloads\SCENA")
+            self.assertEqual(c1_after["download_dir"], r"C:\Users\ExampleUser\Downloads\SCENA")
 
         # 5) 1-click Restore from pre-merge local backup on Device 2
         with patch.object(cfg_mod, "LOCAL_CONFIG_PATH", cfg2), patch.object(bm_mod, "BOOKMARKS_PATH", self.base / "android_phone" / "bookmarks.json"):

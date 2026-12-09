@@ -1,7 +1,7 @@
 # DESIGN.md — SCENA Design System (FreeTube-Inspired)
 
 > **Source of Truth** per lo stile visivo di **SCENA**.
-> Tutti i token base derivano direttamente dall'ispezione dei sorgenti di **FreeTube** (`D:\Progetti\FreeTube-development\src\renderer\themes.css`, `App.css`, `TopNav.scss`, `SideNav.css`, `ft-card.css`, `FtListVideo.scss`, `_ft-list-item.scss`).
+> Tutti i token base derivano direttamente dall'ispezione dei sorgenti di **FreeTube** (`<FreeTube-repo>`, `App.css`, `TopNav.scss`, `SideNav.css`, `ft-card.css`, `FtListVideo.scss`, `_ft-list-item.scss`).
 > Ogni misura ha un **singolo valore esatto** (nessun intervallo) e ogni componente è etichettato **[MVP]** oppure **[Fase 2]**.
 
 ---
@@ -206,5 +206,5 @@ Tutti gli stati di errore usano una card centrata `.ft-card` (`max-width: 480px`
 
 ## 7. Observed vs. Inferred Notes
 
-- **Osservati direttamente da FreeTube (`D:\Progetti\FreeTube-development`):** palette base `.dark` (`#212121`/`#262626`/`#303030`), `.black` (`#000000`/`#262626`), `.light` (`#f1f1f1`/`#ffffff`), font `Roboto`, altezza TopBar `60px` con griglia `1fr 440px 1fr`, larghezza SideNav `80px` / `200px` (`150ms`), scrollbar `10px`, `.live` `#ff2222`, `--destructive-color` `#f44336`.
+- **Osservati direttamente da FreeTube (`<FreeTube-repo>`):** palette base `.dark` (`#212121`/`#262626`/`#303030`), `.black` (`#000000`/`#262626`), `.light` (`#f1f1f1`/`#ffffff`), font `Roboto`, altezza TopBar `60px` con griglia `1fr 440px 1fr`, larghezza SideNav `80px` / `200px` (`150ms`), scrollbar `10px`, `.live` `#ff2222`, `--destructive-color` `#f44336`.
 - **Adattati per SCENA:** unificazione del token `--side-nav-active-color` su tutti i 3 temi; `--tertiary-text-color: #a3a3a3` nel tema Black; separazione esplicita tra `--primary-color` (`#673ab7`, solo superfici) e `--accent-fg` (`#9575cd` su Dark/Black, `#5e35b1` su Light); stati di errore e scope MVP/Fase 2.
