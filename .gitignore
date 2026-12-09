@@ -32,3 +32,7 @@ Thumbs.db
 .DS_Store
 
 vendor/mpv/
+
+# Android APK artifacts
+SCENA-Android-APK*.zip
+*.apk

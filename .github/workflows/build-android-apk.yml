@@ -88,8 +88,13 @@ jobs:
         working-directory: android
         run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon --max-workers=2 -Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.repository.max.tentatives=6
 
+      - name: Rename APK with version and build number
+        run: |
+          VER=$(node -p "require('./package.json').version")
+          cp android/app/build/outputs/apk/debug/app-debug.apk "android/app/build/outputs/apk/debug/SCENA-v${VER}-b${{ github.run_number }}.apk"
+
       - name: Upload SCENA Android APK
         uses: actions/upload-artifact@v4
         with:
           name: SCENA-Android-APK
-          path: android/app/build/outputs/apk/debug/*.apk
+          path: android/app/build/outputs/apk/debug/SCENA-v*.apk

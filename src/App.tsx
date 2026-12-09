@@ -226,6 +226,94 @@ function ScenaWorkspace() {
   const [wpModulePrompt, setWpModulePrompt] = useState<WatchPartyMediaCheck | null>(null);
   const [coreUpdate, setCoreUpdate] = useState<ICoreUpdateStatus | null>(null);
   const [coreUpdateDismissed, setCoreUpdateDismissed] = useState(false);
+
+  const getAndroidCoreBridge = () =>
+    (window as unknown as {
+      Capacitor?: {
+        Plugins?: {
+          ScenaBridge?: {
+            getAppVersion?: () => Promise<{ ok?: boolean; versionName?: string }>;
+            downloadAndInstallApk?: (opts: { url: string; version?: string }) => Promise<{ ok?: boolean; needsPermission?: boolean; message?: string }>;
+            openExternal?: (opts: { url: string }) => Promise<unknown>;
+            addListener?: (eventName: string, cb: (data: Record<string, unknown>) => void) => { remove?: () => void } | Promise<{ remove?: () => void }>;
+          };
+        };
+      };
+    }).Capacitor?.Plugins?.ScenaBridge;
+
+  const checkAndroidCoreUpdate = async () => {
+    const bridge = getAndroidCoreBridge();
+    if (!bridge) return;
+    try {
+      const vInfo = await bridge.getAppVersion?.();
+      const curV = String(vInfo?.versionName || '').trim();
+      const chk = await scenaClient.checkMobileCoreUpdate('android', curV);
+      setCoreUpdate({
+        status: chk.status === 'up-to-date' ? 'not-available' : chk.status,
+        currentVersion: chk.currentVersion || curV || '2.3.2',
+        availableVersion: chk.availableVersion || '',
+        progress: 0,
+        message: chk.message || '',
+        releaseNotes: chk.releaseNotes,
+        releaseName: chk.releaseName,
+        releaseDate: chk.releaseDate,
+        downloadUrl: chk.downloadUrl,
+        assetName: chk.assetName,
+        assetSize: chk.assetSize,
+      });
+      if (chk.status === 'available') {
+        setCoreUpdateDismissed(false);
+      }
+    } catch { }
+  };
+
+  const downloadAndroidCoreUpdate = async () => {
+    const bridge = getAndroidCoreBridge();
+    const dlUrl = coreUpdate?.downloadUrl || '';
+    if (!dlUrl) return;
+    if (bridge?.downloadAndInstallApk && dlUrl.toLowerCase().endsWith('.apk')) {
+      setCoreUpdate((prev) => (prev ? { ...prev, status: 'downloading', progress: 0, message: 'Avvio download APK\u2026' } : prev));
+      const res = await bridge.downloadAndInstallApk({ url: dlUrl, version: coreUpdate?.availableVersion || '' }).catch(() => null);
+      setCoreUpdate((prev) =>
+        prev
+          ? { ...prev, status: 'available', progress: res?.ok ? 100 : 0, message: res?.message || prev.message }
+          : prev
+      );
+      return;
+    }
+    if (bridge?.openExternal) {
+      await bridge.openExternal({ url: dlUrl }).catch(() => { });
+    } else {
+      window.open(dlUrl, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  useEffect(() => {
+    if (window.scena?.getCoreUpdateStatus || !backendReady) return;
+    const bridge = getAndroidCoreBridge();
+    if (!bridge) return;
+    let active = true;
+    let progressHandle: { remove?: () => void } | null = null;
+    void checkAndroidCoreUpdate();
+    try {
+      const res = bridge.addListener?.('apkDownloadProgress', (data) => {
+        if (!active) return;
+        const pct = Number(data?.progress ?? 0);
+        setCoreUpdate((prev) =>
+          prev ? { ...prev, status: 'downloading', progress: pct, message: `Download APK in corso\u2026 ${pct}%` } : prev
+        );
+      });
+      if (res && typeof (res as Promise<{ remove?: () => void }>).then === 'function') {
+        (res as Promise<{ remove?: () => void }>).then((h) => { progressHandle = h; }).catch(() => { });
+      } else if (res) {
+        progressHandle = res as { remove?: () => void };
+      }
+    } catch { }
+    return () => {
+      active = false;
+      try { progressHandle?.remove?.(); } catch { }
+    };
+  }, [backendReady]);
   const isInActiveRoom = Boolean(wpState && wpState.room_code && wpState.status !== 'disconnected');
   const isWpGuest = Boolean(isInActiveRoom && wpState && !wpState.is_leader);
   const [wpInstallError, setWpInstallError] = useState<string | null>(null);
@@ -465,7 +553,7 @@ function ScenaWorkspace() {
   const handleCheckAllUpdates = useCallback(async () => {
     try {
       await Promise.allSettled([
-        window.scena?.checkCoreUpdate?.(),
+        (window.scena?.checkCoreUpdate ? window.scena.checkCoreUpdate() : checkAndroidCoreUpdate()),
         scenaClient
           .getStoreOverview({ refresh: true, markSeen: false })
           .then((ov) => {
@@ -515,7 +603,7 @@ function ScenaWorkspace() {
       updatingModuleId={installModule.isPending ? String(installModule.variables || '') : ''}
       onCheckAllUpdates={handleCheckAllUpdates}
       onDownloadCoreUpdate={() => {
-        window.scena?.downloadCoreUpdate?.().catch(() => { });
+        if (window.scena?.downloadCoreUpdate) { window.scena.downloadCoreUpdate().catch(() => { }); } else { void downloadAndroidCoreUpdate(); }
       }}
       onInstallCoreUpdate={() => {
         window.scena?.installCoreUpdate?.().catch(() => { });
@@ -609,7 +697,7 @@ function ScenaWorkspace() {
                   type="button"
                   className="sc-btn-primary"
                   onClick={() => {
-                    window.scena?.downloadCoreUpdate?.().catch(() => { });
+                    if (window.scena?.downloadCoreUpdate) { window.scena.downloadCoreUpdate().catch(() => { }); } else { void downloadAndroidCoreUpdate(); }
                   }}
                 >
                   Scarica ora

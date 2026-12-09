@@ -77,7 +77,7 @@ def patch_root_gradle() -> None:
             1,
         )
     fp.write_text(txt, encoding="utf-8")
-    print(f"OK {fp} -> AGP 8.7.3 + Kotlin 2.0.21 + Chaquopy 16.0.0 + Google Maven Central Mirror")
+    print(f"OK {fp} -> AGP 8.9.1 + Kotlin 2.0.21 + Chaquopy 16.1.0 + Google Maven Central Mirror")
 
     gp = ANDROID_DIR / "gradle.properties"
     gp_txt = gp.read_text(encoding="utf-8") if gp.is_file() else ""
