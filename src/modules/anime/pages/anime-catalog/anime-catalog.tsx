@@ -391,6 +391,9 @@ export function AnimePage() {
       is_upcoming: isUpcoming,
       series_status: anime.status_raw || anime.status || undefined,
       track_releases: !isCompleted || isUpcoming,
+      watched_episodes: 0,
+      tracked_season: 1,
+      current_episode: { season: 1, episode: 1 },
       extra: { episodeNumber: 1, lang: 'SUB_ITA' },
     });
   };

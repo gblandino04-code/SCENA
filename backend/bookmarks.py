@@ -787,6 +787,7 @@ class BookmarkManager:
                 ),
                 "known_episodes": known_ep_val,
                 "watched_episodes": watched_ep_val,
+                "current_episode": data.get("current_episode") if isinstance(data.get("current_episode"), dict) else prev.get("current_episode"),
                 "known_seasons": int(
                     data.get("known_seasons") if data.get("known_seasons") is not None else prev.get("known_seasons", 0)
                 ),

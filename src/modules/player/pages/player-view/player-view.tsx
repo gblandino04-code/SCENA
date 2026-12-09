@@ -3176,6 +3176,11 @@ export function PlayerPage() {
           : scDetailQuery.data?.title?.episodes.length || existingBookmark?.known_episodes || 0,
       known_seasons: scDetailQuery.data?.title?.seasons.length || existingBookmark?.known_seasons || 0,
       track_releases: !isTrackingReleases,
+      tracked_season: target.seasonNumber || scDetailQuery.data?.title?.current_season || 1,
+      watched_episodes: target.episodeNumber ? Math.max(0, target.episodeNumber - 1) : existingBookmark?.watched_episodes,
+      current_episode: target.episodeNumber
+        ? { season: target.seasonNumber || 1, episode: target.episodeNumber, episode_id: target.episodeId }
+        : existingBookmark?.current_episode,
       extra: {
         ...(existingBookmark?.extra || {}),
         type: target.mediaType || scDetailQuery.data?.title?.type,

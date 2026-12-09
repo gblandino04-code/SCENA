@@ -4,7 +4,7 @@
   "description": "Catalogo Film e Serie TV con auto-risoluzione dominio, stagioni/episodi e flussi HLS Full HD.",
   "icon": "icon.png",
   "category": "movies_tv",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "min_core": "0.1.0",
   "watchparty_protocol": 1,
   "ui_page": "movies_tv",

@@ -4,7 +4,7 @@
   "description": "Catalogo AnimeUnion SUB ITA e DUB ITA, calendario settimanale, archivio filtri e riproduzione diretta.",
   "icon": "icon.png",
   "category": "anime",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "min_core": "0.1.0",
   "watchparty_protocol": 1,
   "ui_page": "anime",

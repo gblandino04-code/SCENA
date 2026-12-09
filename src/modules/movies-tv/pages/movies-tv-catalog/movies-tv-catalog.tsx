@@ -232,30 +232,14 @@ export function MoviesTvPage() {
         is_upcoming: isUpcoming,
         track_releases: isUpcoming || item.type === 'tv',
         known_seasons: item.seasons_count || 0,
-        extra: { type: item.type, seasonNumber: item.type === 'tv' ? 1 : undefined },
+        watched_episodes: 0,
+        tracked_season: item.type === 'tv' ? 1 : undefined,
+        current_episode: item.type === 'tv' ? { season: 1, episode: 1 } : undefined,
+        extra: { type: item.type, seasonNumber: item.type === 'tv' ? 1 : undefined, episodeNumber: item.type === 'tv' ? 1 : undefined },
       });
     }
   };
 
-  const toggleTrackTitle = (item: IMovieTvTitle, isUpcoming = false) => {
-    const id = `movies_tv:${item.id}`;
-    const existing = savedMap.get(id);
-    const currentlyTracking = Boolean(existing?.track_releases);
-    upsert.mutate({
-      id,
-      source: 'movies_tv',
-      media_id: String(item.id),
-      slug: item.slug,
-      title: item.name,
-      aspect: '2:3',
-      cover_url: item.poster_url,
-      category: isUpcoming ? 'upcoming_movie' : item.type === 'tv' ? 'tv' : 'saved',
-      is_upcoming: isUpcoming,
-      track_releases: !currentlyTracking,
-      known_seasons: item.seasons_count || existing?.known_seasons || 0,
-      extra: { ...(existing?.extra || {}), type: item.type, seasonNumber: item.type === 'tv' ? 1 : undefined },
-    });
-  };
 
   const renderTitleCard = (t: IMovieTvTitle, keyPrefix: string, isUpcoming = false) => {
     const bid = `movies_tv:${t.id}`;
@@ -285,7 +269,6 @@ export function MoviesTvPage() {
         }
         onOpen={() => openTitle(t)}
         onToggleBookmark={() => toggleBookmark(t, isUpcoming)}
-        onToggleTrack={isUpcoming || t.type === 'tv' ? () => toggleTrackTitle(t, isUpcoming) : undefined}
       />
     );
   };
