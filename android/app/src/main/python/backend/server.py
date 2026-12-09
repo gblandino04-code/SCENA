@@ -354,10 +354,11 @@ class ScenaBackendServer:
             pass
         return self._yt_Core
 
-    def check_github_core_update(self, platform: str = "") -> Dict[str, Any]:
+    def check_github_core_update(self, platform: str = "", current_version: str = "") -> Dict[str, Any]:
         """Controlla su GitHub Releases se esiste una nuova versione SCENA per Android (.apk) o iOS (.ipa)."""
         plat = str(platform or os.environ.get("SCENA_MOBILE") or "").strip().lower()
-        cur = str(CORE_VERSION or "2.1.0").lstrip("v")
+        cur_raw = str(current_version or CORE_VERSION or "2.3.1").strip().lstrip("v")
+        cur = cur_raw if re.match(r"^\d+\.\d+\.\d+", cur_raw) else str(CORE_VERSION or "2.3.1").lstrip("v")
         try:
             r = requests.get(
                 "https://api.github.com/repos/gblandino04-code/SCENA/releases/latest",
@@ -365,27 +366,42 @@ class ScenaBackendServer:
                 timeout=10.0,
             )
             if r.status_code != 200:
-                return {"ok": True, "status": "idle", "currentVersion": cur}
+                return {"ok": True, "status": "idle", "currentVersion": cur, "message": f"GitHub HTTP {r.status_code}"}
             rel = r.json()
             tag = str(rel.get("tag_name") or "").strip().lstrip("v")
             if not re.match(r"^\d+\.\d+\.\d+$", tag) or compare_semver(tag, cur) <= 0:
-                return {"ok": True, "status": "up-to-date", "currentVersion": cur, "availableVersion": tag or cur}
+                return {
+                    "ok": True,
+                    "status": "up-to-date",
+                    "currentVersion": cur,
+                    "availableVersion": tag or cur,
+                    "message": f"SCENA è già aggiornata (v{cur}).",
+                }
             assets = rel.get("assets") or []
             dl_url = str(rel.get("html_url") or "https://github.com/gblandino04-code/SCENA/releases/latest")
+            asset_name = ""
+            asset_size = 0
             want_ext = ".ipa" if plat == "ios" else (".apk" if plat == "android" else "")
             if want_ext:
                 for a in assets:
-                    name = str((a or {}).get("name") or "").lower()
-                    if name.endswith(want_ext) and a.get("browser_download_url"):
+                    name = str((a or {}).get("name") or "")
+                    if name.lower().endswith(want_ext) and a.get("browser_download_url"):
                         dl_url = str(a["browser_download_url"])
+                        asset_name = name
+                        asset_size = int((a or {}).get("size") or 0)
                         break
             return {
                 "ok": True,
                 "status": "available",
                 "currentVersion": cur,
                 "availableVersion": tag,
+                "releaseName": str(rel.get("name") or f"v{tag}"),
+                "releaseDate": str(rel.get("published_at") or ""),
                 "releaseNotes": str(rel.get("body") or "").strip()[:2000],
                 "downloadUrl": dl_url,
+                "assetName": asset_name,
+                "assetSize": asset_size,
+                "message": f"Nuova versione v{tag} disponibile su GitHub Releases.",
             }
         except Exception as exc:
             return {"ok": True, "status": "error", "currentVersion": cur, "message": str(exc)}
@@ -1673,7 +1689,8 @@ class ScenaBackendServer:
 
                     if path == "/api/v1/core-update/check":
                         plat = (qs.get("platform") or [""])[0]
-                        self._send_json(200, app.check_github_core_update(platform=plat))
+                        cur_v = (qs.get("current") or [""])[0]
+                        self._send_json(200, app.check_github_core_update(platform=plat, current_version=cur_v))
                         return
 
                     # --- YouTube Mobile / Fallback API (GET) ---

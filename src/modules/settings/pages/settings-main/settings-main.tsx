@@ -244,12 +244,73 @@ export function SettingsPage() {
     }).catch(() => { });
   }, []);
 
+  const getAndroidUpdaterBridge = () =>
+    (window as unknown as {
+      Capacitor?: {
+        Plugins?: {
+          ScenaBridge?: {
+            getAppVersion?: () => Promise<{ ok?: boolean; versionName?: string }>;
+            downloadAndInstallApk?: (opts: { url: string; version?: string }) => Promise<{ ok?: boolean; needsPermission?: boolean; message?: string }>;
+            openExternal?: (opts: { url: string }) => Promise<unknown>;
+            addListener?: (eventName: string, cb: (data: Record<string, unknown>) => void) => { remove?: () => void } | Promise<{ remove?: () => void }>;
+          };
+        };
+      };
+    }).Capacitor?.Plugins?.ScenaBridge;
+
   useEffect(() => {
-    window.scena?.getCoreUpdateStatus?.().then((st) => setCoreUpdate(st)).catch(() => { });
-    return window.scena?.onCoreUpdateStatus?.((st) => {
-      setCoreUpdate(st);
-      if (st.status !== 'checking') setCoreUpdateBusy(false);
-    });
+    if (window.scena?.getCoreUpdateStatus) {
+      window.scena.getCoreUpdateStatus().then((st) => setCoreUpdate(st)).catch(() => { });
+      return window.scena.onCoreUpdateStatus?.((st) => {
+        setCoreUpdate(st);
+        if (st.status !== 'checking') setCoreUpdateBusy(false);
+      });
+    }
+    const bridge = getAndroidUpdaterBridge();
+    if (!bridge) return;
+    let active = true;
+    let progressHandle: { remove?: () => void } | null = null;
+    (async () => {
+      try {
+        const vInfo = await bridge.getAppVersion?.();
+        const curV = String(vInfo?.versionName || '').trim();
+        const chk = await scenaClient.checkMobileCoreUpdate('android', curV);
+        if (!active) return;
+        setCoreUpdate({
+          status: chk.status === 'up-to-date' ? 'not-available' : chk.status,
+          currentVersion: chk.currentVersion || curV || '2.3.1',
+          availableVersion: chk.availableVersion || '',
+          progress: 0,
+          message: chk.message || '',
+          releaseNotes: chk.releaseNotes,
+          releaseName: chk.releaseName,
+          releaseDate: chk.releaseDate,
+          downloadUrl: chk.downloadUrl,
+          assetName: chk.assetName,
+          assetSize: chk.assetSize,
+        });
+      } catch { }
+    })();
+    try {
+      const res = bridge.addListener?.('apkDownloadProgress', (data) => {
+        if (!active) return;
+        const pct = Number(data?.progress ?? 0);
+        setCoreUpdate((prev) =>
+          prev
+            ? { ...prev, status: 'downloading', progress: pct, message: `Download APK in corso… ${pct}%` }
+            : prev
+        );
+      });
+      if (res && typeof (res as Promise<{ remove?: () => void }>).then === 'function') {
+        (res as Promise<{ remove?: () => void }>).then((h) => { progressHandle = h; }).catch(() => { });
+      } else if (res) {
+        progressHandle = res as { remove?: () => void };
+      }
+    } catch { }
+    return () => {
+      active = false;
+      try { progressHandle?.remove?.(); } catch { }
+    };
   }, []);
 
   const historyEnabledMap = settingsData?.settings?.history_enabled || {
@@ -375,10 +436,33 @@ export function SettingsPage() {
     setCoreUpdateBusy(true);
     setCoreUpdateFeedback('');
     try {
-      const res = await window.scena?.checkCoreUpdate?.();
-      if (res && !res.ok && res.message) {
-        setCoreUpdateFeedback(res.message);
+      if (window.scena?.checkCoreUpdate) {
+        const res = await window.scena.checkCoreUpdate();
+        if (res && !res.ok && res.message) {
+          setCoreUpdateFeedback(res.message);
+        }
+        return;
       }
+      const bridge = getAndroidUpdaterBridge();
+      const vInfo = await bridge?.getAppVersion?.();
+      const curV = String(vInfo?.versionName || '').trim();
+      const chk = await scenaClient.checkMobileCoreUpdate('android', curV);
+      setCoreUpdate({
+        status: chk.status === 'up-to-date' ? 'not-available' : chk.status,
+        currentVersion: chk.currentVersion || curV || '2.3.1',
+        availableVersion: chk.availableVersion || '',
+        progress: 0,
+        message: chk.message || '',
+        releaseNotes: chk.releaseNotes,
+        releaseName: chk.releaseName,
+        releaseDate: chk.releaseDate,
+        downloadUrl: chk.downloadUrl,
+        assetName: chk.assetName,
+        assetSize: chk.assetSize,
+      });
+      if (chk.message) setCoreUpdateFeedback(chk.message);
+    } catch (err) {
+      setCoreUpdateFeedback(err instanceof Error ? err.message : 'Errore controllo aggiornamenti.');
     } finally {
       setCoreUpdateBusy(false);
     }
@@ -388,10 +472,33 @@ export function SettingsPage() {
     setCoreUpdateBusy(true);
     setCoreUpdateFeedback('');
     try {
-      const res = await window.scena?.downloadCoreUpdate?.();
-      if (res && !res.ok && res.message) {
-        setCoreUpdateFeedback(res.message);
+      if (window.scena?.downloadCoreUpdate) {
+        const res = await window.scena.downloadCoreUpdate();
+        if (res && !res.ok && res.message) {
+          setCoreUpdateFeedback(res.message);
+        }
+        return;
       }
+      const dlUrl = coreUpdate?.downloadUrl || '';
+      const bridge = getAndroidUpdaterBridge();
+      if (!dlUrl) {
+        setCoreUpdateFeedback('Nessun file APK trovato nella release GitHub.');
+        return;
+      }
+      if (bridge?.downloadAndInstallApk && dlUrl.toLowerCase().endsWith('.apk')) {
+        setCoreUpdate((prev) => (prev ? { ...prev, status: 'downloading', progress: 0, message: 'Avvio download APK…' } : prev));
+        const res = await bridge.downloadAndInstallApk({ url: dlUrl, version: coreUpdate?.availableVersion || '' });
+        if (res?.message) setCoreUpdateFeedback(res.message);
+        setCoreUpdate((prev) => (prev ? { ...prev, status: 'available', progress: res?.ok ? 100 : 0 } : prev));
+        return;
+      }
+      if (bridge?.openExternal) {
+        await bridge.openExternal({ url: dlUrl });
+      } else {
+        window.open(dlUrl, '_blank', 'noopener,noreferrer');
+      }
+    } catch (err) {
+      setCoreUpdateFeedback(err instanceof Error ? err.message : 'Errore download APK.');
     } finally {
       setCoreUpdateBusy(false);
     }

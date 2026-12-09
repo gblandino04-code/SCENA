@@ -1253,6 +1253,9 @@ export interface ICoreUpdateStatus {
   releaseNotes?: string;
   releaseName?: string;
   releaseDate?: string;
+  downloadUrl?: string;
+  assetName?: string;
+  assetSize?: number;
 }
 
 /* --- Electron preload bridge --- */

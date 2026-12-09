@@ -475,4 +475,138 @@ class ScenaBridgePlugin : Plugin() {
             }
         }
     }
+
+    // =========================================================================
+    // Auto-Updater Android via GitHub Releases (.apk + FileProvider)
+    // =========================================================================
+    @PluginMethod
+    fun getAppVersion(call: PluginCall) {
+        val act = activity
+        if (act == null) {
+            call.resolve(JSObject().put("ok", false).put("versionName", ""))
+            return
+        }
+        try {
+            val pInfo = act.packageManager.getPackageInfo(act.packageName, 0)
+            val vName = pInfo.versionName ?: ""
+            val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pInfo.longVersionCode else @Suppress("DEPRECATION") pInfo.versionCode.toLong()
+            call.resolve(JSObject().put("ok", true).put("versionName", vName).put("versionCode", vCode))
+        } catch (e: Exception) {
+            call.resolve(JSObject().put("ok", false).put("versionName", "").put("error", e.message ?: ""))
+        }
+    }
+
+    @PluginMethod
+    fun downloadAndInstallApk(call: PluginCall) {
+        val apkUrl = (call.getString("url") ?: "").trim()
+        if (!apkUrl.startsWith("https://") && !apkUrl.startsWith("http://")) {
+            call.resolve(JSObject().put("ok", false).put("message", "URL APK non valido."))
+            return
+        }
+        val act = activity
+        if (act == null) {
+            call.resolve(JSObject().put("ok", false).put("message", "Activity Android non disponibile."))
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !act.packageManager.canRequestPackageInstalls()) {
+            try {
+                val permIntent = Intent(
+                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${act.packageName}")
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                act.startActivity(permIntent)
+            } catch (_: Exception) { }
+            call.resolve(
+                JSObject()
+                    .put("ok", false)
+                    .put("needsPermission", true)
+                    .put("message", "Abilita 'Installa app sconosciute' per SCENA nelle impostazioni Android e ripremi Scarica.")
+            )
+            return
+        }
+
+        Thread {
+            try {
+                var currentUrl = apkUrl
+                var conn: java.net.HttpURLConnection? = null
+                var redirects = 0
+                while (redirects < 6) {
+                    val c = java.net.URL(currentUrl).openConnection() as java.net.HttpURLConnection
+                    c.instanceFollowRedirects = true
+                    c.connectTimeout = 15000
+                    c.readTimeout = 30000
+                    c.setRequestProperty("User-Agent", "SCENA-Android-Updater")
+                    c.connect()
+                    val code = c.responseCode
+                    if (code in 301..308) {
+                        val loc = c.getHeaderField("Location") ?: break
+                        c.disconnect()
+                        currentUrl = loc
+                        redirects++
+                    } else {
+                        conn = c
+                        break
+                    }
+                }
+                if (conn == null || conn.responseCode != 200) {
+                    val sc = conn?.responseCode ?: -1
+                    conn?.disconnect()
+                    call.resolve(JSObject().put("ok", false).put("message", "Download APK fallito (HTTP $sc)."))
+                    return@Thread
+                }
+
+                val totalBytes = conn.contentLengthLong
+                val outFile = File(act.cacheDir, "scena-update.apk")
+                if (outFile.exists()) outFile.delete()
+
+                var downloaded = 0L
+                var lastPct = -1
+                conn.inputStream.use { input ->
+                    java.io.FileOutputStream(outFile).use { output ->
+                        val buf = ByteArray(32768)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            downloaded += n
+                            val pct = if (totalBytes > 0L) ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100) else -1
+                            if (pct != lastPct && (pct == 100 || pct < 0 || pct - lastPct >= 2)) {
+                                lastPct = pct
+                                notifyListeners(
+                                    "apkDownloadProgress",
+                                    JSObject()
+                                        .put("progress", if (pct >= 0) pct else 0)
+                                        .put("downloadedBytes", downloaded)
+                                        .put("totalBytes", totalBytes)
+                                )
+                            }
+                        }
+                    }
+                }
+                conn.disconnect()
+
+                val apkUri = androidx.core.content.FileProvider.getUriForFile(
+                    act,
+                    "${act.packageName}.fileprovider",
+                    outFile
+                )
+                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(apkUri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                act.runOnUiThread {
+                    try {
+                        act.startActivity(installIntent)
+                        call.resolve(JSObject().put("ok", true).put("message", "Installer Android aperto."))
+                    } catch (e: Exception) {
+                        call.resolve(JSObject().put("ok", false).put("message", e.message ?: "Impossibile avviare l'installer Android."))
+                    }
+                }
+            } catch (e: Exception) {
+                call.resolve(JSObject().put("ok", false).put("message", e.message ?: "Errore download APK."))
+            }
+        }.start()
+    }
+
 }

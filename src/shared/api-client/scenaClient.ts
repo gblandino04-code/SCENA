@@ -1312,6 +1312,24 @@ class ScenaApiClient {
     return this.request('POST', '/api/v1/store/install', { module_id: moduleId });
   }
 
+  public checkMobileCoreUpdate(platform = 'android', currentVersion = ''): Promise<{
+    ok: true;
+    status: string;
+    currentVersion: string;
+    availableVersion?: string;
+    releaseName?: string;
+    releaseDate?: string;
+    releaseNotes?: string;
+    downloadUrl?: string;
+    assetName?: string;
+    assetSize?: number;
+    message?: string;
+  }> {
+    const params = new URLSearchParams({ platform });
+    if (currentVersion) params.set('current', currentVersion);
+    return this.request('GET', `/api/v1/core-update/check?${params.toString()}`);
+  }
+
   public updateAllStoreModules(): Promise<{
     ok: true;
     updated: string[];
