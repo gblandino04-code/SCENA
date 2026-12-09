@@ -21,6 +21,15 @@ const DEFAULT_TWIXY: ITwixySettings = {
 };
 
 export function TwixySettingsModal({ open, onClose }: ITwixySettingsModalProps) {
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('scena:mpv-modal-block', { detail: { open: Boolean(open) } }));
+    return () => {
+      if (open) {
+        window.dispatchEvent(new CustomEvent('scena:mpv-modal-block', { detail: { open: false } }));
+      }
+    };
+  }, [open]);
+
   const [form, setForm] = useState<ITwixySettings>(DEFAULT_TWIXY);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');

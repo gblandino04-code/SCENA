@@ -2569,8 +2569,96 @@ function createMainWindow(forceShow = false) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      webviewTag: true,
     },
   });
+
+  // [SCENA-TWITCH-WEBVIEW-RETOLDSHIELD]
+  {
+    const twitchSess = session.fromPartition('persist:scena-twitch');
+    if (!twitchSess.__scenaRetoldConfigured) {
+      twitchSess.__scenaRetoldConfigured = true;
+      const csaiBlockHosts = [
+        'imasdk.googleapis.com',
+        'doubleclick.net',
+        'googlesyndication.com',
+        'amazon-adsystem.com',
+        'scorecardresearch.com',
+      ];
+      twitchSess.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => {
+        const u = String(details.url || '').toLowerCase();
+        if (csaiBlockHosts.some((h) => u.includes(h))) {
+          return callback({ cancel: true });
+        }
+        return callback({});
+      });
+      twitchSess.webRequest.onBeforeSendHeaders(
+        { urls: ['https://player.twitch.tv/*', 'https://*.twitch.tv/*'] },
+        (details, callback) => {
+          const reqHeaders = { ...(details.requestHeaders || {}) };
+          if (String(details.url || '').startsWith('https://player.twitch.tv/')) {
+            reqHeaders.Referer = 'https://player.twitch.tv/';
+          }
+          callback({ requestHeaders: reqHeaders });
+        }
+      );
+      twitchSess.webRequest.onHeadersReceived(
+        { urls: ['https://player.twitch.tv/*', 'https://*.twitch.tv/*'] },
+        (details, callback) => {
+          const headers = { ...(details.responseHeaders || {}) };
+          for (const key of Object.keys(headers)) {
+            const lk = key.toLowerCase();
+            if (lk === 'x-frame-options') {
+              delete headers[key];
+            } else if (lk === 'content-security-policy') {
+              headers[key] = (headers[key] || []).map((val) => {
+                let s = String(val).replace(/frame-ancestors[^;]*(;|$)/gi, '');
+                if (/worker-src/i.test(s)) {
+                  if (!/worker-src[^;]*blob:/i.test(s)) s = s.replace(/worker-src/i, 'worker-src blob:');
+                } else {
+                  s += '; worker-src blob: https:';
+                }
+                if (/script-src/i.test(s) && !/script-src[^;]*blob:/i.test(s)) {
+                  s = s.replace(/script-src/i, 'script-src blob:');
+                }
+                return s;
+              });
+            }
+          }
+          callback({ responseHeaders: headers });
+        }
+      );
+    }
+
+    mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+      const part = String(params?.partition || '');
+      const src = String(params?.src || '');
+      if (part !== 'persist:scena-twitch' || !src.startsWith('https://player.twitch.tv/')) {
+        event.preventDefault();
+        return;
+      }
+      webPreferences.preload = path.join(__dirname, 'twitchWebviewPreload.js');
+      webPreferences.nodeIntegration = false;
+      webPreferences.contextIsolation = true;
+      webPreferences.sandbox = false;
+      webPreferences.backgroundThrottling = false;
+    });
+
+    mainWindow.webContents.on('did-attach-webview', (_ev, wc) => {
+      wc.on('console-message', (_e, _level, message) => {
+        const msg = String(message || '');
+        if (msg === '__SCENA_WV_ACTIVITY__') {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('scena:twitch-wv-activity');
+          }
+          return;
+        }
+        if (msg.includes('[SCENA-RetoldShield]')) {
+          console.log(msg);
+        }
+      });
+    });
+  }
 
   // Tasti laterali del mouse (4 e 5) su Windows -> Indietro / Avanti nella cronologia SCENA
   mainWindow.on('app-command', (_ev, cmd) => {
@@ -2857,6 +2945,7 @@ async function ensureMpvOverlayWindow() {
 }
 
 async function syncMpvOverlayWindow(state) {
+  return { ok: true, disabled: true };
   mpvOverlayLastState = state || null;
   if (!state || !state.active || !mainWindow || mainWindow.isDestroyed() || mainWindow.isMinimized()) {
     if (mpvOverlayWindow && !mpvOverlayWindow.isDestroyed()) {
@@ -3279,6 +3368,9 @@ function registerIpc() {
 
   ipcMain.handle('scena:set-window-fullscreen', (_ev, fsFlag) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mangaView && mangaViewAttached) {
+        return setMangaFullscreen(Boolean(fsFlag));
+      }
       mainWindow.setFullScreen(Boolean(fsFlag));
       if (!fsFlag && mpvOverlayWindow && !mpvOverlayWindow.isDestroyed()) {
         mpvOverlayWindow.setIgnoreMouseEvents(true);
@@ -3467,6 +3559,136 @@ let mangaAllowedHosts = new Set(['comix.to', 'www.comix.to', 'asurascans.com', '
 let mangaAdBlockDomains = new Set(['doubleclick.net', 'googlesyndication.com', 'popads.net', 'popcash.net', 'exoclick.com', 'juicyads.com', 'adsterra.com', 'onclickalgo.com', 'tsyndicate.com', 'mgid.com', 'taboola.com', 'propellerads.com']);
 let mangaAdblockEnabled = true;
 let mangaSessionHooked = false;
+let mangaFullscreen = false;
+let mangaLastNormalBounds = null;
+let mangaWinHooked = false;
+
+function applyMangaFullscreenBounds() {
+  if (!mangaFullscreen || !mangaView || !mangaViewAttached || !mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    const [w, h] = mainWindow.getContentSize();
+    if (w > 0 && h > 0) {
+      mangaView.setBounds({ x: 0, y: 0, width: w, height: h });
+    }
+  } catch (_) { }
+}
+
+function syncMangaFullscreenUi() {
+  if (!mangaView) return;
+  const wc = mangaView.webContents;
+  if (!wc || wc.isDestroyed()) return;
+  if (mangaFullscreen) {
+    const injectBtnJs = `(function(){
+      try {
+        var existing = document.getElementById('__scena_manga_exit_fs_btn');
+        if (!existing) {
+          var btn = document.createElement('button');
+          btn.id = '__scena_manga_exit_fs_btn';
+          btn.type = 'button';
+          btn.title = 'Esci da schermo intero (Esc)';
+          btn.setAttribute('aria-label', 'Esci da schermo intero');
+          btn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/></svg>';
+          btn.style.cssText = [
+            'position:fixed',
+            'top:12px',
+            'right:14px',
+            'z-index:2147483647',
+            'width:34px',
+            'height:34px',
+            'border-radius:999px',
+            'border:1px solid rgba(255,255,255,0.22)',
+            'background:rgba(15,17,23,0.58)',
+            'color:#ffffff',
+            'display:flex',
+            'align-items:center',
+            'justify-content:center',
+            'cursor:pointer',
+            'opacity:0.28',
+            'backdrop-filter:blur(8px)',
+            '-webkit-backdrop-filter:blur(8px)',
+            'box-shadow:0 4px 14px rgba(0,0,0,0.4)',
+            'transition:opacity 160ms ease, transform 140ms ease, background 160ms ease',
+            'padding:0',
+            'margin:0',
+            'outline:none'
+          ].join(';') + ';';
+          btn.addEventListener('mouseenter', function(){
+            btn.style.opacity = '0.96';
+            btn.style.background = 'rgba(20,22,30,0.88)';
+            btn.style.transform = 'scale(1.06)';
+          });
+          btn.addEventListener('mouseleave', function(){
+            btn.style.opacity = '0.28';
+            btn.style.background = 'rgba(15,17,23,0.58)';
+            btn.style.transform = 'scale(1)';
+          });
+          btn.addEventListener('click', function(ev){
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (window.__scenaMangaBridge && typeof window.__scenaMangaBridge.exitFullscreen === 'function') {
+              window.__scenaMangaBridge.exitFullscreen();
+            }
+          });
+          (document.body || document.documentElement).appendChild(btn);
+        }
+        if (!window.__scenaMangaFsKeyBound) {
+          window.__scenaMangaFsKeyBound = true;
+          window.addEventListener('keydown', function(ev){
+            if (ev.key === 'Escape' || ev.key === 'F11') {
+              if (document.getElementById('__scena_manga_exit_fs_btn') && window.__scenaMangaBridge && typeof window.__scenaMangaBridge.exitFullscreen === 'function') {
+                ev.preventDefault();
+                window.__scenaMangaBridge.exitFullscreen();
+              }
+            }
+          }, true);
+        }
+      } catch (_) {}
+    })();`;
+    wc.executeJavaScript(injectBtnJs, true).catch(() => { });
+  } else {
+    wc.executeJavaScript("(function(){try{var b=document.getElementById('__scena_manga_exit_fs_btn');if(b)b.remove();}catch(_){}})()", true).catch(() => { });
+  }
+}
+
+function setMangaFullscreen(enabled, opts = {}) {
+  const next = Boolean(enabled);
+  const fromWin = Boolean(opts.fromWindowEvent);
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (next && (!mangaView || !mangaViewAttached)) return false;
+
+  mangaFullscreen = next;
+  if (next) {
+    if (!fromWin && !mainWindow.isFullScreen()) {
+      try { mainWindow.setFullScreen(true); } catch (_) { }
+    }
+    applyMangaFullscreenBounds();
+    setTimeout(applyMangaFullscreenBounds, 80);
+    setTimeout(applyMangaFullscreenBounds, 220);
+    syncMangaFullscreenUi();
+    setTimeout(syncMangaFullscreenUi, 140);
+  } else {
+    syncMangaFullscreenUi();
+    if (!fromWin) {
+      if (mainWindow.isFullScreen()) {
+        try { mainWindow.setFullScreen(false); } catch (_) { }
+      }
+      try {
+        mainWindow.webContents.executeJavaScript('if (document.fullscreenElement) document.exitFullscreen().catch(()=>{});', true).catch(() => { });
+      } catch (_) { }
+    }
+    const restore = () => {
+      if (mangaFullscreen || !mangaView || !mangaViewAttached || !mangaLastNormalBounds) return;
+      try { mangaView.setBounds(mangaLastNormalBounds); } catch (_) { }
+    };
+    restore();
+    setTimeout(restore, 100);
+    setTimeout(restore, 260);
+  }
+  try {
+    mainWindow.webContents.send('scena:manga-fullscreen-changed', mangaFullscreen);
+  } catch (_) { }
+  return mangaFullscreen;
+}
 
 function isHostInSet(host, setObj) {
   const h = String(host || '').toLowerCase().trim();
@@ -3552,6 +3774,32 @@ async function injectMangaTrackerForCurrentPage() {
 
 function ensureMangaView() {
   if (!mainWindow || mainWindow.isDestroyed()) return null;
+  if (!mangaWinHooked) {
+    mangaWinHooked = true;
+    mainWindow.on('resize', () => {
+      if (mangaFullscreen) applyMangaFullscreenBounds();
+    });
+    mainWindow.on('enter-full-screen', () => {
+      if (mangaView && mangaViewAttached && !mangaFullscreen) {
+        setMangaFullscreen(true, { fromWindowEvent: true });
+      } else if (mangaFullscreen) {
+        applyMangaFullscreenBounds();
+      }
+    });
+    mainWindow.on('enter-html-full-screen', () => {
+      if (mangaView && mangaViewAttached && !mangaFullscreen) {
+        setMangaFullscreen(true, { fromWindowEvent: true });
+      } else if (mangaFullscreen) {
+        applyMangaFullscreenBounds();
+      }
+    });
+    mainWindow.on('leave-full-screen', () => {
+      if (mangaFullscreen) setMangaFullscreen(false, { fromWindowEvent: true });
+    });
+    mainWindow.on('leave-html-full-screen', () => {
+      if (mangaFullscreen) setMangaFullscreen(false, { fromWindowEvent: true });
+    });
+  }
   const mangaSess = session.fromPartition('persist:scena-manga');
   if (!mangaSessionHooked) {
     mangaSessionHooked = true;
@@ -3594,14 +3842,21 @@ function ensureMangaView() {
     wc.on('did-start-loading', sendMangaStateToRenderer);
     wc.on('did-stop-loading', sendMangaStateToRenderer);
     wc.on('did-navigate', sendMangaStateToRenderer);
+    wc.on('dom-ready', () => {
+      sendMangaStateToRenderer();
+      injectMangaTrackerForCurrentPage().catch(() => { });
+      if (mangaFullscreen) syncMangaFullscreenUi();
+    });
     wc.on('did-navigate-in-page', () => {
       sendMangaStateToRenderer();
       injectMangaTrackerForCurrentPage().catch(() => { });
+      if (mangaFullscreen) syncMangaFullscreenUi();
     });
     wc.on('page-title-updated', sendMangaStateToRenderer);
     wc.on('did-finish-load', () => {
       sendMangaStateToRenderer();
       injectMangaTrackerForCurrentPage().catch(() => { });
+      if (mangaFullscreen) syncMangaFullscreenUi();
     });
   }
   if (!mangaViewAttached) {
@@ -3649,16 +3904,33 @@ ipcMain.handle('scena:manga-open', async (_ev, opts = {}) => {
 ipcMain.handle('scena:manga-bounds', (_ev, bounds = {}) => {
   if (!mangaView || !mangaViewAttached) return { ok: false };
   try {
-    mangaView.setBounds({
+    const nextB = {
       x: Math.max(0, Math.round(Number(bounds.x) || 0)),
       y: Math.max(0, Math.round(Number(bounds.y) || 0)),
       width: Math.max(0, Math.round(Number(bounds.width) || 0)),
       height: Math.max(0, Math.round(Number(bounds.height) || 0)),
-    });
+    };
+    if (nextB.width > 40 && nextB.height > 40) {
+      mangaLastNormalBounds = nextB;
+    }
+    if (mangaFullscreen) {
+      applyMangaFullscreenBounds();
+      return { ok: true, fullscreen: true };
+    }
+    mangaView.setBounds(nextB);
     return { ok: true };
   } catch (_) {
     return { ok: false };
   }
+});
+
+ipcMain.handle('scena:manga-fullscreen', (_ev, enabled) => {
+  return { ok: true, fullscreen: setMangaFullscreen(Boolean(enabled)) };
+});
+
+ipcMain.on('scena:manga-exit-fullscreen', (ev) => {
+  if (!mangaView || ev.sender !== mangaView.webContents) return;
+  setMangaFullscreen(false);
 });
 
 ipcMain.handle('scena:manga-nav', async (_ev, opts = {}) => {
@@ -3678,19 +3950,38 @@ ipcMain.handle('scena:manga-nav', async (_ev, opts = {}) => {
 });
 
 ipcMain.handle('scena:manga-close', async () => {
+  let closeAck = null;
   if (mangaView && mangaViewAttached) {
     try {
       const wc = mangaView.webContents;
       if (wc && !wc.isDestroyed()) {
-        const payload = await Promise.race([
+        let payload = await Promise.race([
           wc.executeJavaScript("(function(){try{return window.__scenaMangaFlush ? window.__scenaMangaFlush('close') : null;}catch(e){return null;}})()", true),
-          new Promise((r) => setTimeout(() => r(null), 400)),
+          new Promise((r) => setTimeout(() => r(null), 650)),
         ]);
+        if (!payload || typeof payload !== 'object' || !payload.url) {
+          const fallbackUrl = wc.getURL() || '';
+          const fallbackTitle = wc.getTitle() || '';
+          if (fallbackUrl.startsWith('http://') || fallbackUrl.startsWith('https://')) {
+            try {
+              const fh = new URL(fallbackUrl).hostname.toLowerCase();
+              if (mangaAllowedHosts.size === 0 || isHostInSet(fh, mangaAllowedHosts)) {
+                payload = { url: fallbackUrl, title: fallbackTitle, reason: 'close' };
+              }
+            } catch (_) { }
+          }
+        }
         if (payload && typeof payload === 'object' && payload.url) {
-          await fetchBackendJsonLocal('POST', '/api/v1/manga/event', { ...payload, reason: 'close' });
+          closeAck = await fetchBackendJsonLocal('POST', '/api/v1/manga/event', { ...payload, reason: 'close' });
+          if (closeAck && closeAck.ok && mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('scena:manga-event-ack', closeAck);
+          }
         }
       }
     } catch (_) { }
+  }
+  if (mangaFullscreen) {
+    setMangaFullscreen(false);
   }
   if (mangaView && mangaViewAttached && mainWindow && !mainWindow.isDestroyed()) {
     try {
@@ -3698,7 +3989,7 @@ ipcMain.handle('scena:manga-close', async () => {
     } catch (_) { }
     mangaViewAttached = false;
   }
-  return { ok: true };
+  return { ok: true, ack: closeAck };
 });
 
 ipcMain.handle('scena:manga-clear-data', async () => {

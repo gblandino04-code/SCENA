@@ -10,4 +10,9 @@ contextBridge.exposeInMainWorld('__scenaMangaBridge', {
       ipcRenderer.send('scena:manga-reader-event', String(payloadJson || ''));
     } catch (_) { }
   },
+  exitFullscreen: () => {
+    try {
+      ipcRenderer.send('scena:manga-exit-fullscreen');
+    } catch (_) { }
+  },
 });

@@ -4,8 +4,8 @@
   "description": "Live, VOD, Categorie, Chat IRC con emote 7TV/BTTV/FFZ, Clip Studio e stream HLS ad alta qualità.",
   "icon": "icon.png",
   "category": "live",
-  "version": "1.2.4",
-  "min_core": "0.1.0",
+  "version": "2.0.0",
+  "min_core": "2.3.7",
   "watchparty_protocol": 1,
   "ui_page": "twitch",
   "entry": {
@@ -23,5 +23,5 @@
     "pycryptodomex"
   ],
   "files": {},
-  "changelog": "Fix login Twitch via cookie auth-token (o header Cookie/cURL) su Android e Windows + UA coerente Device Flow."
+  "changelog": "Motore Twitch 2.0.0 nativo webview + RetoldShield (bassa latenza ~2s, zero MPV, fix resize/snap/PiP/modali e overlay fullscreen reattivo)."
 }

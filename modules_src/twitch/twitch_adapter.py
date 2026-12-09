@@ -9,7 +9,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -22,18 +21,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from backend.config import PROJECT_ROOT, RESOURCES_DIR, ensure_vendor_paths, load_local_config, save_local_config
-from backend.headless_stubs import install_headless_stubs
-
-MODULE_DIR = Path(__file__).resolve().parent
-MODULE_VENDOR_DIR = MODULE_DIR / "vendor"
-
-
-def _ensure_twitch_vendor() -> None:
-    install_headless_stubs()
-    if MODULE_VENDOR_DIR.is_dir() and str(MODULE_VENDOR_DIR) not in sys.path:
-        sys.path.insert(0, str(MODULE_VENDOR_DIR))
-    ensure_vendor_paths()
+from .config import PROJECT_ROOT, RESOURCES_DIR, ensure_vendor_paths, load_local_config, save_local_config
 
 TWITCH_GQL_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
 TWITCH_TV_CLIENT_ID = "ue6666qo983tsx6so1t0vnawi233wa"
@@ -3451,27 +3439,81 @@ class _EmbeddedMpvHost:
             return
         try:
             import ctypes
+            from ctypes import wintypes
             user32 = ctypes.windll.user32
+            # Allinea il processo Python al DPI Per-Monitor V2 di Electron (evita doppio scaling fuori dal frame/PiP)
+            if not getattr(self, "_dpi_aware_set", False):
+                self._dpi_aware_set = True
+                try:
+                    user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+                except Exception:
+                    try:
+                        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+                    except Exception:
+                        pass
             HWND_TOP = 0
             SWP_NOACTIVATE = 0x0010
-            SWP_ASYNCWINDOWPOS = 0x4000
+            SWP_NOZORDER = 0x0004
+            SWP_SHOWWINDOW = 0x0040
+            SWP_HIDEWINDOW = 0x0080
             SW_HIDE = 0
             SW_SHOWNA = 8
-            if visible and int(width) > 4 and int(height) > 4:
+            w_px = max(1, int(width))
+            h_px = max(1, int(height))
+
+            EnumChildProc_t = getattr(self, "_bounds_enum_child_t", None)
+            if EnumChildProc_t is None:
+                EnumChildProc_t = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+                self._bounds_enum_child_t = EnumChildProc_t
+
+            if visible and w_px > 4 and h_px > 4:
                 user32.SetWindowPos(
                     ctypes.c_void_p(self._hwnd),
                     ctypes.c_void_p(HWND_TOP),
                     int(x),
                     int(y),
-                    max(1, int(width)),
-                    max(1, int(height)),
-                    SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                    w_px,
+                    h_px,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 )
-                user32.ShowWindowAsync(ctypes.c_void_p(self._hwnd), SW_SHOWNA)
+                # Ridimensiona e mostra subito la finestra figlia di rendering MPV dentro self._hwnd
+                def _sync_child_show(ch_hwnd, _lp):
+                    user32.SetWindowPos(
+                        ctypes.c_void_p(ch_hwnd),
+                        None,
+                        0,
+                        0,
+                        w_px,
+                        h_px,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    )
+                    return True
+                try:
+                    user32.EnumChildWindows(ctypes.c_void_p(self._hwnd), EnumChildProc_t(_sync_child_show), 0)
+                except Exception:
+                    pass
+                user32.ShowWindow(ctypes.c_void_p(self._hwnd), SW_SHOWNA)
                 user32.InvalidateRect(ctypes.c_void_p(self._hwnd), None, True)
                 user32.UpdateWindow(ctypes.c_void_p(self._hwnd))
             else:
-                user32.ShowWindowAsync(ctypes.c_void_p(self._hwnd), SW_HIDE)
+                # Hide sincrono + spostamento fuori schermo: garantisce che i modali HTML restino sempre sopra
+                def _sync_child_hide(ch_hwnd, _lp):
+                    user32.ShowWindow(ctypes.c_void_p(ch_hwnd), SW_HIDE)
+                    return True
+                try:
+                    user32.EnumChildWindows(ctypes.c_void_p(self._hwnd), EnumChildProc_t(_sync_child_hide), 0)
+                except Exception:
+                    pass
+                user32.ShowWindow(ctypes.c_void_p(self._hwnd), SW_HIDE)
+                user32.SetWindowPos(
+                    ctypes.c_void_p(self._hwnd),
+                    None,
+                    -32000,
+                    -32000,
+                    1,
+                    1,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW,
+                )
         except Exception:
             pass
 
@@ -6718,7 +6760,7 @@ class TwitchAdapter:
     def _ensure_engine(self) -> Any:
         with self._lock:
             if self._engine is None:
-                _ensure_twitch_vendor()
+                ensure_vendor_paths()
                 import xtra_gui_core  # type: ignore
 
                 self._apply_twixy_ad_stripper(xtra_gui_core)
@@ -6744,7 +6786,7 @@ class TwitchAdapter:
     def _ensure_ad_server(self) -> Any:
         with self._lock:
             if self._ad_server is None:
-                _ensure_twitch_vendor()
+                ensure_vendor_paths()
                 import xtra_gui_core  # type: ignore
 
                 self._apply_twixy_ad_stripper(xtra_gui_core)
@@ -8135,7 +8177,6 @@ class TwitchAdapter:
         if found:
             return found
         candidates = [
-            MODULE_DIR / "bin" / "ffmpeg.exe",
             RESOURCES_DIR / "bin" / "ffmpeg.exe",
             RESOURCES_DIR / "ffmpeg.exe",
             PROJECT_ROOT / "build_assets" / "bin" / "ffmpeg.exe",
@@ -9568,14 +9609,18 @@ class TwitchAdapter:
                         speed_boosted = False
                         self._send_mpv_ipc(["set_property", "speed", 1.0])
                 else:
-                    hi_thresh = 2.6 if prof_now == "low_latency" else 6.0
-                    lo_thresh = 1.3 if prof_now == "low_latency" else 3.0
-                    reload_cap = 9.5 if prof_now == "low_latency" else 16.0
-                    if cd >= reload_cap and (now_m - last_reload_mono) >= 8.5 and stream_url:
+                    hi_thresh = 1.8 if prof_now == "low_latency" else 5.0
+                    lo_thresh = 0.8 if prof_now == "low_latency" else 2.5
+                    reload_cap = 7.5 if prof_now == "low_latency" else 15.0
+                    if cd >= reload_cap and (now_m - last_reload_mono) >= 6.0:
                         last_reload_mono = now_m
                         speed_boosted = False
                         self._send_mpv_ipc(["set_property", "speed", 1.0])
-                        self._send_mpv_ipc(["loadfile", stream_url, "replace"])
+                        # Salta direttamente al bordo live in cache invece di ricaricare da capo (evita salti indietro!)
+                        seek_delta = max(1.0, cd - 0.8)
+                        if not self._send_mpv_ipc(["seek", seek_delta, "relative"]):
+                            if stream_url:
+                                self._send_mpv_ipc(["loadfile", stream_url, "replace"])
                     elif cd > hi_thresh and not speed_boosted:
                         speed_boosted = True
                         self._send_mpv_ipc(["set_property", "speed", max_spd])

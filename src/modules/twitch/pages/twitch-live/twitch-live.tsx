@@ -13,13 +13,11 @@ import {
   LogOut,
   RefreshCw,
   Search,
-  Settings,
   Star,
   Tv,
   Users,
   X,
 } from 'lucide-react';
-import { TwixySettingsModal } from '../../components/TwixySettingsModal';
 import { useNavigate } from 'react-router-dom';
 import { useBookmarkMutations, useBookmarks } from '@/modules/bookmarks';
 import { buildPlayerUrl } from '@/modules/player';
@@ -80,7 +78,6 @@ export function TwitchPage() {
 
   // Auth & Twixy settings modal state
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [twixySettingsOpen, setTwixySettingsOpen] = useState(false);
   const [vodModalChannel, setVodModalChannel] = useState<ITwitchStreamCard | null>(null);
   const [vodModalItems, setVodModalItems] = useState<ITwitchVod[]>([]);
   const [vodModalLoading, setVodModalLoading] = useState(false);
@@ -429,15 +426,6 @@ export function TwitchPage() {
         </div>
 
         <div className={styles.authArea}>
-          <button
-            type="button"
-            className="sc-btn-secondary"
-            onClick={() => setTwixySettingsOpen(true)}
-            title="Impostazioni Twixy (Proxy Ad-Free, Qualità, Chat & Emote)"
-          >
-            <Settings size={14} />
-            Twixy
-          </button>
           {isAuthenticated && authUser ? (
             <div className={styles.userPill}>
               {authUser.avatar_url ? (
@@ -892,8 +880,6 @@ export function TwitchPage() {
           </div>
         </div>
       ) : null}
-
-      <TwixySettingsModal open={twixySettingsOpen} onClose={() => setTwixySettingsOpen(false)} />
     </div>
   );
 }

@@ -67,7 +67,7 @@ DEFAULT_MANGA_SITES: List[Dict[str, Any]] = [
         "hosts": ["mangaunion.com", "www.mangaunion.com"],
         "description": "Manga, manhwa e manhua multi-genere con capitoli aggiornati.",
         "series_url_regex": r"/(?:manga|series|comic)/([^/?#]+)",
-        "chapter_url_regex": r"/(?:manga|series|comic)/([^/?#]+)/(?:chapter[-_.]?|ch[-_.]?)(\d+(?:[.-]\d+)?|extra|special|prologue)",
+        "chapter_url_regex": r"/(?:manga|series|comic)/([^/?#]+)/(?:chapter[-_.]?|capitolo[-_.]?|cap[-_.]?|ch[-_.]?)(\d+(?:[.-]\d+)?|extra|special|prologue)",
         "reader_img_selectors": [".reading-content img", ".chapter-content img", "main img", "img"],
         "ad_block_domains": [
             "doubleclick.net", "googlesyndication.com", "popads.net", "popcash.net",
@@ -78,7 +78,7 @@ DEFAULT_MANGA_SITES: List[Dict[str, Any]] = [
 
 _GENERIC_SERIES_RE = re.compile(r"/(?:manga|series|title|comic|webtoon|read)/([^/?#]+)", re.I)
 _GENERIC_CHAPTER_RE = re.compile(
-    r"(?:chapter|chap|ch|ep|episode)[-_./ ]*(\d+(?:[.-]\d+)?|extra|special|prologue|oneshot)",
+    r"(?:chapter|capitolo|chap|cap|ch|ep|episode)[-_./ ]*(\d+(?:[.-]\d+)?|extra|special|prologue|oneshot)",
     re.I,
 )
 _HISTORY_MAX_ITEMS = 200
@@ -541,11 +541,11 @@ def build_injected_tracker_script(
     if (resumeAttempts >= 12) resumedDone = true;
   }}
 
-  function emitEvent(reason) {{
+  function emitEvent(reason, overrideUrl) {{
     updateReadingState();
     var scRatio = computeScrollRatio();
     var payload = {{
-      url: location.href,
+      url: overrideUrl || location.href,
       title: document.title || '',
       cover_url: extractCoverUrl(),
       img_index: currentImgIndex,
@@ -612,7 +612,8 @@ def build_injected_tracker_script(
 
   setInterval(function() {{
     if (location.href !== lastUrl) {{
-      emitEvent('nav');
+      var prevUrl = lastUrl;
+      emitEvent('nav', prevUrl);
       lastUrl = location.href;
       dwellSec = 0;
       maxRatio = 0;
@@ -625,6 +626,7 @@ def build_injected_tracker_script(
       resumedDone = false;
       resumeAttempts = 0;
       setupObserver();
+      emitEvent('open');
       setTimeout(function() {{ emitEvent('open'); }}, 1000);
       return;
     }}
@@ -1480,6 +1482,7 @@ class MangaService:
         history_recorded = False
         chapter_marked_read = False
         highest_updated = False
+        bookmark_updated = False
         sync_needed = False
 
         with self._lock:
@@ -1559,6 +1562,8 @@ class MangaService:
                     ch_pos = existing_prog.setdefault("chapter_positions", {})
                     ch_pos[parsed["url"]] = clean_img_idx
 
+                norm_ser_title = normalize_manga_title(ser.get("title") or parsed.get("series_title") or "")
+                cur_base_slug = re.sub(r"-[0-9a-f]{6,10}$", "", str(parsed.get("series_slug") or ""), flags=re.I)
                 for bm in self._store["chapter_bookmarks"].values():
                     if not isinstance(bm, dict) or bm.get("deleted_at"):
                         continue
@@ -1569,13 +1574,29 @@ class MangaService:
                         bm["total_pages"] = clean_total_pages
                         bm["reading_mode"] = clean_mode
                         bm["updated_at"] = now_iso
-                    elif is_tracked and auto_track and is_open_or_exit and bm.get("series_id") == sid:
+                        bookmark_updated = True
+                        continue
+
+                    same_series = bm.get("series_id") == sid
+                    if not same_series and norm_ser_title:
+                        bm_norm = normalize_manga_title(bm.get("series_title") or bm.get("title") or "")
+                        if bm_norm and bm_norm == norm_ser_title:
+                            same_series = True
+                    if not same_series and cur_base_slug and bm.get("url") and bm.get("site_id") == parsed["site_id"]:
+                        bm_parsed = parse_manga_url(str(bm.get("url") or ""), sites=sites, page_title=str(bm.get("title") or ""))
+                        bm_base_slug = re.sub(r"-[0-9a-f]{6,10}$", "", str(bm_parsed.get("series_slug") or ""), flags=re.I)
+                        if bm_base_slug and bm_base_slug == cur_base_slug:
+                            same_series = True
+
+                    if same_series:
                         bm_num = float(bm.get("chapter_num", -9999.0))
                         new_num = float(parsed["chapter_num"])
-                        if new_num >= bm_num:
+                        if new_num >= 0 and new_num >= bm_num:
                             bm["url"] = parsed["url"]
                             bm["site_id"] = parsed["site_id"]
                             bm["site_name"] = parsed["site_name"]
+                            bm["series_id"] = sid
+                            bm["series_title"] = ser["title"]
                             bm["chapter_text"] = parsed["chapter_text"] or bm.get("chapter_text") or ""
                             bm["chapter_num"] = new_num
                             bm["img_index"] = clean_img_idx
@@ -1583,8 +1604,9 @@ class MangaService:
                             bm["page_num"] = clean_page_num
                             bm["total_pages"] = clean_total_pages
                             bm["reading_mode"] = clean_mode
-                            bm["title"] = f"{ser['title']} · Cap. {parsed['chapter_text'] or '?'}"
+                            bm["title"] = f"{ser['title']} \u00b7 Cap. {parsed['chapter_text'] or '?'}"
                             bm["updated_at"] = now_iso
+                            bookmark_updated = True
 
             reached_read_threshold = parsed["is_chapter"] and clean_ratio >= min_ratio and clean_dwell >= min_dwell
             immediate_chapter_update = parsed["is_chapter"] and is_open_or_exit and is_tracked and auto_track
@@ -1630,7 +1652,7 @@ class MangaService:
                     prev["chapter_positions"] = ch_positions
                     prev["updated_at"] = now_iso
 
-            if history_recorded or parsed["is_chapter"] or highest_updated or clean_cover:
+            if history_recorded or parsed["is_chapter"] or highest_updated or bookmark_updated or clean_cover:
                 self._save_store_locked()
 
         if sync_needed:
@@ -1644,6 +1666,7 @@ class MangaService:
             "history_recorded": history_recorded,
             "chapter_marked_read": chapter_marked_read,
             "highest_updated": highest_updated,
+            "bookmark_updated": bookmark_updated,
         }
 
     def track_series(

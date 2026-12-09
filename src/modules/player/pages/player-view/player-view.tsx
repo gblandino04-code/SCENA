@@ -41,7 +41,6 @@ import {
   RotateCw,
   Scissors,
   Send,
-  Settings,
   Share2,
   ShieldCheck,
   SkipForward,
@@ -56,7 +55,7 @@ import {
 import { useLocation, useNavigate } from 'react-router-dom';
 import { bookmarkKeys, useBookmarkMutations, useBookmarks } from '@/modules/bookmarks';
 import { useSettings } from '@/modules/settings/hooks/useSettings';
-import { TwitchChatPanel, TwixySettingsModal, useTwitchFavorites, useTwitchFollowed, useTwitchMutations } from '@/modules/twitch';
+import { TwitchChatPanel, useTwitchFavorites, useTwitchFollowed, useTwitchMutations } from '@/modules/twitch';
 import {
   YouTubeAuthModal,
   useYouTubeComments,
@@ -272,7 +271,16 @@ export function PlayerPage() {
   mpvEmbeddedActiveRef.current = mpvEmbeddedActive;
   volumeRef.current = volume;
   mutedRef.current = muted;
-  const [showTwixySettings, setShowTwixySettings] = useState(false);
+  const showTwixySettings = false;
+  const [externalModalBlockingMpv, setExternalModalBlockingMpv] = useState(false);
+  useEffect(() => {
+    const onModalBlock = (ev: Event) => {
+      const open = Boolean((ev as CustomEvent<{ open?: boolean }>).detail?.open);
+      setExternalModalBlockingMpv(open);
+    };
+    window.addEventListener('scena:mpv-modal-block', onModalBlock);
+    return () => window.removeEventListener('scena:mpv-modal-block', onModalBlock);
+  }, []);
   const { data: globalSettingsResp } = useSettings();
   const twitchVideoFit = globalSettingsResp?.settings?.twitch_video_fit === 'fill' ? 'fill' : 'fit';
   const twitchPlaybackProfile =
@@ -896,6 +904,16 @@ export function PlayerPage() {
     },
     [controlsHideDelayMs, isFullscreen]
   );
+
+  useEffect(() => {
+    const api = (window as unknown as {
+      scena?: { onTwitchWebviewActivity?: (cb: () => void) => () => void };
+    }).scena;
+    if (!api?.onTwitchWebviewActivity) return;
+    return api.onTwitchWebviewActivity(() => {
+      if (!isMiniMode) bumpHud(3000);
+    });
+  }, [bumpHud, isMiniMode]);
 
   const sendYtBridgeCommand = useCallback(
     (payload: {
@@ -2721,6 +2739,7 @@ export function PlayerPage() {
   }, [wpState?.chat_messages, showWpChat]);
 
   const isTwitchLiveEarly = target?.source === 'twitch' && !target?.vodId;
+  const useTwitchWebview = Boolean(isElectronDesktop() && isTwitchLiveEarly && target?.mediaId);
   const twitchLoginLower = target?.source === 'twitch' ? target.mediaId.trim().toLowerCase() : '';
 
   const isTwitchFav = useMemo(() => {
@@ -2789,6 +2808,7 @@ export function PlayerPage() {
   const mpvOverlayBlocked = Boolean(
     !isPip && (
       showTwixySettings ||
+      externalModalBlockingMpv ||
       showCastModal ||
       clipStudioOpen ||
       clipResult ||
@@ -2806,8 +2826,21 @@ export function PlayerPage() {
     };
   }, []);
 
+  // Quando cambia canale Twitch (es. da canale A a Tfue), ferma subito il vecchio MPV
+  // così non resta mai visibile lo stream precedente mentre il nuovo canale carica.
+  const prevTwitchChannelRef = useRef<string>('');
   useEffect(() => {
-    if (!isElectronDesktop() || !isTwitchLiveEarly || !target?.mediaId) {
+    const curCh = isElectronDesktop() && isTwitchLiveEarly ? String(target?.mediaId || '').trim().toLowerCase() : '';
+    if (prevTwitchChannelRef.current && prevTwitchChannelRef.current !== curCh) {
+      setMpvEmbeddedActive(false);
+      setMpvNotice(curCh ? 'Cambio canale…' : '');
+      scenaClient.stopTwitchMpv().catch(() => { });
+    }
+    prevTwitchChannelRef.current = curCh;
+  }, [isTwitchLiveEarly, target?.mediaId]);
+
+  useEffect(() => {
+    if (useTwitchWebview || !isElectronDesktop() || !isTwitchLiveEarly || !target?.mediaId) {
       setMpvEmbeddedActive(false);
       setMpvNotice('');
       setIsPip(false);
@@ -2954,26 +2987,43 @@ export function PlayerPage() {
       scenaClient.setTwitchMpvBounds({ x, y, width, height, visible }).catch(() => { });
     };
 
+    let snapT1 = 0;
+    let snapT2 = 0;
+    const forcePush = () => {
+      lastSig = '';
+      pushBounds();
+    };
     const schedule = () => {
       if (rafId) window.cancelAnimationFrame(rafId);
       rafId = window.requestAnimationFrame(pushBounds);
     };
+    const onWindowResize = () => {
+      // Su Windows Snap (mezzo schermo) il layout si assesta in 2-3 step: forza il ricalcolo immediato e post-snap
+      lastSig = '';
+      schedule();
+      if (snapT1) window.clearTimeout(snapT1);
+      if (snapT2) window.clearTimeout(snapT2);
+      snapT1 = window.setTimeout(forcePush, 60);
+      snapT2 = window.setTimeout(forcePush, 200);
+    };
 
     pushBounds();
-    const settleT1 = window.setTimeout(pushBounds, 80);
-    const settleT2 = window.setTimeout(pushBounds, 240);
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null;
+    const settleT1 = window.setTimeout(forcePush, 80);
+    const settleT2 = window.setTimeout(forcePush, 240);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onWindowResize) : null;
     if (ro && playerFrameRef.current) ro.observe(playerFrameRef.current);
-    window.addEventListener('resize', schedule);
+    window.addEventListener('resize', onWindowResize);
     window.addEventListener('scroll', schedule, true);
-    const intervalId = window.setInterval(pushBounds, 400);
+    const intervalId = window.setInterval(pushBounds, 180);
 
     return () => {
       window.clearTimeout(settleT1);
       window.clearTimeout(settleT2);
+      if (snapT1) window.clearTimeout(snapT1);
+      if (snapT2) window.clearTimeout(snapT2);
       if (rafId) window.cancelAnimationFrame(rafId);
       if (ro) ro.disconnect();
-      window.removeEventListener('resize', schedule);
+      window.removeEventListener('resize', onWindowResize);
       window.removeEventListener('scroll', schedule, true);
       window.clearInterval(intervalId);
     };
@@ -2990,6 +3040,57 @@ export function PlayerPage() {
     showTwitchChat,
     theaterMode,
   ]);
+
+  // Forza il ricalcolo dei bound MPV appena si passa da /player alla home (o viceversa): il DOM/CSS del mini-player
+  // scatta all'istante, ma a volte il primo getBoundingClientRect() dopo il cambio route arriva prima che il
+  // browser abbia finito il reflow, lasciando la live nativa a schermo intero sopra la home.
+  useEffect(() => {
+    console.log('[SCENA-DEBUG] mini-mode effect fired', { mpvEmbeddedActive, isPip, mpvOverlayBlocked, isMiniMode });
+    if (!mpvEmbeddedActive || isPip || mpvOverlayBlocked) return;
+    const pushNow = () => {
+      const el = playerFrameRef.current;
+      if (!el) {
+        console.log('[SCENA-DEBUG] pushNow: playerFrameRef.current è null');
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const topReservePx = isMiniMode ? 34 : 0;
+      const x = Math.round(rect.left * dpr);
+      const y = Math.round((rect.top + topReservePx) * dpr);
+      const width = Math.round(rect.width * dpr);
+      const height = Math.max(1, Math.round(Math.max(0, rect.height - topReservePx) * dpr));
+      const visible = width > 40 && height > 40 && rect.bottom > 0 && rect.top < window.innerHeight;
+      console.log('[SCENA-DEBUG] pushNow bounds', { x, y, width, height, visible, rect });
+      scenaClient
+        .setTwitchMpvBounds({ x, y, width, height, visible })
+        .then((r) => console.log('[SCENA-DEBUG] setTwitchMpvBounds OK', r))
+        .catch((e) => console.log('[SCENA-DEBUG] setTwitchMpvBounds ERRORE', e));
+    };
+    const ids = [0, 40, 120, 260, 450].map((ms) => window.setTimeout(pushNow, ms));
+    return () => {
+      ids.forEach((id) => window.clearTimeout(id));
+    };
+  }, [isMiniMode, mpvEmbeddedActive]);
+
+  // Nasconde subito l'HWND nativo di MPV quando si apre un overlay bloccante (impostazioni Twixy, cast, clip, ecc.):
+  // essendo una finestra nativa, resta sempre sopra il contenuto HTML finché non viene ridotta a 1x1/invisibile,
+  // quindi qui forziamo più tentativi ravvicinati invece di aspettare il prossimo giro del polling/effect principale.
+  useEffect(() => {
+    console.log('[SCENA-DEBUG] hide-overlay effect fired', { mpvEmbeddedActive, mpvOverlayBlocked, showTwixySettings });
+    if (!mpvEmbeddedActive || !mpvOverlayBlocked) return;
+    const hideNow = () => {
+      scenaClient
+        .setTwitchMpvBounds({ x: 0, y: 0, width: 1, height: 1, visible: false })
+        .then((r) => console.log('[SCENA-DEBUG] hideNow OK', r))
+        .catch((e) => console.log('[SCENA-DEBUG] hideNow ERRORE', e));
+    };
+    hideNow();
+    const ids = [0, 30, 100, 220].map((ms) => window.setTimeout(hideNow, ms));
+    return () => {
+      ids.forEach((id) => window.clearTimeout(id));
+    };
+  }, [mpvEmbeddedActive, mpvOverlayBlocked]);
 
   const useNativeMpvFsOverlay =
     isElectronDesktop() && mpvEmbeddedActive && isFullscreen && !isMiniMode && !isPip && !mpvOverlayBlocked && overlayControlsMode;
@@ -3697,7 +3798,9 @@ export function PlayerPage() {
                 }
               : undefined
           }
-          onPointerMove={(e) => { if (!isMiniMode && e.pointerType === 'mouse') bumpHud(); }}
+          onPointerMove={(e) => { if (!isMiniMode && e.pointerType === 'mouse') bumpHud(3000); }}
+              onPointerDown={() => { if (!isMiniMode && isFullscreen) bumpHud(3000); }}
+              onTouchStart={() => { if (!isMiniMode && isFullscreen) bumpHud(3000); }}
         >
           <div
             className={styles.playerColumn}
@@ -3734,12 +3837,29 @@ export function PlayerPage() {
                     }
                   : undefined
               }
-              onPointerMove={(e) => { if (!isMiniMode && e.pointerType === 'mouse') bumpHud(); }}
+              onPointerMove={(e) => { if (!isMiniMode && e.pointerType === 'mouse') bumpHud(3000); }}
+              onPointerDown={() => { if (!isMiniMode && isFullscreen) bumpHud(3000); }}
+              onTouchStart={() => { if (!isMiniMode && isFullscreen) bumpHud(3000); }}
               onMouseLeave={() => {
                 if (!isMiniMode && !isFullscreen) setHudVisible(true);
               }}
             >
-              {useYouTubeIframe ? (
+              {useTwitchWebview ? (
+                <webview
+                  key={`tw-wv-${String(target?.mediaId || '').trim().toLowerCase()}`}
+                  src={`https://player.twitch.tv/?channel=${encodeURIComponent(String(target?.mediaId || '').trim().toLowerCase())}&parent=player.twitch.tv&muted=false&autoplay=true`}
+                  partition="persist:scena-twitch"
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    display: 'inline-flex',
+                    width: '100%',
+                    height: '100%',
+                    border: 'none',
+                    background: '#000',
+                  }}
+                />
+              ) : useYouTubeIframe ? (
                 <>
                   <iframe
                     ref={ytIframeRef}
@@ -4513,16 +4633,6 @@ export function PlayerPage() {
                     <button
                       type="button"
                       className={styles.twixyIconBtn}
-                      onClick={() => setShowTwixySettings(true)}
-                      title="Impostazioni Twixy (Proxy Ad-Free, Qualità, Chat)"
-                      aria-label="Impostazioni Twixy"
-                    >
-                      <Settings size={14} />
-                    </button>
-
-                    <button
-                      type="button"
-                      className={styles.twixyIconBtn}
                       onClick={handleToggleFullscreen}
                       title={isFullscreen ? 'Esci da schermo intero (F)' : 'Schermo Intero (F)'}
                       aria-label={isFullscreen ? 'Esci da schermo intero' : 'Schermo intero'}
@@ -4559,7 +4669,7 @@ export function PlayerPage() {
                   bumpHud();
                 }}
               >
-                {!useYouTubeIframe ? (
+                {!useYouTubeIframe && !useTwitchWebview ? (
                   <div className={styles.seekRow}>
                     {streamQuery.data?.isLive ? (
                       <button
@@ -4898,15 +5008,6 @@ export function PlayerPage() {
                             Chat
                           </button>
                         ) : null}
-                        <button
-                          type="button"
-                          className={styles.ctrlBtn}
-                          onClick={() => setShowTwixySettings(true)}
-                          title="Impostazioni Twixy (Qualità, Proxy Ad-Free, Chat & Emote)"
-                          aria-label="Impostazioni Twixy"
-                        >
-                          <Settings size={14} />
-                        </button>
                       </>
                     ) : null}
 
@@ -5149,7 +5250,6 @@ export function PlayerPage() {
                 {twitchSidebarTab === 'chat' ? (
                   <TwitchChatPanel
                     channel={target.mediaId}
-                    onOpenSettings={() => setShowTwixySettings(true)}
                     embedded
                   />
                 ) : (
@@ -5387,7 +5487,6 @@ export function PlayerPage() {
 
           {!isMiniMode ? (
             <>
-              <TwixySettingsModal open={showTwixySettings} onClose={() => setShowTwixySettings(false)} />
               <YouTubeAuthModal
                 open={showYtAuthModal}
                 onClose={() => {
@@ -6014,10 +6113,6 @@ export function PlayerPage() {
             </div>
           ) : null}
         </section>
-      ) : null}
-
-      {!isMiniMode && streamQuery.error ? (
-        <TwixySettingsModal open={showTwixySettings} onClose={() => setShowTwixySettings(false)} />
       ) : null}
     </div>
   );

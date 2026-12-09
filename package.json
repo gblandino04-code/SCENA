@@ -1,139 +1,139 @@
 {
-    "name": "scena",
+  "name": "scena",
+  "productName": "SCENA",
+  "version": "2.3.7",
+  "private": true,
+  "description": "Minimal desktop media viewer with FreeTube-inspired UI",
+  "main": "electron/main.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scena": {
+    "pythonVersion": "3.12"
+  },
+  "scripts": {
+    "dev:renderer": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "start": "electron .",
+    "dist:win": "electron-builder --win",
+    "dist:exe": "python build_exe.py",
+    "dist:portable": "python build_exe.py --portable",
+    "test:spike": "electron electron/spike_test.js",
+    "test:backend": "python tests/test_backend_phase1.py",
+    "test:e2e": "electron tests/test_electron_phase1.js"
+  },
+  "dependencies": {
+    "@capacitor/android": "7.6.11",
+    "@capacitor/cli": "7.6.11",
+    "@capacitor/core": "7.6.11",
+    "@tanstack/react-query": "^5.108.4",
+    "electron-updater": "^6.8.11",
+    "hls.js": "^1.5.20",
+    "lucide-react": "^1.85.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.7",
+    "youtubei.js": "^13.0.0",
+    "zustand": "^5.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.12",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  },
+  "build": {
+    "appId": "app.scena.desktop",
     "productName": "SCENA",
-    "version": "2.3.6",
-    "private": true,
-    "description": "Minimal desktop media viewer with FreeTube-inspired UI",
-    "main": "electron/main.js",
-    "engines": {
-        "node": ">=20.0.0"
+    "copyright": "SCENA",
+    "compression": "normal",
+    "electronLanguages": [
+      "it",
+      "en-US"
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "**/*.node"
+    ],
+    "protocols": [
+      {
+        "name": "SCENA WatchParty",
+        "schemes": [
+          "scena"
+        ]
+      }
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "gblandino04-code",
+        "repo": "SCENA"
+      }
+    ],
+    "directories": {
+      "output": "release"
     },
-    "scena": {
-        "pythonVersion": "3.12"
-    },
-    "scripts": {
-        "dev:renderer": "vite",
-        "build": "vite build",
-        "typecheck": "tsc --noEmit",
-        "start": "electron .",
-        "dist:win": "electron-builder --win",
-        "dist:exe": "python build_exe.py",
-        "dist:portable": "python build_exe.py --portable",
-        "test:spike": "electron electron/spike_test.js",
-        "test:backend": "python tests/test_backend_phase1.py",
-        "test:e2e": "electron tests/test_electron_phase1.js"
-    },
-    "dependencies": {
-        "@capacitor/android": "7.6.11",
-        "@capacitor/cli": "7.6.11",
-        "@capacitor/core": "7.6.11",
-        "@tanstack/react-query": "^5.108.4",
-        "electron-updater": "^6.8.11",
-        "hls.js": "^1.5.20",
-        "lucide-react": "^1.85.0",
-        "react": "^19.3.1",
-        "react-dom": "^19.3.1",
-        "react-router-dom": "^7.18.7",
-        "youtubei.js": "^13.0.0",
-        "zustand": "^5.1.0"
-    },
-    "devDependencies": {
-        "@types/node": "^26.6.11",
-        "@types/react": "^19.3.3",
-        "@types/react-dom": "^19.3.0",
-        "@vitejs/plugin-react": "^6.3.0",
-        "electron": "^35.0.0",
-        "electron-builder": "^26.0.12",
-        "typescript": "^7.0.2",
-        "vite": "^8.4.0"
-    },
-    "build": {
-        "appId": "app.scena.desktop",
-        "productName": "SCENA",
-        "copyright": "SCENA",
-        "compression": "normal",
-        "electronLanguages": [
-            "it",
-            "en-US"
-        ],
-        "asar": true,
-        "asarUnpack": [
-            "**/*.node"
-        ],
-        "protocols": [
-            {
-                "name": "SCENA WatchParty",
-                "schemes": [
-                    "scena"
-                ]
-            }
-        ],
-        "publish": [
-            {
-                "provider": "github",
-                "owner": "gblandino04-code",
-                "repo": "SCENA"
-            }
-        ],
-        "directories": {
-            "output": "release"
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "!electron/youtube_service.js",
+      "!electron/spike_test.js",
+      "package.json",
+      "!node_modules/.cache/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "build_assets/backend/scena_backend",
+        "to": "backend/scena_backend",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "build_assets/logo.ico",
+        "to": "logo.ico"
+      },
+      {
+        "from": "logo.png",
+        "to": "logo.png"
+      }
+    ],
+    "win": {
+      "icon": "build_assets/logo.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
         },
-        "files": [
-            "dist/**/*",
-            "electron/**/*",
-            "!electron/youtube_service.js",
-            "!electron/spike_test.js",
-            "package.json",
-            "!node_modules/.cache/**/*"
-        ],
-        "extraResources": [
-            {
-                "from": "build_assets/backend/scena_backend",
-                "to": "backend/scena_backend",
-                "filter": [
-                    "**/*"
-                ]
-            },
-            {
-                "from": "build_assets/logo.ico",
-                "to": "logo.ico"
-            },
-            {
-                "from": "logo.png",
-                "to": "logo.png"
-            }
-        ],
-        "win": {
-            "icon": "build_assets/logo.ico",
-            "target": [
-                {
-                    "target": "nsis",
-                    "arch": [
-                        "x64"
-                    ]
-                },
-                {
-                    "target": "dir",
-                    "arch": [
-                        "x64"
-                    ]
-                }
-            ]
-        },
-        "nsis": {
-            "oneClick": false,
-            "allowToChangeInstallationDirectory": true,
-            "deleteAppDataOnUninstall": false,
-            "createDesktopShortcut": true,
-            "createStartMenuShortcut": true,
-            "shortcutName": "SCENA",
-            "artifactName": "SCENA-Setup-${version}.${ext}"
-        },
-        "portable": {
-            "artifactName": "SCENA Portable ${version}.exe"
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
         }
+      ]
     },
-    "allowScripts": {
-        "electron@35.7.5": true
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "SCENA",
+      "artifactName": "SCENA-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "SCENA Portable ${version}.exe"
     }
+  },
+  "allowScripts": {
+    "electron@35.7.5": true
+  }
 }

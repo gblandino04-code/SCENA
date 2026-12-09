@@ -19,10 +19,6 @@ class TwitchModuleBundle:
         self.ctx = ctx
         self.adapter = TwitchAdapter()
         self.chat = TwitchChatManager()
-        try:
-            self.adapter.ensure_mpv_background()
-        except Exception:
-            pass
         self.TwitchAdapterError = TwitchAdapterError
         self.TwitchOfflineError = TwitchOfflineError
 

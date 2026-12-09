@@ -70,6 +70,11 @@ contextBridge.exposeInMainWorld('scena', {
   setNativeTheme: (theme) => ipcRenderer.invoke('scena:set-theme', theme),
   notifyRendererReady: () => ipcRenderer.invoke('scena:renderer-ready'),
   getNativeWindowHandle: () => ipcRenderer.invoke('scena:get-native-window-handle'),
+  onTwitchWebviewActivity: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('scena:twitch-wv-activity', listener);
+    return () => ipcRenderer.removeListener('scena:twitch-wv-activity', listener);
+  },
   setWindowFullscreen: (fsFlag) => ipcRenderer.invoke('scena:set-window-fullscreen', Boolean(fsFlag)),
   syncMpvOverlay: (state) => ipcRenderer.invoke('scena:mpv-overlay-sync', state),
   onMpvOverlayCommand: (callback) => {
@@ -107,6 +112,12 @@ contextBridge.exposeInMainWorld('scena', {
     navigate: (opts) => ipcRenderer.invoke('scena:manga-nav', opts),
     close: () => ipcRenderer.invoke('scena:manga-close'),
     clearData: () => ipcRenderer.invoke('scena:manga-clear-data'),
+    setFullscreen: (enabled) => ipcRenderer.invoke('scena:manga-fullscreen', Boolean(enabled)),
+    onFullscreenChange: (callback) => {
+      const listener = (_ev, enabled) => callback(Boolean(enabled));
+      ipcRenderer.on('scena:manga-fullscreen-changed', listener);
+      return () => ipcRenderer.removeListener('scena:manga-fullscreen-changed', listener);
+    },
     onState: (callback) => {
       const listener = (_ev, payload) => callback(payload);
       ipcRenderer.on('scena:manga-state', listener);
