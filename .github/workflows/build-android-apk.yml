@@ -88,18 +88,29 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.SCENA_ANDROID_DEBUG_KEYSTORE_B64 }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            mkdir -p ~/.android
-            printf '%s' "$KEYSTORE_B64" | tr -d '\n\r ' | base64 --decode > ~/.android/debug.keystore
-            keytool -list -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android
-            echo "OK persistent debug.keystore caricato"
-          else
-            echo "WARN secret SCENA_ANDROID_DEBUG_KEYSTORE_B64 non impostato: uso keystore effimero"
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::Secret SCENA_ANDROID_DEBUG_KEYSTORE_B64 mancante in Repository secrets!"
+            exit 1
           fi
+          mkdir -p ~/.android
+          printf '%s' "$KEYSTORE_B64" | tr -d '
+ ' | base64 --decode > ~/.android/debug.keystore
+          ACTUAL_SHA=$(keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android | grep -oE 'SHA256: [0-9A-F:]+' | head -n1 | cut -d' ' -f2)
+          echo "Keystore SHA256: $ACTUAL_SHA"
+          if [ "$ACTUAL_SHA" != "9A:8B:4D:18:A0:BE:65:3B:0B:2E:7A:79:28:77:AB:6C:9E:1D:39:75:23:1D:9A:0D:25:3F:DA:BD:7D:63:4F:40" ]; then
+            echo "::error::SHA256 keystore non corrisponde! Atteso 9A:8B:4D:18:A0:BE:65:3B:0B:2E:7A:79:28:77:AB:6C:9E:1D:39:75:23:1D:9A:0D:25:3F:DA:BD:7D:63:4F:40, trovato $ACTUAL_SHA"
+            exit 1
+          fi
+          echo "OK persistent debug.keystore verificato!"
 
       - name: Build Debug APK
         working-directory: android
         run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon --max-workers=2 -Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.repository.max.tentatives=6
+
+      - name: Verify APK signing certificate
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$APKSIGNER" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Rename APK with version and build number
         run: |
