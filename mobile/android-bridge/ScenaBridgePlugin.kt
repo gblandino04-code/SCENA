@@ -1,6 +1,7 @@
 package com.scena.app
 
 import android.app.Dialog
+import android.view.View
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
