@@ -84,6 +84,19 @@ jobs:
       - name: Configure Chaquopy, Android 14+ Foreground Service & Bridge
         run: python3 scripts/setup_android_chaquopy.py
 
+      - name: Restore persistent Android debug keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.SCENA_ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            mkdir -p ~/.android
+            printf '%s' "$KEYSTORE_B64" | tr -d '\n\r ' | base64 --decode > ~/.android/debug.keystore
+            keytool -list -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android
+            echo "OK persistent debug.keystore caricato"
+          else
+            echo "WARN secret SCENA_ANDROID_DEBUG_KEYSTORE_B64 non impostato: uso keystore effimero"
+          fi
+
       - name: Build Debug APK
         working-directory: android
         run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon --max-workers=2 -Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.repository.max.tentatives=6
