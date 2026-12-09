@@ -31,3 +31,15 @@ allprojects {
 task clean(type: Delete) {
     delete rootProject.buildDir
 }
+
+// SCENA-PIN-ANDROIDX-SDK35
+allprojects {
+    configurations.configureEach {
+        resolutionStrategy {
+            force 'androidx.core:core:1.16.0'
+            force 'androidx.core:core-ktx:1.16.0'
+            force 'androidx.activity:activity:1.10.1'
+            force 'androidx.activity:activity-ktx:1.10.1'
+        }
+    }
+}
