@@ -15,7 +15,7 @@ import {
   RefreshCw,
   Star,
   Trash2,
-  X,, Maximize, Minimize } from 'lucide-react';
+  X, Maximize, Minimize } from 'lucide-react';
 import { scenaClient } from '@/shared/api-client/scenaClient';
 import type { IMangaMetadataMatch, IMangaSiteEntry } from '@/shared/types/scena.types';
 import styles from './manga-main.module.css';

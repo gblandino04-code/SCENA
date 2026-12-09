@@ -110,11 +110,23 @@ jobs:
 
       - name: Verify APK signing certificate
         run: |
+          APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          "$APKSIGNER" verify --print-certs android/app/build/outputs/apk/release/app-release.apk
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n 1)
+          CERT_OUT=$("$APKSIGNER" verify --print-certs "$APK_PATH")
+          echo "$CERT_OUT"
+          ACTUAL_APK_SHA=$(echo "$CERT_OUT" | grep -i "SHA-256 digest:" | head -n1 | awk '{print tolower($NF)}')
+          echo "APK Finale SHA-256: $ACTUAL_APK_SHA"
+          if [ "$ACTUAL_APK_SHA" != "9a8b4d18a0be653b0b2e7a792877ab6c9e1d3975231d9a0d253fdabd7d634f40" ]; then
+            echo "::error::Firma APK finale non valida! Atteso 9a8b4d18a0be653b0b2e7a792877ab6c9e1d3975231d9a0d253fdabd7d634f40, trovato $ACTUAL_APK_SHA"
+            exit 1
+          fi
+          echo "OK Firma APK finale verificata!"
+          "$AAPT2" dump badging "$APK_PATH" | grep -E "^package:"
       - name: Rename APK with version and build number
         run: |
           VER=$(node -p "require('./package.json').version")
+          mkdir -p android/app/build/outputs/apk/debug
           cp android/app/build/outputs/apk/release/app-release.apk "android/app/build/outputs/apk/debug/SCENA-v${VER}-b${{ github.run_number }}.apk"
 
       - name: Upload SCENA Android APK
