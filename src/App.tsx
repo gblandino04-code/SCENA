@@ -250,7 +250,7 @@ function ScenaWorkspace() {
       const chk = await scenaClient.checkMobileCoreUpdate('android', curV);
       setCoreUpdate({
         status: chk.status === 'up-to-date' ? 'not-available' : chk.status,
-        currentVersion: chk.currentVersion || curV || '2.3.3',
+        currentVersion: chk.currentVersion || curV || '2.3.4',
         availableVersion: chk.availableVersion || '',
         progress: 0,
         message: chk.message || '',
