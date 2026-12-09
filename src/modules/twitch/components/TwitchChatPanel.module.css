@@ -762,3 +762,14 @@
   flex-direction: column;
   gap: 7px;
 }
+
+/* SCENA-MOBILE-UI-P8: TwitchChat mobile */
+@media (max-width: 768px) {
+  .panel,
+  .chatPanel,
+  .root {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+  }
+}

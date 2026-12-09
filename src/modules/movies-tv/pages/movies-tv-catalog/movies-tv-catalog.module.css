@@ -304,3 +304,25 @@
     grid-template-columns: repeat(2, minmax(110px, 1fr));
   }
 }
+
+/* SCENA-MOBILE-UI-P8: MoviesTV mobile */
+@media (max-width: 768px) {
+  .page {
+    padding-bottom: 84px;
+  }
+  .sectionHeader {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .menuCols3,
+  .menuCols4 {
+    min-width: 0 !important;
+    width: min(320px, calc(100vw - 24px));
+    max-width: calc(100vw - 24px);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

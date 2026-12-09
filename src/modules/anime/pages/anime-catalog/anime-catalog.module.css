@@ -806,3 +806,30 @@
   border-bottom-color: var(--primary-color);
   font-weight: 600;
 }
+
+/* SCENA-MOBILE-UI-P8: Anime mobile */
+@media (max-width: 768px) {
+  .page {
+    padding-bottom: 84px;
+    gap: 14px;
+  }
+  .headerRow,
+  .listaTopRow,
+  .listaSearchRow,
+  .filterControls {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .listaSelectGrid {
+    grid-template-columns: 1fr;
+  }
+  .pills {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+}

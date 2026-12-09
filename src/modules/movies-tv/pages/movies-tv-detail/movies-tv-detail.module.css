@@ -657,3 +657,15 @@
     justify-content: flex-start;
   }
 }
+
+/* SCENA-MOBILE-UI-P8: MoviesTV detail mobile */
+@media (max-width: 640px) {
+  .page {
+    padding-bottom: 84px;
+  }
+  .episodesGrid,
+  .castGrid,
+  .similarGrid {
+    grid-template-columns: 1fr;
+  }
+}

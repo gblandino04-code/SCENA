@@ -456,3 +456,32 @@
     display: none;
   }
 }
+
+/* SCENA-MOBILE-UI-P8: Sport mobile */
+@media (max-width: 768px) {
+  .page {
+    padding-bottom: 84px;
+    gap: 12px;
+  }
+  .headerRow,
+  .controls,
+  .filtersRow {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .grid {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .upcomingRow {
+    grid-template-columns: 54px minmax(0, 1fr) auto;
+    gap: 6px;
+    padding: 8px;
+  }
+  .detailsModal {
+    width: calc(100vw - 20px);
+    max-width: calc(100vw - 20px);
+    max-height: 86vh;
+  }
+}

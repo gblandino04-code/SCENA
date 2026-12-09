@@ -4,15 +4,25 @@
   "description": "Eventi sportivi live e calendario multi-sport con loghi squadre (logos_clean.zip), statistiche e feed multipli.",
   "icon": "icon.png",
   "category": "sport",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "min_core": "0.1.0",
   "watchparty_protocol": 1,
   "ui_page": "sport",
   "entry": {
     "backend": "adapter.py"
   },
-  "permissions": ["network", "proxy_hls", "watch_party"],
-  "dependencies": ["requests", "urllib3", "difflib", "tzdata"],
+  "permissions": [
+    "network",
+    "proxy_hls",
+    "watch_party"
+  ],
+  "dependencies": [
+    "requests",
+    "urllib3",
+    "difflib",
+    "tzdata"
+  ],
   "files": {},
-  "changelog": "Cache SWR su disco, filtro client Tutti/Italia, cache loghi negative-hit e refresh prioritario punteggi live."
+  "changelog": "Pacchetto deterministico aggiornato per download affidabile su Android e compatibilita Store.",
+  "min_core_version": "0.1.0"
 }

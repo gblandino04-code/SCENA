@@ -83,3 +83,25 @@
   padding: 0 10px;
   font-size: 12px;
 }
+
+/* SCENA-MOBILE-UI-P8: WatchPartyBar mobile */
+@media (max-width: 768px) {
+  .bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 8px 10px;
+  }
+  .left {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .statusText {
+    white-space: normal;
+  }
+  .actions {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+}

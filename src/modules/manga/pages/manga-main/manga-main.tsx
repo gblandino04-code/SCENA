@@ -488,7 +488,7 @@ export function MangaPage() {
       {activeTab === 'ongoing' ? (
         <div className={styles.listStack}>
           <div className={styles.itemRow} style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+            <div className={styles.libraryRowHeader}>
               <div>
                 <h3 style={{ margin: 0 }}>Serie In Corso</h3>
                 <p className={styles.siteDesc} style={{ margin: '4px 0 0' }}>
@@ -903,7 +903,7 @@ export function MangaPage() {
               const isLinked = Boolean(entry.series.al_id || entry.series.mu_id || entry.series.md_id);
               return (
                 <div key={entry.series.id} className={styles.itemRow} style={{ flexDirection: 'column', alignItems: 'stretch' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                  <div className={styles.libraryRowHeader}>
                     <div className={styles.itemMeta}>
                       <strong>{entry.series.title}</strong>
                       <div className={styles.itemSub}>
@@ -1036,7 +1036,7 @@ export function MangaPage() {
       {/* TAB 3: CRONOLOGIA LETTURA */}
       {activeTab === 'history' ? (
         <div className={styles.listStack}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+          <div className={styles.libraryRowHeader}>
             <h3 style={{ margin: '4px 0' }}>Cronologia lettura Manga ({overviewQuery.data?.history.length || 0})</h3>
             {(overviewQuery.data?.history || []).length > 0 ? (
               <button

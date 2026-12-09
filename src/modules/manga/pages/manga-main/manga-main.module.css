@@ -239,3 +239,87 @@
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.04);
 }
+
+/* SCENA-MOBILE-UI-P8: Manga responsive mobile */
+.libraryRowHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 768px) {
+  .page {
+    padding-top: 8px;
+    padding-bottom: 84px;
+    gap: 12px;
+  }
+
+  .headerRow,
+  .toolbar,
+  .tabs,
+  .tabRow {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .itemRow {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 10px !important;
+    padding: 12px !important;
+  }
+
+  .libraryRowHeader {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .itemMeta {
+    width: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .itemSub {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .pill {
+    white-space: normal;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    line-height: 1.3;
+  }
+
+  .rowActions {
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .rowActions button {
+    min-height: 36px;
+  }
+
+  .matchCard {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .urlInput {
+    width: 100%;
+    min-width: 0;
+  }
+}

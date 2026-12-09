@@ -215,3 +215,59 @@
   text-align: center;
   color: var(--tertiary-text-color);
 }
+
+/* SCENA-MOBILE-UI-P8: Generic module mobile layout */
+@media (max-width: 768px) {
+  .page,
+  .container,
+  .wrapper {
+    padding-bottom: 84px;
+    max-width: 100%;
+  }
+  .layout,
+  .splitLayout,
+  .settingsLayout,
+  .contentGrid {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .sidebar,
+  .navList,
+  .sectionNav {
+    width: 100% !important;
+    min-width: 0 !important;
+    position: static !important;
+    display: flex;
+    flex-direction: row;
+    overflow-x: auto;
+    gap: 6px;
+    padding-bottom: 4px;
+    scrollbar-width: none;
+  }
+  .header,
+  .headerRow,
+  .cardHeader,
+  .itemRow,
+  .row,
+  .settingRow,
+  .brokerActions {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .actions,
+  .rowActions,
+  .cardActions {
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .grid,
+  .cardsGrid,
+  .modulesGrid {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+}
