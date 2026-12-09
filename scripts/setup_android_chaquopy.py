@@ -1,6 +1,6 @@
 """Configura automaticamente il progetto Android generato da `npx cap add android`:
 - Fissa Gradle 8.11.1 + AGP 8.7.3 + Kotlin 2.0.21 + Java 21 (compatibili con Capacitor 7 e Chaquopy 16.0.0)
-- Imposta minSdk 24, compileSdk 35, targetSdk 35 in android/variables.gradle
+- Imposta minSdk 24, compileSdk 36, targetSdk 36 in android/variables.gradle
 - Aggiunge Chaquopy (Python 3.12 + arm64-v8a + dipendenze pip)
 - Configura AndroidManifest.xml (Android 14+ mediaPlayback, MulticastLock, cleartext 127.0.0.1)
 - Copia ScenaBackendService.kt e ScenaBridgePlugin.kt + registra il plugin e gestisce gli insets Android 15 in MainActivity
@@ -41,10 +41,10 @@ def patch_variables_gradle() -> None:
         return
     txt = fp.read_text(encoding="utf-8")
     txt = re.sub(r"minSdkVersion\s*=\s*\d+", "minSdkVersion = 24", txt)
-    txt = re.sub(r"compileSdkVersion\s*=\s*\d+", "compileSdkVersion = 35", txt)
-    txt = re.sub(r"targetSdkVersion\s*=\s*\d+", "targetSdkVersion = 35", txt)
+    txt = re.sub(r"compileSdkVersion\s*=\s*\d+", "compileSdkVersion = 36", txt)
+    txt = re.sub(r"targetSdkVersion\s*=\s*\d+", "targetSdkVersion = 36", txt)
     fp.write_text(txt, encoding="utf-8")
-    print(f"OK {fp} -> minSdk=24, compileSdk/targetSdk=35")
+    print(f"OK {fp} -> minSdk=24, compileSdk/targetSdk=36")
 
 
 def patch_root_gradle() -> None:
@@ -61,7 +61,7 @@ def patch_root_gradle() -> None:
         )
     txt = re.sub(
         r"com\.android\.tools\.build:gradle:[^'\"]+",
-        "com.android.tools.build:gradle:8.7.3",
+        "com.android.tools.build:gradle:8.9.1",
         txt,
     )
     if "org.jetbrains.kotlin:kotlin-gradle-plugin" not in txt:
@@ -73,7 +73,7 @@ def patch_root_gradle() -> None:
     if "com.chaquo.python" not in txt:
         txt = txt.replace(
             "dependencies {",
-            'dependencies {\n        classpath "com.chaquo.python:gradle:16.0.0"',
+            'dependencies {\n        classpath "com.chaquo.python:gradle:16.1.0"',
             1,
         )
     fp.write_text(txt, encoding="utf-8")
