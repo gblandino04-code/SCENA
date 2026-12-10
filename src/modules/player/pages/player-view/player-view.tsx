@@ -3802,8 +3802,7 @@ export function PlayerPage() {
               : undefined
           }
           onPointerMove={(e) => { if (!isMiniMode && e.pointerType === 'mouse') bumpHud(3000); }}
-              onPointerDown={() => { if (!isMiniMode && isFullscreen) bumpHud(3000); }}
-              onTouchStart={() => { if (!isMiniMode && isFullscreen) bumpHud(3000); }}
+              onPointerDown={(e) => { if (!isMiniMode && isFullscreen && e.pointerType === 'mouse') bumpHud(3000); }}
         >
           <div
             className={styles.playerColumn}
@@ -3841,8 +3840,8 @@ export function PlayerPage() {
                   : undefined
               }
               onPointerMove={(e) => { if (!isMiniMode && e.pointerType === 'mouse') bumpHud(3000); }}
-              onPointerDown={() => { if (!isMiniMode && isFullscreen) bumpHud(3000); }}
-              onTouchStart={() => { if (!isMiniMode && isFullscreen) bumpHud(3000); }}
+              onPointerDown={(e) => { if (!isMiniMode && isFullscreen && e.pointerType === 'mouse') bumpHud(3000); }}
+              onClick={(e) => { if (!isMiniMode && isFullscreen && e.target === e.currentTarget) handleVideoStageClick(); }}
               onMouseLeave={() => {
                 if (!isMiniMode && !isFullscreen) setHudVisible(true);
               }}
