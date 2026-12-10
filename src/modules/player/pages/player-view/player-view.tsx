@@ -2209,6 +2209,9 @@ export function PlayerPage() {
       hudHoveringControlsRef.current = false;
       const inFs = Boolean(document.fullscreenElement);
       setIsFullscreen(inFs);
+      if (inFs && typeof window !== 'undefined' && window.innerWidth <= 1080) {
+        setShowTwitchChat(false);
+      }
       void setNativeFullscreen(inFs, inFs);
       bumpHud();
     };

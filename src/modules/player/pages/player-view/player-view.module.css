@@ -1891,6 +1891,26 @@
     min-width: 0;
     max-height: 460px;
   }
+
+  .stageLayoutFullscreen .twixySidebar {
+    display: none !important;
+  }
+
+  .stageLayoutFullscreen .playerColumn,
+  .stageLayoutFullscreen .playerFrame,
+  .stageLayoutFullscreen .video {
+    width: 100% !important;
+    min-width: 100% !important;
+    height: 100% !important;
+    flex: 1 1 100% !important;
+  }
+
+  .stageLayoutFullscreen .twixyDeck {
+    left: 0;
+    right: 0;
+    width: 100%;
+    box-sizing: border-box;
+  }
 }
 
 @media (max-width: 768px) {
