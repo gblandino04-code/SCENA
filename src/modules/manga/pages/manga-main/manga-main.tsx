@@ -340,16 +340,45 @@ export function MangaPage() {
       } catch { }
     };
 
-    bindListener('mangaReaderEvent', async (data) => {
-      if (!active) return;
-      try {
-        const parsed = JSON.parse(String(data?.payload || '{}'));
-        if (parsed && parsed.url) {
+    let eventQueue: Promise<void> = Promise.resolve();
+    const postEventWithRetry = async (parsed: Parameters<typeof scenaClient.reportMangaEvent>[0]) => {
+      const delays = [0, 300, 900];
+      let lastErr: unknown = null;
+      for (const d of delays) {
+        if (d > 0) await new Promise((r) => window.setTimeout(r, d));
+        try {
           await scenaClient.reportMangaEvent(parsed);
-          queryClient.invalidateQueries({ queryKey: ['manga', 'overview'] });
-          queryClient.invalidateQueries({ queryKey: ['watch-history'] });
+          return true;
+        } catch (err) {
+          lastErr = err;
         }
-      } catch { }
+      }
+      console.warn('[SCENA-Manga] reportMangaEvent fallito dopo retry:', lastErr);
+      return false;
+    };
+
+    bindListener('mangaReaderEvent', (data) => {
+      if (!active) return;
+      if (data?.handledNatively) {
+        queryClient.invalidateQueries({ queryKey: ['manga', 'overview'] });
+        queryClient.invalidateQueries({ queryKey: ['watch-history'] });
+        return;
+      }
+      eventQueue = eventQueue.then(async () => {
+        if (!active) return;
+        try {
+          const parsed = JSON.parse(String(data?.payload || '{}'));
+          if (parsed && parsed.url) {
+            const ok = await postEventWithRetry(parsed);
+            if (ok) {
+              queryClient.invalidateQueries({ queryKey: ['manga', 'overview'] });
+              queryClient.invalidateQueries({ queryKey: ['watch-history'] });
+            }
+          }
+        } catch (err) {
+          console.warn('[SCENA-Manga] parse mangaReaderEvent:', err);
+        }
+      });
     });
 
     bindListener('mangaBookmarkRequest', async (data) => {
@@ -374,8 +403,11 @@ export function MangaPage() {
 
     bindListener('mangaReaderClosed', () => {
       if (!active) return;
-      queryClient.invalidateQueries({ queryKey: ['manga', 'overview'] });
-      queryClient.invalidateQueries({ queryKey: ['watch-history'] });
+      void eventQueue.finally(() => {
+        if (!active) return;
+        queryClient.invalidateQueries({ queryKey: ['manga', 'overview'] });
+        queryClient.invalidateQueries({ queryKey: ['watch-history'] });
+      });
     });
 
     return () => {

@@ -97,6 +97,22 @@ export function AppShell({
   const location = useLocation();
   const navigate = useNavigate();
   const navigationType = useNavigationType();
+  const contentAreaRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (navigationType === 'POP') return;
+    const resetScroll = () => {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+      if (contentAreaRef.current) {
+        contentAreaRef.current.scrollTop = 0;
+      }
+    };
+    resetScroll();
+    const raf = window.requestAnimationFrame(resetScroll);
+    return () => window.cancelAnimationFrame(raf);
+  }, [location.pathname, location.search, navigationType]);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
@@ -470,7 +486,7 @@ export function AppShell({
                     ? 'Salta a una sezione o cerca ovunque in SCENA…'
                     : searchPlaceholder
               }
-              aria-label={paletteOpen ? 'Salta a una sezione o cerca ovunque in SCENA' : searchPlaceholder}
+              aria-label={paletteOpen ? 'Salta a una sezione o cerca ovunque in SCENA…' : searchPlaceholder}
             />
             {paletteOpen ? (
               <button
@@ -800,7 +816,7 @@ export function AppShell({
           </div>
         </nav>
 
-        <main className={`${styles.contentArea} sc-min-content-area`}>
+        <main ref={contentAreaRef} className={`${styles.contentArea} sc-min-content-area`}>
           <div className={styles.contentInner}>{children}</div>
         </main>
       </div>

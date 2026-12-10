@@ -215,7 +215,7 @@
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
   gap: 14px;
   justify-content: center;
 }
@@ -483,5 +483,50 @@
     width: calc(100vw - 20px);
     max-width: calc(100vw - 20px);
     max-height: 86vh;
+  }
+}
+
+/* SCENA-SPORT-MOBILE-OVERFLOW-FIX */
+.page,
+.matchesSection,
+.upcomingSection,
+.upcomingList,
+.grid {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.grid > * {
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+@media (max-width: 768px) {
+  .page {
+    overflow-x: clip;
+  }
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .grid > * * {
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  .upcomingRow {
+    grid-template-columns: 50px minmax(0, 1fr) auto;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    overflow: hidden;
+  }
+  .upMatchCol {
+    gap: 6px;
+  }
+  .upTeamName {
+    font-size: 12px;
   }
 }
