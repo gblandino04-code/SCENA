@@ -54,7 +54,7 @@ elif IS_FROZEN:
 else:
     MODULES_DIR = DATA_DIR / "modules"
 
-CORE_VERSION = os.environ.get("SCENA_CORE_VERSION", "").strip() or "2.3.7"
+CORE_VERSION = os.environ.get("SCENA_CORE_VERSION", "").strip() or "3.0.0"
 WATCHPARTY_PROTOCOL = 1
 DEFAULT_CATALOG_URL = "https://github.com/gblandino04-code/SCENA/releases/latest/download/index.json"
 DEFAULT_WP_LINK_BASE_URL = "https://gblandino04-code.github.io/SCENA/join.html"
@@ -71,7 +71,7 @@ DEFAULT_HISTORY_ENABLED: Dict[str, bool] = {
 }
 
 DEFAULT_MANGA_ENABLED_SITES: Dict[str, bool] = {
-    "comix.to": True,
+    "comix.li": True,
     "asurascans.com": True,
     "mangaunion.com": True,
 }

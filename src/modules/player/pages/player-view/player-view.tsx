@@ -2743,6 +2743,73 @@ export function PlayerPage() {
 
   const isTwitchLiveEarly = target?.source === 'twitch' && !target?.vodId;
   const useTwitchWebview = Boolean(isElectronDesktop() && isTwitchLiveEarly && target?.mediaId);
+  const twitchWebviewRef = useRef<
+    (HTMLElement & {
+      send?: (channel: string, ...args: unknown[]) => void;
+      setAudioMuted?: (isMuted: boolean) => void;
+    }) | null
+  >(null);
+
+  const twitchAudioEchoRef = useRef<{ volume: number; muted: boolean; ts: number } | null>(null);
+
+  useEffect(() => {
+    if (!useTwitchWebview) return;
+    const wv = twitchWebviewRef.current;
+    if (!wv) return;
+    const echo = twitchAudioEchoRef.current;
+    if (
+      echo &&
+      Date.now() - echo.ts < 350 &&
+      Math.abs(echo.volume - Number(volume)) < 0.01 &&
+      echo.muted === Boolean(muted)
+    ) {
+      return;
+    }
+    const syncAudio = () => {
+      try {
+        const effMuted = Boolean(muted) || Number(volume) <= 0;
+        wv.setAudioMuted?.(effMuted);
+        wv.send?.('scena:twitch-audio', { volume: Number(volume), muted: Boolean(muted) });
+      } catch {
+        // webview non ancora pronta
+      }
+    };
+    syncAudio();
+    const onReady = () => syncAudio();
+    wv.addEventListener('dom-ready', onReady);
+    return () => {
+      wv.removeEventListener('dom-ready', onReady);
+    };
+  }, [useTwitchWebview, volume, muted, target?.mediaId]);
+
+  useEffect(() => {
+    if (!useTwitchWebview) return;
+    const wv = twitchWebviewRef.current;
+    if (!wv) return;
+    const onIpcMessage = (ev: Event) => {
+      const e = ev as Event & { channel?: string; args?: unknown[] };
+      if (e.channel !== 'scena:twitch-audio-changed') return;
+      const p = e.args?.[0] as { volume?: number; muted?: boolean } | undefined;
+      if (!p) return;
+      const nextVol = typeof p.volume === 'number' && Number.isFinite(p.volume)
+        ? Math.max(0, Math.min(1, p.volume))
+        : Number(volume);
+      const nextMuted = typeof p.muted === 'boolean' ? p.muted : Boolean(muted);
+      twitchAudioEchoRef.current = { volume: nextVol, muted: nextMuted, ts: Date.now() };
+      try {
+        wv.setAudioMuted?.(nextMuted || nextVol <= 0);
+      } catch {
+        // ignora
+      }
+      const st = usePlayerUiStore.getState();
+      if (Math.abs(st.volume - nextVol) > 0.005) st.setVolume(nextVol);
+      if (st.muted !== nextMuted) st.setMuted(nextMuted);
+    };
+    wv.addEventListener('ipc-message', onIpcMessage);
+    return () => {
+      wv.removeEventListener('ipc-message', onIpcMessage);
+    };
+  }, [useTwitchWebview, target?.mediaId]);
   const twitchLoginLower = target?.source === 'twitch' ? target.mediaId.trim().toLowerCase() : '';
 
   const isTwitchFav = useMemo(() => {
@@ -3848,6 +3915,7 @@ export function PlayerPage() {
             >
               {useTwitchWebview ? (
                 <webview
+                  ref={twitchWebviewRef}
                   key={`tw-wv-${String(target?.mediaId || '').trim().toLowerCase()}`}
                   src={`https://player.twitch.tv/?channel=${encodeURIComponent(String(target?.mediaId || '').trim().toLowerCase())}&parent=player.twitch.tv&muted=false&autoplay=true`}
                   partition="persist:scena-twitch"

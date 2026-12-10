@@ -436,17 +436,11 @@ class ScenaBridgePlugin : Plugin() {
                         notifyListeners("mangaTrackRequest", JSObject().put("url", u).put("title", t))
                         Toast.makeText(act, "Serie aggiunta al tracking SCENA", Toast.LENGTH_SHORT).show()
                     }
-                    addAction("? Salva capitolo", "Salva il capitolo corrente e la posizione nei segnalibri.") {
+                    addAction("+ Da iniziare", "Salva la serie in ?Da iniziare? ferma al capitolo 1.") {
                         val u = webView.url ?: startUrl
                         val t = webView.title ?: ""
-                        try {
-                            webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('bookmark');}catch(e){}})()") {
-                                notifyListeners("mangaBookmarkRequest", JSObject().put("url", u).put("title", t))
-                            }
-                        } catch (_: Exception) {
-                            notifyListeners("mangaBookmarkRequest", JSObject().put("url", u).put("title", t))
-                        }
-                        Toast.makeText(act, "Segnalibro capitolo salvato", Toast.LENGTH_SHORT).show()
+                        notifyListeners("mangaBookmarkRequest", JSObject().put("url", u).put("title", t))
+                        Toast.makeText(act, "Serie aggiunta a ?Da iniziare? (cap. 1)", Toast.LENGTH_SHORT).show()
                     }
                     addAction("? Indietro", "Torna alla pagina o al capitolo precedente nel browser.") {
                         if (webView.canGoBack()) webView.goBack()
@@ -496,8 +490,10 @@ class ScenaBridgePlugin : Plugin() {
                     @JavascriptInterface
                     fun reportProgress(payloadJson: String) {
                         act.runOnUiThread {
-                            val curHost = try { Uri.parse(webView.url ?: "").host?.lowercase() ?: "" } catch (_: Exception) { "" }
-                            val allowed = allowedHosts.isEmpty() || allowedHosts.any { curHost == it || curHost.endsWith(".$it") }
+                            val payloadUrl = try { org.json.JSONObject(payloadJson).optString("url", "") } catch (_: Exception) { "" }
+                            val effUrl = webView.url?.takeIf { it.isNotBlank() } ?: payloadUrl
+                            val curHost = try { Uri.parse(effUrl).host?.lowercase() ?: "" } catch (_: Exception) { "" }
+                            val allowed = allowedHosts.isEmpty() || curHost.isBlank() || allowedHosts.any { curHost == it || curHost.endsWith(".$it") }
                             if (allowed) {
                                 notifyListeners("mangaReaderEvent", JSObject().put("payload", payloadJson))
                             }
@@ -529,6 +525,16 @@ class ScenaBridgePlugin : Plugin() {
                             view.evaluateJavascript(scriptToRun, null)
                         }
                     }
+
+                    override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                        super.doUpdateVisitedHistory(view, url, isReload)
+                        if (trackerScript.isNotBlank() && view != null && !url.isNullOrBlank()) {
+                            val reinject = "(function(){try{if(!window.__scenaMangaTrackerLoaded){" +
+                                stripResumeFromTracker(trackerScript) +
+                                "}else if(window.__scenaMangaFlush){window.__scenaMangaFlush('nav');}}catch(e){}})();"
+                            view.evaluateJavascript(reinject, null)
+                        }
+                    }
                 }
 
                 container.addView(
@@ -543,11 +549,53 @@ class ScenaBridgePlugin : Plugin() {
                     }
                 )
 
-                dialog.setContentView(container)
-                dialog.setOnCancelListener {
+                var closingReader = false
+                fun flushAndDismissReader() {
+                    if (closingReader) return
+                    closingReader = true
+                    val fallbackUrl = webView.url ?: startUrl
+                    val fallbackTitle = webView.title ?: ""
+                    val emitFallback = {
+                        try {
+                            val fb = org.json.JSONObject()
+                                .put("url", fallbackUrl)
+                                .put("title", fallbackTitle)
+                                .put("reason", "close")
+                            notifyListeners("mangaReaderEvent", JSObject().put("payload", fb.toString()))
+                        } catch (_: Exception) { }
+                    }
                     try {
-                        webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('close');}catch(e){}})()", null)
-                    } catch (_: Exception) { }
+                        webView.evaluateJavascript(
+                            "(function(){try{return window.__scenaMangaFlush ? 'ok' : '';}catch(e){return '';}})()"
+                        ) { res ->
+                            if (res != null && res.contains("ok")) {
+                                try {
+                                    webView.evaluateJavascript("(function(){try{window.__scenaMangaFlush('close');}catch(e){}})()", null)
+                                } catch (_: Exception) { emitFallback() }
+                            } else {
+                                emitFallback()
+                            }
+                            uiHandler.postDelayed({
+                                if (dialog.isShowing) dialog.dismiss()
+                            }, 200L)
+                        }
+                    } catch (_: Exception) {
+                        emitFallback()
+                        if (dialog.isShowing) dialog.dismiss()
+                    }
+                }
+
+                dialog.setContentView(container)
+                dialog.setOnKeyListener { _, keyCode, event ->
+                    if (keyCode == android.view.KeyEvent.KEYCODE_BACK && event.action == android.view.KeyEvent.ACTION_UP) {
+                        flushAndDismissReader()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                dialog.setOnCancelListener {
+                    flushAndDismissReader()
                 }
                 dialog.setOnDismissListener {
                     uiHandler.removeCallbacks(hideSettingsRunnable)
