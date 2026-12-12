@@ -519,7 +519,7 @@ class ScenaBackendServer:
         desc = f"{source}:{version}:{path_str}"
         if self._yt_active_desc != desc:
             self._yt_active_desc = desc
-            print(f"[SCENA][YouTube] active={source} version={version} path={path_str}", flush=True)
+            print(f"[SCENA][YouTube] active={source} version={version} path={path_str}", file=sys.stderr, flush=True)
 
     @property
     def youtube_mobile(self) -> Any:
@@ -559,7 +559,7 @@ class ScenaBackendServer:
                 self._yt_override_svc = None
                 self._yt_override_ver = ""
         except Exception as exc:
-            print(f"[SCENA][YouTube] store override check failed, fallback to core: {exc}", flush=True)
+            print(f"[SCENA][YouTube] store override check failed, fallback to core: {exc}", file=sys.stderr, flush=True)
             self._yt_override_svc = None
             self._yt_override_ver = ""
         self._log_youtube_impl("core", core_ver, core_path)

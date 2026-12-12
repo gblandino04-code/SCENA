@@ -98,11 +98,11 @@
       "watchparty_protocol": 1,
       "ui_page": "youtube",
       "channel": "stable",
-      "size": 158572,
-      "sha256": "5eafbdbbef55cd7698161fc167fdc288a671584dd7092efed587d003cf8ccb6d",
+      "size": 159183,
+      "sha256": "c90930b80e2a68d212258700fa44798e427c4f8faa65d3f64c741c44d2cfd64a",
       "url": "https://github.com/gblandino04-code/SCENA/releases/latest/download/youtube-2.0.0.zip",
       "changelog": "2.0.0: Home 'Per te' solo con feed personale (stato feed vuoto, sessione scaduta -> Riaccedi), parser tileRenderer su Android, Home anonima paginata senza FEtrending, device flow persistente e login da telefono, diagnostica sanitizzata."
     }
   ],
-  "updated_at": 1797079497
+  "updated_at": 1797080779
 }
