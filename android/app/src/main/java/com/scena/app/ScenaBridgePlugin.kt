@@ -448,10 +448,10 @@ class ScenaBridgePlugin : Plugin() {
                 var initialResumeConsumed = false
                 val uiHandler = Handler(Looper.getMainLooper())
 
-                @Volatile var lastPayloadJson: String? = null
-                @Volatile var lastPayloadUrl: String = ""
-                @Volatile var lastKnownUrl: String = startUrl
-                @Volatile var lastKnownTitle: String = ""
+                var lastPayloadJson: String? = null
+                var lastPayloadUrl: String = ""
+                var lastKnownUrl: String = startUrl
+                var lastKnownTitle: String = ""
                 val closeEmitted = java.util.concurrent.atomic.AtomicBoolean(false)
                 var closeRequested = false
 
