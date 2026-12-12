@@ -11,6 +11,7 @@ export interface IScenaApiError {
   error_code: string;
   message: string;
   retryable: boolean;
+  auth_required?: boolean;
   details?: Record<string, unknown>;
 }
 
@@ -201,6 +202,7 @@ export interface IYouTubeDeviceAuthStart {
 export interface IYouTubeDeviceAuthPoll {
   ok: true;
   status: 'pending' | 'authorized' | 'expired' | 'error' | 'idle';
+  interval?: number;
   authenticated?: boolean;
   account_name?: string;
   account_handle?: string;
@@ -1264,7 +1266,7 @@ export interface IScenaElectronBridge {
   onStartupStatus: (cb: (payload: IStartupStatus) => void) => () => void;
   onNavCommand?: (cb: (cmd: 'back' | 'forward') => void) => () => void;
   youtube: {
-    getRecommendedHome?: (tab?: YouTubeContentTab, continuation?: string) => Promise<{ ok: true; tab?: string; region?: string; videos: IYouTubeVideo[]; posts?: IYouTubePost[]; continuation?: string; has_more?: boolean } | IScenaApiError>;
+    getRecommendedHome?: (tab?: YouTubeContentTab, continuation?: string) => Promise<{ ok: true; tab?: string; region?: string; videos: IYouTubeVideo[]; posts?: IYouTubePost[]; continuation?: string; has_more?: boolean; feed_state?: 'ok' | 'empty' } | IScenaApiError>;
     getHome: (tab?: YouTubeContentTab) => Promise<{ ok: true; tab?: string; videos: IYouTubeVideo[]; posts?: IYouTubePost[] } | IScenaApiError>;
     search: (query: string, tab?: YouTubeContentTab | 'channels') => Promise<{ ok: true; query: string; tab?: string; videos: IYouTubeVideo[]; channels?: IYouTubeChannelSummary[]; posts?: IYouTubePost[] } | IScenaApiError>;
     getChannel: (channelId: string, tab?: YouTubeContentTab) => Promise<{ ok: true; tab: string; channel: IYouTubeChannelSummary; videos: IYouTubeVideo[]; posts: IYouTubePost[] } | IScenaApiError>;
@@ -1275,6 +1277,9 @@ export interface IScenaElectronBridge {
     pollDeviceAuth?: () => Promise<IYouTubeDeviceAuthPoll | IScenaApiError>;
     loginWithToken?: (rawToken: string) => Promise<IYouTubeAuthStatus | IScenaApiError>;
     logoutAuth?: () => Promise<IYouTubeAuthStatus | IScenaApiError>;
+    testConnection?: () => Promise<IYouTubeConnectionTestResult | IScenaApiError>;
+    getDiagnostics?: () => Promise<{ ok: true; logs: string[] } | IScenaApiError>;
+    clearDiagnostics?: () => Promise<{ ok: true; logs: string[] } | IScenaApiError>;
     syncAccountSubscriptions?: () => Promise<{ ok: true; synced: number; subscriptions: IYouTubeChannelSummary[] } | IScenaApiError>;
     getVideoEngagement?: (videoId: string) => Promise<IYouTubeVideoEngagement | IScenaApiError>;
     rateVideo?: (videoId: string, rating: YouTubeRating) => Promise<{ ok: true; video_id: string; rating: YouTubeRating } | IScenaApiError>;

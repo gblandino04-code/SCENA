@@ -491,6 +491,7 @@ class ScenaBackendServer:
         self._yt_Core = YouTubeMobileService()
         self._yt_override_ver = ""
         self._yt_override_svc: Optional[Any] = None
+        self._yt_active_desc = ""
         self.watch_history = WatchHistoryManager()
         self.bookmarks = BookmarkManager(
             lambda: self.module_manager.get_adapter("movies_tv"),
@@ -511,20 +512,36 @@ class ScenaBackendServer:
         self.cast_manager = CastManager(self.base_url, self.secret_token)
         self._catalog_stop_ev = threading.Event()
         self._catalog_thread: Optional[threading.Thread] = None
+        _ = self.youtube_mobile
+
+    def _log_youtube_impl(self, source: str, version: str, path_str: str) -> None:
+        desc = f"{source}:{version}:{path_str}"
+        if self._yt_active_desc != desc:
+            self._yt_active_desc = desc
+            print(f"[SCENA][YouTube] active={source} version={version} path={path_str}", flush=True)
 
     @property
     def youtube_mobile(self) -> Any:
-        """Usa youtube_service.py dallo zip Store installato se presente (aggiornamenti live cross-platform da GitHub), altrimenti il Core."""
+        """Usa youtube_service.py dallo zip Store solo se la sua versione è >= Core, altrimenti il Core."""
+        core_ver = str(getattr(self._yt_Core, "SERVICE_VERSION", "") or "1.0.13").strip()
+        core_path = str(Path(__file__).with_name("youtube_service.py"))
         try:
             ydir = self.module_manager.get_active_dir("youtube")
             ymf = self.module_manager.get_manifest("youtube")
-            yver = str((ymf or {}).get("version") or "")
-            if ydir and yver and (ydir / "youtube_service.py").is_file():
+            yver = str((ymf or {}).get("version") or "").strip()
+            override_file = (ydir / "youtube_service.py") if ydir else None
+            if (
+                ydir
+                and yver
+                and override_file is not None
+                and override_file.is_file()
+                and compare_semver(yver, core_ver) >= 0
+            ):
                 if self._yt_override_ver != yver or self._yt_override_svc is None:
                     import importlib.util
                     spec = importlib.util.spec_from_file_location(
                         f"scena_yt_mod_{yver.replace('.', '_')}",
-                        str(ydir / "youtube_service.py"),
+                        str(override_file),
                     )
                     if spec and spec.loader:
                         mod = importlib.util.module_from_spec(spec)
@@ -534,9 +551,17 @@ class ScenaBackendServer:
                             self._yt_override_svc = cls()
                             self._yt_override_ver = yver
                 if self._yt_override_svc is not None:
+                    eff_ver = str(getattr(self._yt_override_svc, "SERVICE_VERSION", "") or yver)
+                    self._log_youtube_impl("store", eff_ver, str(override_file))
                     return self._yt_override_svc
-        except Exception:
-            pass
+            else:
+                self._yt_override_svc = None
+                self._yt_override_ver = ""
+        except Exception as exc:
+            print(f"[SCENA][YouTube] store override check failed, fallback to core: {exc}", flush=True)
+            self._yt_override_svc = None
+            self._yt_override_ver = ""
+        self._log_youtube_impl("core", core_ver, core_path)
         return self._yt_Core
 
     def check_github_core_update(self, platform: str = "", current_version: str = "") -> Dict[str, Any]:

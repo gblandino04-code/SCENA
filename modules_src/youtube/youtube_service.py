@@ -23,6 +23,7 @@ from urllib3.util.retry import Retry
 
 from backend.config import DATA_DIR, load_local_config
 
+SERVICE_VERSION = "2.0.0"
 _YT_API_BASE = "https://www.youtube.com/youtubei/v1"
 _YT_ORIGIN = "https://www.youtube.com"
 _WEB_UA = (
@@ -130,6 +131,96 @@ DEFAULT_YT_SETTINGS: Dict[str, Any] = {
     "hideLive": False,
     "hidePosts": False,
     "useEmbedFallback": True,
+}
+
+REGION_PROFILES: Dict[str, Dict[str, Any]] = {
+    "IT": {
+        "lang": "it",
+        "shortsQuery": "shorts italia",
+        "liveQuery": "diretta live italia",
+        "trendingQueries": ["tendenze italia oggi", "video popolari italia"],
+    },
+    "US": {
+        "lang": "en",
+        "shortsQuery": "shorts trending",
+        "liveQuery": "live stream now",
+        "trendingQueries": ["trending today", "popular videos"],
+    },
+    "GB": {
+        "lang": "en",
+        "shortsQuery": "shorts uk",
+        "liveQuery": "live stream uk",
+        "trendingQueries": ["trending uk", "popular uk"],
+    },
+    "DE": {
+        "lang": "de",
+        "shortsQuery": "shorts deutsch",
+        "liveQuery": "livestream deutsch",
+        "trendingQueries": ["trends deutschland", "beliebte videos deutschland"],
+    },
+    "FR": {
+        "lang": "fr",
+        "shortsQuery": "shorts france",
+        "liveQuery": "en direct france",
+        "trendingQueries": ["tendances france", "vidÃ©os populaires france"],
+    },
+    "ES": {
+        "lang": "es",
+        "shortsQuery": "shorts espaÃ±a",
+        "liveQuery": "en directo espaÃ±a",
+        "trendingQueries": ["tendencias espaÃ±a", "videos populares espaÃ±a"],
+    },
+    "JP": {
+        "lang": "ja",
+        "shortsQuery": "shorts æ—¥æœ¬",
+        "liveQuery": "ãƒ©ã‚¤ãƒ–é…ä¿¡ æ—¥æœ¬",
+        "trendingQueries": ["æ€¥ä¸Šæ˜‡ æ—¥æœ¬", "äººæ°—å‹•ç”» æ—¥æœ¬"],
+    },
+}
+
+HOME_DISCOVERY_POOLS: Dict[str, List[List[str]]] = {
+    "IT": [
+        ["documentari italia", "tecnologia recensioni italia"],
+        ["gaming gameplay italia", "scienza curiositÃ  italia"],
+        ["cinema serie tv recensioni italia", "podcast interviste italia"],
+        ["sport calcio highlights italia", "motori auto italia"],
+        ["musica nuova italia", "intrattenimento comedy italia"],
+        ["informatica programmazione ai italia", "viaggi vlog cucina italia"],
+        ["storia geopolitica italia", "esports tornei italia"],
+        ["anime manga recensioni italia", "misteri crime italia"],
+    ],
+    "US": [
+        ["science documentary", "tech reviews"],
+        ["gaming highlights", "movie video essay"],
+        ["interesting podcasts", "space astronomy"],
+        ["sports highlights", "new music videos"],
+        ["coding programming ai", "travel food vlog"],
+        ["history documentary", "comedy sketches"],
+    ],
+    "GB": [
+        ["science documentary uk", "tech reviews uk"],
+        ["gaming uk", "football highlights uk"],
+        ["cinema video essay", "interesting podcasts uk"],
+    ],
+    "DE": [
+        ["dokumentation deutsch", "technik tests deutsch"],
+        ["gaming deutsch", "wissenschaft deutsch"],
+        ["podcast deutsch", "kino kritik deutsch"],
+    ],
+    "FR": [
+        ["documentaire france", "tech tests france"],
+        ["gaming france", "science vulgarisation france"],
+        ["podcast france", "cinÃ©ma critique france"],
+    ],
+    "ES": [
+        ["documentales espaÃ±ol", "tecnologÃ­a reviews espaÃ±ol"],
+        ["gaming espaÃ±ol", "ciencia curiosidades espaÃ±ol"],
+        ["podcast espaÃ±ol", "cine reseÃ±as espaÃ±ol"],
+    ],
+    "JP": [
+        ["ç§‘å­¦ ãƒ‰ã‚­ãƒ¥ãƒ¡ãƒ³ã‚¿ãƒªãƒ¼", "ã‚¬ã‚¸ã‚§ãƒƒãƒˆ ãƒ¬ãƒ“ãƒ¥ãƒ¼"],
+        ["ã‚²ãƒ¼ãƒ å®Ÿæ³ äººæ°—", "éŸ³æ¥½ æœ€æ–°"],
+    ],
 }
 
 
@@ -319,9 +410,15 @@ def _extract_video_from_renderer(d: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
     # 2) Modern lockupViewModel / shortsLockupViewModel (YouTube 2025/2026 Home & Channel)
     lvm = d.get("lockupViewModel")
-    if isinstance(lvm, dict):
-        vid = str(lvm.get("contentId") or "").strip()
-        if re.match(r"^[A-Za-z0-9_-]{11}$", vid):
+    if isinstance(lvm, dict) and lvm.get("contentType") != "LOCKUP_CONTENT_TYPE_PLAYLIST":
+        tap_cmd = ((lvm.get("rendererContext") or {}).get("commandContext") or {}).get("onTap", {}).get("innertubeCommand") or {}
+        raw_cid = str(lvm.get("contentId") or "").strip()
+        vid = (
+            (raw_cid if (raw_cid and not raw_cid.startswith(("PL", "UC"))) else "")
+            or str((tap_cmd.get("watchEndpoint") or {}).get("videoId") or "").strip()
+            or str((tap_cmd.get("reelWatchEndpoint") or {}).get("videoId") or "").strip()
+        )
+        if re.match(r"^[A-Za-z0-9_-]{6,20}$", vid):
             meta = (lvm.get("metadata") or {}).get("lockupMetadataViewModel") or {}
             title = _clean_text(meta.get("title"))
             if title:
@@ -351,15 +448,23 @@ def _extract_video_from_renderer(d: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 thumb_url = _pick_thumb(thumb_vm.get("image"), vid)
                 dur_text = ""
                 is_live = False
+                badge_short = False
                 for ov in (thumb_vm.get("overlays") or []):
                     for b in (((ov or {}).get("thumbnailBottomOverlayViewModel") or {}).get("badges") or []):
                         bvm = (b or {}).get("thumbnailBadgeViewModel") or {}
                         bt = _clean_text(bvm.get("text"))
                         bs = str(bvm.get("badgeStyle") or "").upper()
-                        if "LIVE" in bs or bt.upper() == "LIVE":
+                        if re.match(r"^shorts?$", bt, re.I):
+                            badge_short = True
+                        if "LIVE" in bs or bt.upper() == "LIVE" or "DAL VIVO" in bt.upper():
                             is_live = True
-                        elif bt and ":" in bt:
+                        elif bt and not dur_text:
                             dur_text = bt
+                is_short = bool(
+                    badge_short
+                    or isinstance(tap_cmd.get("reelWatchEndpoint"), dict)
+                    or "SHORT" in str(lvm.get("contentType") or "").upper()
+                )
                 return {
                     "source": "youtube",
                     "id": vid,
@@ -367,13 +472,78 @@ def _extract_video_from_renderer(d: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                     "author": author,
                     "author_id": author_id,
                     "thumbnail_url": thumb_url,
-                    "duration_sec": 0 if is_live else _parse_duration_sec(dur_text),
-                    "duration_text": "LIVE" if is_live else dur_text,
+                    "duration_sec": 0 if (is_live or is_short) else _parse_duration_sec(dur_text),
+                    "duration_text": "LIVE" if is_live else ("SHORT" if is_short else dur_text),
                     "views_text": views_text,
                     "published_text": published_text,
                     "is_live": is_live,
-                    "is_short": False,
+                    "is_short": is_short,
                 }
+
+    # 3) tileRenderer (formato YouTube TVHTML5 / OAuth FEwhat_to_watch & FEsubscriptions)
+    tr = d.get("tileRenderer")
+    if isinstance(tr, dict):
+        on_sel = tr.get("onSelectCommand") or {}
+        raw_tid = str(tr.get("contentId") or "").strip()
+        vid = (
+            str((on_sel.get("watchEndpoint") or {}).get("videoId") or "").strip()
+            or str((on_sel.get("reelWatchEndpoint") or {}).get("videoId") or "").strip()
+            or (raw_tid if re.match(r"^[A-Za-z0-9_-]{6,20}$", raw_tid) else "")
+        )
+        meta = (tr.get("metadata") or {}).get("tileMetadataRenderer") or {}
+        title = _clean_text(meta.get("title"))
+        if re.match(r"^[A-Za-z0-9_-]{6,20}$", vid) and title:
+            parts: List[str] = []
+            for ln in (meta.get("lines") or []):
+                if not isinstance(ln, dict):
+                    continue
+                for item in ((ln.get("lineRenderer") or {}).get("items") or []):
+                    if not isinstance(item, dict):
+                        continue
+                    txt = _clean_text((item.get("lineItemRenderer") or {}).get("text"))
+                    if txt:
+                        parts.append(txt)
+            author = ""
+            views_text = ""
+            published_text = ""
+            if parts and not re.search(r"visualizz|view|fa$|ago$", parts[0], re.I):
+                author = parts[0]
+            for p in parts:
+                if re.search(r"visualizz|view|spettator|watching", p, re.I) and not views_text:
+                    views_text = p
+                elif re.search(r"fa$|ago$|giorn|settiman|mes|ann|or[ae]|minut|day|week|month|year|hour", p, re.I) and not published_text:
+                    published_text = p
+            hdr = (tr.get("header") or {}).get("tileHeaderRenderer") or {}
+            dur_text = ""
+            badge_short = False
+            for ov in (hdr.get("thumbnailOverlays") or []):
+                ts = (ov or {}).get("thumbnailOverlayTimeStatusRenderer")
+                if not isinstance(ts, dict):
+                    continue
+                if str(ts.get("style") or "").upper() == "SHORTS":
+                    badge_short = True
+                dt = _clean_text(ts.get("text"))
+                if dt:
+                    dur_text = dt
+                    if re.match(r"^shorts?$", dt, re.I):
+                        badge_short = True
+                    break
+            is_live = bool(re.search(r"dal vivo|live", dur_text, re.I))
+            is_short = bool(badge_short or isinstance(on_sel.get("reelWatchEndpoint"), dict))
+            return {
+                "source": "youtube",
+                "id": vid,
+                "title": title,
+                "author": author,
+                "author_id": "",
+                "thumbnail_url": _pick_thumb(hdr.get("thumbnail"), vid),
+                "duration_sec": 0 if (is_live or is_short) else _parse_duration_sec(dur_text),
+                "duration_text": "LIVE" if is_live else ("SHORT" if is_short else dur_text),
+                "views_text": views_text,
+                "published_text": published_text,
+                "is_live": is_live,
+                "is_short": is_short,
+            }
 
     slvm = d.get("shortsLockupViewModel")
     if isinstance(slvm, dict):
@@ -427,9 +597,19 @@ def _extract_videos_and_continuation(payload: Any) -> Tuple[List[Dict[str, Any]]
     continuation = ""
     for d in _walk_dicts(payload):
         if not continuation:
-            cont = d.get("continuationCommand")
-            if isinstance(cont, dict) and cont.get("token"):
-                continuation = str(cont["token"])
+            cir = d.get("continuationItemRenderer")
+            if isinstance(cir, dict):
+                tok = ((cir.get("continuationEndpoint") or {}).get("continuationCommand") or {}).get("token")
+                if tok:
+                    continuation = str(tok)
+            if not continuation:
+                cont = d.get("continuationCommand")
+                if isinstance(cont, dict) and cont.get("token"):
+                    continuation = str(cont["token"])
+            if not continuation:
+                ncd = d.get("nextContinuationData")
+                if isinstance(ncd, dict) and ncd.get("continuation"):
+                    continuation = str(ncd["continuation"])
         v = _extract_video_from_renderer(d)
         if v and v["id"] not in seen:
             seen.add(v["id"])
@@ -472,6 +652,8 @@ def _extract_posts(payload: Any) -> List[Dict[str, Any]]:
 class YouTubeMobileService:
     """Servizio YouTube Innertube completo lato Python per Android e runtime senza Electron."""
 
+    SERVICE_VERSION = SERVICE_VERSION
+
     def __init__(self, store_path: Optional[Path] = None) -> None:
         self.store_path = Path(store_path or (DATA_DIR / "youtube_mobile_store.json"))
         self._lock = threading.RLock()
@@ -493,6 +675,8 @@ class YouTubeMobileService:
         self._http.mount("http://", adapter)
         self._http.mount("https://", adapter)
         self._store = self._load_store()
+        if isinstance(self._store.get("device_flow"), dict) and self._store["device_flow"].get("device_code"):
+            self._device_flow = dict(self._store["device_flow"])
 
     # --- Persistenza locale ---
     def _default_store(self) -> Dict[str, Any]:
@@ -502,6 +686,7 @@ class YouTubeMobileService:
             "playlists": [],
             "history": [],
             "settings": dict(DEFAULT_YT_SETTINGS),
+            "device_flow": None,
             "auth": {
                 "cookie": "",
                 "oauth": None,
@@ -524,6 +709,8 @@ class YouTubeMobileService:
                         base["settings"].update(raw["settings"])
                     if isinstance(raw.get("auth"), dict):
                         base["auth"].update(raw["auth"])
+                    if isinstance(raw.get("device_flow"), dict):
+                        base["device_flow"] = raw["device_flow"]
             except Exception:
                 pass
         return base
@@ -534,6 +721,11 @@ class YouTubeMobileService:
             tmp = self.store_path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(self._store, indent=2, ensure_ascii=False), encoding="utf-8")
             os.replace(tmp, self.store_path)
+            if os.name != "nt":
+                try:
+                    os.chmod(self.store_path, 0o600)
+                except Exception:
+                    pass
 
     def _settings(self) -> Dict[str, Any]:
         with self._lock:
@@ -672,7 +864,11 @@ class YouTubeMobileService:
         if token and (exp <= 0 or time.time() < exp - 90):
             return token
         if not refresh_token:
-            return token
+            with self._lock:
+                self._auth_valid_state = False
+                self._last_auth_error = "Token OAuth YouTube scaduto (nessun refresh_token). Riaccedi con codice dispositivo."
+            self._log_diag("OAuth scaduto e nessun refresh_token disponibile.")
+            return ""
         cid = str(oauth.get("client_id") or "").strip()
         csec = str(oauth.get("client_secret") or "").strip()
         if not cid or not csec:
@@ -702,11 +898,19 @@ class YouTubeMobileService:
                             cur["client_id"] = cid
                             cur["client_secret"] = csec
                             cur["expires_at"] = time.time() + int(data.get("expires_in") or 3600)
+                            self._auth_valid_state = True
+                            self._last_auth_error = ""
                         self._save_store()
                         return new_tok
-            except Exception:
+                else:
+                    self._log_diag(f"Refresh OAuth {tok_url} -> HTTP {r.status_code}")
+            except Exception as exc:
+                self._log_diag(f"Refresh OAuth errore rete {tok_url}: {exc}")
                 continue
-        return token
+        with self._lock:
+            self._auth_valid_state = False
+            self._last_auth_error = "Sessione OAuth YouTube scaduta o revocata (refresh fallito): riaccedi per continuare."
+        return ""
 
     def _is_authenticated(self) -> bool:
         with self._lock:
@@ -743,7 +947,7 @@ class YouTubeMobileService:
         hl = str(st.get("lang") or "it")
         gl = str(st.get("region") or "IT")
 
-        # Determina la modalità auth effettiva: un Bearer token OAuth emesso per TV (_YT_TV_CLIENT_ID)
+        # Determina la modalitÃ  auth effettiva: un Bearer token OAuth emesso per TV (_YT_TV_CLIENT_ID)
         # NON deve MAI essere inviato con clientName="WEB" (causa HTTP 401 UNAUTHENTICATED), ma con "TVHTML5"!
         if cookie_override is not None:
             auth_mode = "cookie"
@@ -1030,6 +1234,8 @@ class YouTubeMobileService:
                         }
                         with self._lock:
                             self._device_flow = flow
+                            self._store["device_flow"] = dict(flow)
+                        self._save_store()
                         self._log_diag(f"Device Flow YouTube avviato via {code_url} (HTTP 200).")
                         return {
                             "ok": True,
@@ -1052,12 +1258,18 @@ class YouTubeMobileService:
 
     def poll_device_auth(self) -> Dict[str, Any]:
         with self._lock:
-            flow = dict(self._device_flow) if self._device_flow else None
+            flow = dict(self._device_flow) if self._device_flow else (
+                dict(self._store["device_flow"]) if isinstance(self._store.get("device_flow"), dict) else None
+            )
+            if flow and self._device_flow is None:
+                self._device_flow = dict(flow)
         if not flow or not flow.get("device_code"):
             return {"ok": True, "status": "idle", "authenticated": self._is_authenticated()}
         if time.time() > float(flow.get("expires_at") or 0):
             with self._lock:
                 self._device_flow = None
+                self._store["device_flow"] = None
+            self._save_store()
             return {"ok": True, "status": "expired", "authenticated": False, "message": "Codice scaduto."}
 
         cid = str(flow.get("client_id") or _YT_TV_CLIENT_ID)
@@ -1081,12 +1293,23 @@ class YouTubeMobileService:
 
         data = r.json() if r.content else {}
         err = str(data.get("error") or "")
-        if err in ("authorization_pending", "slow_down"):
+        if err == "slow_down":
+            new_iv = int(flow.get("interval") or 5) + 5
+            with self._lock:
+                if self._device_flow:
+                    self._device_flow["interval"] = new_iv
+                if isinstance(self._store.get("device_flow"), dict):
+                    self._store["device_flow"]["interval"] = new_iv
+            self._save_store()
+            return {"ok": True, "status": "pending", "authenticated": False, "interval": new_iv}
+        if err == "authorization_pending":
             return {"ok": True, "status": "pending", "authenticated": False}
         if err:
             if err in ("expired_token", "access_denied"):
                 with self._lock:
                     self._device_flow = None
+                    self._store["device_flow"] = None
+                self._save_store()
             return {
                 "ok": True,
                 "status": "expired" if err == "expired_token" else "error",
@@ -1112,6 +1335,7 @@ class YouTubeMobileService:
 
         with self._lock:
             self._device_flow = None
+            self._store["device_flow"] = None
             self._store["auth"]["cookie"] = ""
             self._store["auth"]["oauth"] = oauth_candidate
             self._store["auth"]["account_name"] = name
@@ -1174,7 +1398,7 @@ class YouTubeMobileService:
 
         ok_live, name, handle, avatar, live_err = self._verify_credentials_live(cookie_override=cleaned_cookie)
         if not ok_live:
-            msg = live_err or "Cookie rifiutato o sessione scaduta su YouTube. Nessuna credenziale è stata salvata."
+            msg = live_err or "Cookie rifiutato o sessione scaduta su YouTube. Nessuna credenziale Ã¨ stata salvata."
             self._log_diag(f"Verifica live cookie fallita: {msg}")
             raise ValueError(msg)
 
@@ -1247,8 +1471,18 @@ class YouTubeMobileService:
                 "message": msg,
             }
 
-        # Modalità OAuth Device Flow (TVHTML5)
+        # ModalitÃ  OAuth Device Flow (TVHTML5)
         fresh_tok = self._ensure_fresh_oauth_token(oauth or {})
+        if not fresh_tok:
+            return {
+                "ok": True,
+                "valid": False,
+                "auth_mode": "oauth",
+                "error_code": "OAUTH_EXPIRED",
+                "account_name": str(auth.get("account_name") or ""),
+                "account_handle": str(auth.get("account_handle") or ""),
+                "message": self._last_auth_error or "Token OAuth scaduto o revocato: premi 'Ricollega' per generare un nuovo codice.",
+            }
         ok_live, name, handle, avatar, live_err = self._verify_credentials_live(
             oauth_override={**(oauth or {}), "access_token": fresh_tok}
         )
@@ -1282,6 +1516,7 @@ class YouTubeMobileService:
     def logout(self) -> Dict[str, Any]:
         with self._lock:
             self._device_flow = None
+            self._store["device_flow"] = None
             self._auth_valid_state = None
             self._last_auth_error = ""
             self._store["auth"] = {
@@ -1296,87 +1531,293 @@ class YouTubeMobileService:
         self._log_diag("Logout YouTube eseguito.")
         return self.get_auth_status()
 
-    # --- Feed Home / Tendenze / Ricerca / Canale / Iscrizioni ---
+    # --- Feed Home / Esplora / Ricerca / Canale / Iscrizioni ---
     def _filter_by_tab(self, videos: List[Dict[str, Any]], tab: str) -> List[Dict[str, Any]]:
         t = str(tab or "videos").strip().lower()
         if t == "shorts":
-            shorts = [v for v in videos if v.get("is_short")]
-            return shorts if shorts else videos
+            return [v for v in videos if v.get("is_short")]
         if t == "live":
-            lives = [v for v in videos if v.get("is_live")]
-            return lives if lives else videos
+            return [v for v in videos if v.get("is_live")]
         return [v for v in videos if not v.get("is_short")]
+
+    @staticmethod
+    def _response_indicates_logged_out(data: Any) -> bool:
+        if not isinstance(data, dict):
+            return False
+        logged_vals: List[str] = []
+        has_account_hdr = False
+        for d in _walk_dicts(data):
+            if d.get("key") == "logged_in" and d.get("value") in ("0", "1"):
+                logged_vals.append(str(d.get("value")))
+            if isinstance(d.get("activeAccountHeaderRenderer") or d.get("accountItemRenderer"), dict):
+                has_account_hdr = True
+        if has_account_hdr or "1" in logged_vals:
+            return False
+        return "0" in logged_vals
+
+    def _is_auth_failure(self, err_msg: str = "") -> bool:
+        if self._auth_valid_state is False:
+            return True
+        low = str(err_msg or "").lower()
+        return any(k in low for k in ("401", "403", "unauthenticated", "scadut", "rifiutata", "non autorizzato"))
+
+    def _fetch_anon_visitor_data(self) -> str:
+        cached = getattr(self, "_anon_visitor_cache", None)
+        now = time.time()
+        if isinstance(cached, tuple) and len(cached) == 2 and (now - float(cached[1])) < 1800 and cached[0]:
+            return str(cached[0])
+        st = self._settings()
+        hl = str(st.get("lang") or "it")
+        gl = str(st.get("region") or "IT")
+        try:
+            r = self._http.get(
+                "https://www.youtube.com/",
+                headers={
+                    "User-Agent": _WEB_UA,
+                    "Accept-Language": f"{hl}-{gl},{hl};q=0.9,en;q=0.8",
+                },
+                timeout=8.0,
+                allow_redirects=True,
+            )
+            final_url = str(getattr(r, "url", "") or "")
+            body = str(getattr(r, "text", "") or "")
+            if "consent.youtube.com" in final_url or "consent.google.com" in final_url or (
+                "consent.youtube.com" in body and "ytInitialData" not in body
+            ):
+                self._log_diag("Rilevato gate consenso UE su YouTube anonimo; uso discovery paginata senza iniettare SOCS fisso.")
+                return ""
+            m = re.search(r'"(?:VISITOR_DATA|visitorData)"\s*:\s*"([^"]+)"', body)
+            if m and m.group(1):
+                vd = m.group(1).strip()
+                self._anon_visitor_cache = (vd, now)
+                return vd
+        except Exception as exc:
+            self._log_diag(f"Fetch visitorData anonimo fallito: {exc}")
+        return ""
+
+    def _run_discovery_page(self, page_num: int, mode: str) -> Dict[str, Any]:
+        st = self._settings()
+        region = str(st.get("region") or "IT").upper()
+        pool = HOME_DISCOVERY_POOLS.get(region) or HOME_DISCOVERY_POOLS["US"]
+        idx = max(0, (page_num - 1) % len(pool))
+        queries = pool[idx] if idx < len(pool) else pool[0]
+        found: List[Dict[str, Any]] = []
+        for base_q in queries:
+            if len(found) >= 28:
+                break
+            q = f"{base_q} #shorts" if mode == "shorts" else (f"{base_q} live" if mode == "live" else base_q)
+            body: Dict[str, Any] = {"query": q}
+            if mode == "live":
+                body["params"] = "EgJAAQ%3D%3D"
+            elif mode == "videos":
+                body["params"] = "EgIQAQ%3D%3D"
+            try:
+                data = self._innertube_post("search", body, client_kind="WEB", use_auth=False, timeout=10.0)
+                batch, _ = _extract_videos_and_continuation(data)
+                found.extend(batch)
+            except Exception as exc:
+                self._log_diag(f"Discovery search '{q}' fallita: {exc}")
+                continue
+        dedup: List[Dict[str, Any]] = []
+        seen = set()
+        for v in found:
+            if mode == "videos" and v.get("is_short"):
+                continue
+            if v["id"] in seen:
+                continue
+            seen.add(v["id"])
+            item = dict(v)
+            if mode == "shorts":
+                item["is_short"] = True
+                item["duration_text"] = "SHORT"
+            elif mode == "live":
+                item["is_live"] = True
+                item["duration_text"] = "LIVE"
+            dedup.append(item)
+        next_num = page_num + 1
+        return {
+            "ok": True,
+            "tab": mode,
+            "region": region,
+            "videos": dedup[:36],
+            "posts": [],
+            "continuation": f"page:{next_num}" if next_num <= 15 else "",
+            "has_more": next_num <= 15,
+            "feed_state": "ok",
+        }
 
     def get_recommended_home(self, tab: str = "videos", continuation: str = "") -> Dict[str, Any]:
         st = self._settings()
         t = str(tab or "videos").strip().lower()
-        if continuation:
-            data = self._innertube_post("browse", {"continuation": continuation}, client_kind="WEB", use_auth=True)
-            vids, next_cont = _extract_videos_and_continuation(data)
-            return {
-                "ok": True,
-                "tab": t,
-                "region": st.get("region", "IT"),
-                "videos": self._filter_by_tab(vids, t),
-                "posts": [],
-                "continuation": next_cont,
-                "has_more": bool(next_cont),
-            }
+        cont = str(continuation or "").strip()
 
-        # Se l'utente è autenticato, carica ESCLUSIVAMENTE la Home personalizzata (FEwhat_to_watch con retry autenticato):
-        # NON fare MAI fallback silenzioso alla Home generica anonima (FEtrending / ricerca) quando un account è collegato!
-        vids: List[Dict[str, Any]] = []
-        next_cont = ""
+        if cont.startswith("page:"):
+            try:
+                page_num = max(1, int(cont.split(":", 1)[1]))
+            except Exception:
+                page_num = 2
+            return self._run_discovery_page(page_num, t)
+
+        if cont:
+            use_auth = self._is_authenticated()
+            try:
+                data = self._innertube_post("browse", {"continuation": cont}, client_kind="WEB", use_auth=use_auth)
+                if use_auth and self._response_indicates_logged_out(data):
+                    with self._lock:
+                        self._auth_valid_state = False
+                        self._last_auth_error = "Sessione YouTube scaduta (logged_in=0): riaccedi."
+                    return {
+                        "ok": False,
+                        "error_code": "YOUTUBE_AUTH_EXPIRED",
+                        "auth_required": True,
+                        "retryable": False,
+                        "tab": t,
+                        "region": st.get("region", "IT"),
+                        "videos": [],
+                        "posts": [],
+                        "continuation": "",
+                        "has_more": False,
+                        "message": self._last_auth_error,
+                    }
+                vids, next_cont = _extract_videos_and_continuation(data)
+                filtered = self._filter_by_tab(vids, t)
+                return {
+                    "ok": True,
+                    "tab": t,
+                    "region": st.get("region", "IT"),
+                    "videos": filtered,
+                    "posts": [],
+                    "continuation": next_cont or ("" if use_auth else "page:2"),
+                    "has_more": bool(next_cont) if use_auth else True,
+                    "feed_state": "ok",
+                }
+            except Exception as exc:
+                if use_auth:
+                    expired = self._is_auth_failure(str(exc))
+                    return {
+                        "ok": False,
+                        "error_code": "YOUTUBE_AUTH_EXPIRED" if expired else "YOUTUBE_AUTH_HOME_FAILED",
+                        "auth_required": True,
+                        "retryable": not expired,
+                        "tab": t,
+                        "region": st.get("region", "IT"),
+                        "videos": [],
+                        "posts": [],
+                        "continuation": "",
+                        "has_more": False,
+                        "message": str(exc),
+                    }
+                return self._run_discovery_page(2, t)
+
+        # Se l'utente Ã¨ autenticato, carica ESCLUSIVAMENTE la Home personalizzata (FEwhat_to_watch):
+        # NON fare MAI fallback silenzioso alla Home generica anonima!
         if self._is_authenticated():
-            last_err = ""
-            for attempt in range(2):
-                try:
-                    data = self._innertube_post("browse", {"browseId": "FEwhat_to_watch"}, client_kind="WEB", use_auth=True)
-                    vids, next_cont = _extract_videos_and_continuation(data)
-                    if vids:
-                        break
-                except Exception as exc:
-                    last_err = str(exc)
-                    vids = []
-                    if attempt == 0:
-                        time.sleep(0.35)
-            if not vids:
+            if self._auth_valid_state is False:
                 return {
                     "ok": False,
-                    "error_code": "YOUTUBE_AUTH_HOME_FAILED",
+                    "error_code": "YOUTUBE_AUTH_EXPIRED",
                     "auth_required": True,
-                    "retryable": True,
+                    "retryable": False,
                     "tab": t,
                     "region": st.get("region", "IT"),
                     "videos": [],
                     "posts": [],
                     "continuation": "",
                     "has_more": False,
-                    "message": (
-                        "Impossibile caricare la Home personalizzata del tuo account YouTube. "
-                        "Riprova tra un attimo o ricollega l'account dalle Impostazioni."
-                        + (f" ({last_err})" if last_err else "")
-                    ),
+                    "message": self._last_auth_error or "Sessione YouTube scaduta: riaccedi per continuare.",
                 }
-        else:
-            home_res = self.get_home(t)
+            last_err = ""
+            got_payload: Optional[Dict[str, Any]] = None
+            auth_expired = False
+            for attempt in range(2):
+                try:
+                    data = self._innertube_post("browse", {"browseId": "FEwhat_to_watch"}, client_kind="WEB", use_auth=True)
+                    if self._response_indicates_logged_out(data):
+                        with self._lock:
+                            self._auth_valid_state = False
+                            self._last_auth_error = "Sessione YouTube scaduta (logged_in=0): riaccedi per continuare."
+                        auth_expired = True
+                        last_err = self._last_auth_error
+                        break
+                    got_payload = data
+                    break
+                except Exception as exc:
+                    last_err = str(exc)
+                    if self._is_auth_failure(last_err):
+                        auth_expired = True
+                        break
+                    if attempt == 0:
+                        time.sleep(0.35)
+
+            if auth_expired:
+                return {
+                    "ok": False,
+                    "error_code": "YOUTUBE_AUTH_EXPIRED",
+                    "auth_required": True,
+                    "retryable": False,
+                    "tab": t,
+                    "region": st.get("region", "IT"),
+                    "videos": [],
+                    "posts": [],
+                    "continuation": "",
+                    "has_more": False,
+                    "message": last_err or "Sessione YouTube scaduta: riaccedi per continuare.",
+                }
+
+            if got_payload is not None:
+                vids, next_cont = _extract_videos_and_continuation(got_payload)
+                filtered = self._filter_by_tab(vids, t)
+                return {
+                    "ok": True,
+                    "tab": t,
+                    "region": st.get("region", "IT"),
+                    "videos": filtered,
+                    "posts": [],
+                    "continuation": next_cont,
+                    "has_more": bool(next_cont),
+                    "feed_state": "empty" if len(vids) == 0 else "ok",
+                }
+
             return {
-                "ok": True,
+                "ok": False,
+                "error_code": "YOUTUBE_AUTH_HOME_FAILED",
+                "auth_required": True,
+                "retryable": True,
                 "tab": t,
                 "region": st.get("region", "IT"),
-                "videos": home_res.get("videos") or [],
+                "videos": [],
                 "posts": [],
                 "continuation": "",
                 "has_more": False,
+                "message": (
+                    "Impossibile caricare la Home personalizzata del tuo account YouTube. "
+                    "Riprova tra un attimo o ricollega l'account dalle Impostazioni."
+                    + (f" ({last_err})" if last_err else "")
+                ),
             }
+
+        # Utente anonimo: prova get_home (FEwhat_to_watch con visitorData) + paginazione discovery sintetica
+        home_res = self.get_home(t)
+        vids = list(home_res.get("videos") or [])
+        next_cont = str(home_res.get("continuation") or "")
+        if len(vids) < 12:
+            disc = self._run_discovery_page(1, t)
+            seen = {v["id"] for v in vids if isinstance(v, dict) and v.get("id")}
+            for dv in disc.get("videos") or []:
+                if dv["id"] not in seen:
+                    seen.add(dv["id"])
+                    vids.append(dv)
+            if not next_cont:
+                next_cont = "page:2"
         return {
             "ok": True,
             "tab": t,
             "region": st.get("region", "IT"),
-            "videos": self._filter_by_tab(vids, t),
+            "videos": vids[:36],
             "posts": [],
-            "continuation": next_cont,
-            "has_more": bool(next_cont),
+            "continuation": next_cont or "page:2",
+            "has_more": True,
+            "feed_state": "ok",
         }
 
     def get_home(self, tab: str = "videos") -> Dict[str, Any]:
@@ -1384,38 +1825,71 @@ class YouTubeMobileService:
         st = self._settings()
         region = str(st.get("region") or "IT").upper()
         vids: List[Dict[str, Any]] = []
+        next_cont = ""
         if t == "live":
             try:
-                # Ricerca live popolari nella lingua corrente
                 q = "diretta live italia" if region == "IT" else "live stream now"
                 data = self._innertube_post("search", {"query": q, "params": "EgJAAQ%3D%3D"}, client_kind="WEB", use_auth=False)
-                vids, _ = _extract_videos_and_continuation(data)
-            except Exception:
-                pass
+                vids, next_cont = _extract_videos_and_continuation(data)
+            except Exception as exc:
+                self._log_diag(f"get_home(live) fallita: {exc}")
         elif t == "shorts":
             try:
                 q = "#shorts italia" if region == "IT" else "#shorts trending"
                 data = self._innertube_post("search", {"query": q}, client_kind="WEB", use_auth=False)
-                vids, _ = _extract_videos_and_continuation(data)
-            except Exception:
-                pass
+                vids, next_cont = _extract_videos_and_continuation(data)
+            except Exception as exc:
+                self._log_diag(f"get_home(shorts) fallita: {exc}")
         else:
-            for browse_id in ("FEtrending", "FEwhat_to_watch"):
-                try:
-                    data = self._innertube_post("browse", {"browseId": browse_id}, client_kind="WEB", use_auth=False)
-                    vids, _ = _extract_videos_and_continuation(data)
-                    if vids:
-                        break
-                except Exception:
-                    continue
+            # FEwhat_to_watch anonimo con visitorData (FEtrending Ã¨ stato rimosso da YouTube)
+            vd = self._fetch_anon_visitor_data()
+            body: Dict[str, Any] = {"browseId": "FEwhat_to_watch"}
+            if vd:
+                body["context"] = {**self._web_context()}
+                body["context"]["client"] = {**body["context"]["client"], "visitorData": vd}
+            try:
+                # Chiamata diretta se serve visitorData in context, altrimenti _innertube_post standard
+                if vd:
+                    ctx_web = self._web_context()
+                    ctx_web["client"]["visitorData"] = vd
+                    resp = self._http.post(
+                        f"{_YT_API_BASE}/browse?prettyPrint=false",
+                        json={"context": ctx_web, "browseId": "FEwhat_to_watch"},
+                        headers={
+                            "Content-Type": "application/json",
+                            "User-Agent": _WEB_UA,
+                            "X-YouTube-Client-Name": "1",
+                            "X-YouTube-Client-Version": ctx_web["client"]["clientVersion"],
+                            "X-Goog-Visitor-Id": vd,
+                        },
+                        timeout=12.0,
+                    )
+                    if resp.status_code == 200:
+                        data = resp.json() if resp.content else {}
+                        vids, next_cont = _extract_videos_and_continuation(data)
+                else:
+                    data = self._innertube_post("browse", {"browseId": "FEwhat_to_watch"}, client_kind="WEB", use_auth=False)
+                    vids, next_cont = _extract_videos_and_continuation(data)
+            except Exception as exc:
+                self._log_diag(f"get_home FEwhat_to_watch anonimo fallito: {exc}")
             if not vids:
-                try:
-                    q = "tendenze italia oggi" if region == "IT" else "trending today"
-                    data = self._innertube_post("search", {"query": q}, client_kind="WEB", use_auth=False)
-                    vids, _ = _extract_videos_and_continuation(data)
-                except Exception:
-                    pass
-        return {"ok": True, "tab": t, "videos": self._filter_by_tab(vids, t), "posts": []}
+                disc = self._run_discovery_page(1, t)
+                vids = disc.get("videos") or []
+                next_cont = str(disc.get("continuation") or "page:2")
+        filtered = self._filter_by_tab(vids, t)
+        if not filtered and t in ("videos", "shorts", "live"):
+            disc = self._run_discovery_page(1, t)
+            filtered = disc.get("videos") or []
+            if not next_cont:
+                next_cont = str(disc.get("continuation") or "page:2")
+        return {
+            "ok": True,
+            "tab": t,
+            "videos": filtered,
+            "posts": [],
+            "continuation": next_cont,
+            "has_more": bool(next_cont),
+        }
 
     def search(self, query: str, tab: str = "videos") -> Dict[str, Any]:
         q = str(query or "").strip()
@@ -1625,7 +2099,7 @@ class YouTubeMobileService:
         qualities: List[Dict[str, Any]] = []
         audio_url = ""
 
-        # Miglior audio M4A/MP4 (massima compatibilità Android WebView) per eventuale split
+        # Miglior audio M4A/MP4 (massima compatibilitÃ  Android WebView) per eventuale split
         audio_cands = [f for f in collected_adapt if str(f.get("mimeType") or "").startswith("audio/")]
         audio_cands.sort(
             key=lambda f: (1 if "mp4" in str(f.get("mimeType") or "").lower() else 0, int(f.get("bitrate") or 0)),
@@ -1871,7 +2345,7 @@ class YouTubeMobileService:
             raise RuntimeError("Accedi al tuo account YouTube per pubblicare un commento.")
         msg = str(text or "").strip()
         if not msg:
-            raise ValueError("Il commento non può essere vuoto.")
+            raise ValueError("Il commento non puÃ² essere vuoto.")
         # Ottieni createCommentParams da /next
         nxt = self._innertube_post("next", {"videoId": video_id}, client_kind="WEB", use_auth=True, timeout=12.0)
         params = ""

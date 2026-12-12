@@ -3027,6 +3027,9 @@ function registerIpc() {
   );
   ipcMain.handle('scena:yt-auth-logout', async () => callYouTubeModule('logoutAuth'));
   ipcMain.handle('scena:yt-sync-subs', async () => callYouTubeModule('syncAccountSubscriptions'));
+  ipcMain.handle('scena:yt-test-connection', async () => callYouTubeModule('testConnection'));
+  ipcMain.handle('scena:yt-diagnostics', async () => callYouTubeModule('getDiagnosticLogs'));
+  ipcMain.handle('scena:yt-diagnostics-clear', async () => callYouTubeModule('clearDiagnosticLogs'));
   ipcMain.handle('scena:yt-video-engagement', async (_ev, videoId) =>
     callYouTubeModule('getVideoEngagement', videoId)
   );

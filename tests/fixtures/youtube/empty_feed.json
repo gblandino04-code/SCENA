@@ -1,0 +1,39 @@
+{
+  "responseContext": {
+    "serviceTrackingParams": [
+      {
+        "service": "GFEEDBACK",
+        "params": [
+          { "key": "logged_in", "value": "1" }
+        ]
+      }
+    ]
+  },
+  "contents": {
+    "twoColumnBrowseResultsRenderer": {
+      "tabs": [
+        {
+          "tabRenderer": {
+            "selected": true,
+            "content": {
+              "richGridRenderer": {
+                "contents": [
+                  {
+                    "richSectionRenderer": {
+                      "content": {
+                        "feedNudgeRenderer": {
+                          "title": { "runs": [{ "text": "La tua cronologia delle visualizzazioni è vuota" }] },
+                          "subtitle": { "runs": [{ "text": "Inizia a guardare video per aiutarci a creare un feed personalizzato." }] }
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

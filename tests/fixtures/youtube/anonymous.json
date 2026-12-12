@@ -1,0 +1,65 @@
+{
+  "responseContext": {
+    "visitorData": "CgtzYW5pdGl6ZWRfQU5PTl92aXNpdG9y",
+    "serviceTrackingParams": [
+      {
+        "service": "GFEEDBACK",
+        "params": [
+          { "key": "logged_in", "value": "0" }
+        ]
+      }
+    ]
+  },
+  "contents": {
+    "twoColumnBrowseResultsRenderer": {
+      "tabs": [
+        {
+          "tabRenderer": {
+            "selected": true,
+            "content": {
+              "richGridRenderer": {
+                "contents": [
+                  {
+                    "richItemRenderer": {
+                      "content": {
+                        "videoRenderer": {
+                          "videoId": "AnonVid0001",
+                          "title": { "runs": [{ "text": "Video Generico Anonimo" }] },
+                          "ownerText": {
+                            "runs": [
+                              {
+                                "text": "Canale Anonimo",
+                                "navigationEndpoint": { "browseEndpoint": { "browseId": "UCAnon0000001" } }
+                              }
+                            ]
+                          },
+                          "lengthText": { "simpleText": "10:05" },
+                          "shortViewCountText": { "simpleText": "100K visualizzazioni" },
+                          "publishedTimeText": { "simpleText": "3 giorni fa" },
+                          "thumbnail": {
+                            "thumbnails": [
+                              { "url": "https://i.ytimg.com/vi/AnonVid0001/hqdefault.jpg", "width": 480 }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "continuationItemRenderer": {
+                      "continuationEndpoint": {
+                        "continuationCommand": {
+                          "token": "ANON_HOME_CONT_TOKEN_001"
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

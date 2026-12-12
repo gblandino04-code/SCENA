@@ -207,9 +207,14 @@ export function YouTubePage() {
 
   const recommendedHomeQuery = useYouTubeRecommendedHome(
     contentTab,
-    !isGlobalSearching && !activeChannelId && section === 'home',
-    ytSettings?.region || 'IT'
+    !isGlobalSearching && !activeChannelId && section === 'home' && !stateQuery.isLoading,
+    ytSettings?.region || 'IT',
+    isYtAuthenticated ? `auth:${ytAuth?.account_handle || ytAuth?.account_name || 'user'}` : 'anon'
   );
+  const homeError = recommendedHomeQuery.error as (Error & { authRequired?: boolean; code?: string }) | null;
+  const homeAuthRequired = Boolean(homeError && (homeError.authRequired || homeError.code === 'YOUTUBE_AUTH_EXPIRED'));
+  const homeFeedEmpty = recommendedHomeQuery.data?.pages?.[0]?.feed_state === 'empty';
+  const [ytAuthReason, setYtAuthReason] = useState<string | undefined>(undefined);
   const homeOrSearchQuery = useYouTubeFeed(
     committedSearch,
     contentTab,
@@ -572,7 +577,7 @@ export function YouTubePage() {
 
   const navItems: Array<{ id: YouTubeSidebarSection; label: string; icon: typeof Flame; count?: number }> = [
     { id: 'home', label: 'Home', icon: Home },
-    { id: 'trending', label: 'Tendenze', icon: Flame },
+    { id: 'trending', label: 'Esplora', icon: Flame },
     { id: 'subscriptions', label: 'Iscrizioni', icon: Tv, count: subscriptions.length },
     { id: 'playlists', label: 'Playlist', icon: ListVideo, count: playlists.length },
     { id: 'history', label: 'Cronologia', icon: Clock, count: history.length },
@@ -818,9 +823,11 @@ export function YouTubePage() {
           <>
             <div className={styles.headerRow}>
               <div>
-                <h1>Home</h1>
+                <h1>{isYtAuthenticated ? `Per te${ytAuth?.account_name ? ` · ${ytAuth.account_name}` : ''}` : 'Home'}</h1>
                 <p className={styles.dim}>
-                  Video consigliati e interessanti da YouTube · Premi «Carica altri» per scoprirne sempre di nuovi.
+                  {isYtAuthenticated
+                    ? 'I video consigliati dal tuo account YouTube.'
+                    : 'Video consigliati e interessanti da YouTube · Premi «Carica altri» per scoprirne sempre di nuovi.'}
                 </p>
               </div>
 
@@ -840,7 +847,20 @@ export function YouTubePage() {
               </div>
             </div>
 
-            {recommendedHomeQuery.error ? (
+            {recommendedHomeQuery.error && homeAuthRequired ? (
+              <ErrorCard
+                variant="offline"
+                title="Sessione YouTube scaduta"
+                detail="Accedi di nuovo per vedere la Home personalizzata del tuo account."
+                primaryLabel="Riaccedi"
+                onPrimary={() => {
+                  setYtAuthReason('La sessione YouTube è scaduta. Accedi di nuovo per vedere la tua Home personalizzata.');
+                  setYtAuthModalOpen(true);
+                }}
+                secondaryLabel="Riprova"
+                onSecondary={() => recommendedHomeQuery.refetch()}
+              />
+            ) : recommendedHomeQuery.error ? (
               <ErrorCard
                 variant="offline"
                 title="Impossibile caricare la Home di YouTube"
@@ -854,12 +874,28 @@ export function YouTubePage() {
               />
             ) : recommendedHomeQuery.isLoading ? (
               <SkeletonGrid variant="video" count={12} />
+            ) : contentTab !== 'posts' && recommendedVideos.length === 0 && homeFeedEmpty ? (
+              <ErrorCard
+                variant="empty"
+                title="Il tuo account non ha ancora video consigliati"
+                detail="YouTube non ha ancora una Home personalizzata per questo account. Guarda qualche video, oppure sfoglia Esplora."
+                primaryLabel="Vai a Esplora"
+                onPrimary={() => setSection('trending')}
+                secondaryLabel="Aggiorna"
+                onSecondary={() => recommendedHomeQuery.refetch()}
+              />
             ) : contentTab === 'posts' ? (
               renderPostsList(recommendedPosts)
             ) : recommendedVideos.length === 0 ? (
               <ErrorCard
                 variant="empty"
-                title="Nessun video trovato nella Home"
+                title={
+                  contentTab === 'shorts'
+                    ? 'Nessun video breve nella tua Home'
+                    : contentTab === 'live'
+                      ? 'Nessuna diretta nella tua Home'
+                      : 'Nessun video trovato nella Home'
+                }
                 detail="Prova ad aggiornare o cambiare scheda in alto (Video, Video brevi, Dal vivo, Post)."
                 primaryLabel="Aggiorna"
                 onPrimary={() => recommendedHomeQuery.refetch()}
@@ -888,7 +924,7 @@ export function YouTubePage() {
           <>
             <div className={styles.headerRow}>
               <div>
-                <h1>{isGlobalSearching ? `YouTube · «${committedSearch}»` : 'Tendenze'}</h1>
+                <h1>{isGlobalSearching ? `YouTube · «${committedSearch}»` : 'Esplora'}</h1>
                 {!isGlobalSearching ? (
                   <p className={styles.dim}>
                     Homepage YouTube · Clicca il nome di un canale o cercalo per aprire il profilo completo.
@@ -920,6 +956,16 @@ export function YouTubePage() {
               />
             ) : homeOrSearchQuery.isLoading ? (
               <SkeletonGrid variant="video" count={12} />
+            ) : contentTab !== 'posts' && recommendedVideos.length === 0 && homeFeedEmpty ? (
+              <ErrorCard
+                variant="empty"
+                title="Il tuo account non ha ancora video consigliati"
+                detail="YouTube non ha ancora una Home personalizzata per questo account. Guarda qualche video, oppure sfoglia Esplora."
+                primaryLabel="Vai a Esplora"
+                onPrimary={() => setSection('trending')}
+                secondaryLabel="Aggiorna"
+                onSecondary={() => recommendedHomeQuery.refetch()}
+              />
             ) : contentTab === 'posts' ? (
               renderPostsList(feedPosts)
             ) : (
@@ -1073,7 +1119,17 @@ export function YouTubePage() {
                 />
               ) : subsFeedQuery.isLoading ? (
                 <SkeletonGrid variant="video" count={12} />
-              ) : contentTab === 'posts' ? (
+              ) : contentTab !== 'posts' && recommendedVideos.length === 0 && homeFeedEmpty ? (
+              <ErrorCard
+                variant="empty"
+                title="Il tuo account non ha ancora video consigliati"
+                detail="YouTube non ha ancora una Home personalizzata per questo account. Guarda qualche video, oppure sfoglia Esplora."
+                primaryLabel="Vai a Esplora"
+                onPrimary={() => setSection('trending')}
+                secondaryLabel="Aggiorna"
+                onSecondary={() => recommendedHomeQuery.refetch()}
+              />
+            ) : contentTab === 'posts' ? (
                 renderPostsList(subsFeedQuery.data?.posts || [])
               ) : (subsFeedQuery.data?.videos || []).length === 0 ? (
                 <ErrorCard
@@ -1207,7 +1263,7 @@ export function YouTubePage() {
                     variant="empty"
                     title="Playlist vuota"
                     detail="Usa il pulsante «+ Playlist» sotto qualsiasi video YouTube per aggiungerlo qui."
-                    primaryLabel="Vai a Tendenze"
+                    primaryLabel="Vai a Esplora"
                     onPrimary={() => setSection('trending')}
                   />
                 ) : (
@@ -1543,7 +1599,11 @@ export function YouTubePage() {
       ) : null}
       <YouTubeAuthModal
         open={ytAuthModalOpen}
-        onClose={() => setYtAuthModalOpen(false)}
+        reason={ytAuthReason}
+        onClose={() => {
+          setYtAuthModalOpen(false);
+          setYtAuthReason(undefined);
+        }}
         onSuccess={() => {
           setSyncNotice('Account YouTube collegato e iscrizioni sincronizzate.');
         }}

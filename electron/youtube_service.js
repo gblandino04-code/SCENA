@@ -164,6 +164,76 @@ const rssSubCache = new Map();
 const nativeSubsCache = new Map();
 let accountIdentityRefreshed = false;
 let accountIdentityPromise = null;
+const MAX_DIAG_LOGS = 100;
+const diagLogs = [];
+
+function sanitizeYouTubeDiagnosticText(raw) {
+  let s = String(raw || '');
+  if (!s) return '';
+  s = s.replace(/(Bearer\s+)[A-Za-z0-9._\-~+/]+=*/gi, '$1<REDACTED>');
+  s = s.replace(/(SAPISID(?:1P|3P)?HASH\s+)[0-9A-Za-z_]+/gi, '$1<REDACTED>');
+  s = s.replace(/\b(ya29\.[A-Za-z0-9._-]+|1\/\/[A-Za-z0-9._-]+)\b/gi, '<REDACTED_TOKEN>');
+  s = s.replace(
+    /\b(SID|HSID|SSID|APISID|SAPISID|LOGIN_INFO|__Secure-[0-9A-Za-z_-]+)\s*=\s*[^;\s"']+/gi,
+    '$1=<REDACTED>'
+  );
+  s = s.replace(/("(?:access_token|refresh_token|cookie)"\s*:\s*")[^"]+(")/gi, '$1<REDACTED>$2');
+  s = s.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<EMAIL_REDACTED>');
+  return s.slice(0, 400);
+}
+
+function diag(step, info = {}) {
+  try {
+    const parts = [String(step || 'yt')];
+    if (info && typeof info === 'object') {
+      if (info.status !== undefined && info.status !== '') parts.push(`status=${String(info.status)}`);
+      if (info.count !== undefined && info.count !== null) parts.push(`count=${Number(info.count)}`);
+      if (info.reason !== undefined && info.reason !== '') parts.push(`reason=${String(info.reason)}`);
+    }
+    const clean = sanitizeYouTubeDiagnosticText(parts.join(' '));
+    if (!clean) return;
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const ts = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    diagLogs.push(`[${ts}] ${clean}`);
+    if (diagLogs.length > MAX_DIAG_LOGS) {
+      diagLogs.splice(0, diagLogs.length - MAX_DIAG_LOGS);
+    }
+  } catch (_) {}
+}
+
+function getDiagnosticLogs() {
+  return { ok: true, logs: [...diagLogs] };
+}
+
+function clearDiagnosticLogs() {
+  diagLogs.length = 0;
+  return { ok: true, logs: [] };
+}
+
+function responseIndicatesLoggedOut(rawData) {
+  if (!rawData || typeof rawData !== 'object') return false;
+  const tracking = rawData?.responseContext?.serviceTrackingParams;
+  if (Array.isArray(tracking)) {
+    for (const svc of tracking) {
+      const params = Array.isArray(svc?.params) ? svc.params : [];
+      for (const p of params) {
+        if (String(p?.key || '') === 'logged_in' && String(p?.value ?? '') === '0') {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function isHttpAuthError(err) {
+  const st = Number(err?.status || err?.statusCode || 0);
+  if (st === 401 || st === 403) return true;
+  const msg = String(err?.message || '');
+  return /\bstatus\s*(401|403)\b/i.test(msg) || /\b(UNAUTHENTICATED|PERMISSION_DENIED)\b/i.test(msg);
+}
+
 let browserHomeSessionCache = {
   cookieHash: '',
   apiKey: '',
@@ -424,18 +494,20 @@ let ytLibCache = null;
 let externalYtLoader = null;
 function setYoutubeiLoader(loaderFn) {
   externalYtLoader = typeof loaderFn === 'function' ? loaderFn : null;
+  ytLibCache = null;
+  resetInnertube();
 }
 
 async function loadYoutubeiLib() {
   if (ytLibCache) return ytLibCache;
+  if (externalYtLoader) {
+    ytLibCache = await externalYtLoader();
+    return ytLibCache;
+  }
   try {
     ytLibCache = await import('youtubei.js');
     return ytLibCache;
   } catch (localErr) {
-    if (externalYtLoader) {
-      ytLibCache = await externalYtLoader();
-      return ytLibCache;
-    }
     throw localErr;
   }
 }
@@ -1548,7 +1620,21 @@ async function fetchRealBrowserHomeData(cookieStr, profile) {
       Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     },
   });
-  if (!res || !res.ok) return null;
+  if (!res) return null;
+  const finalUrl = String(res.url || '');
+  if (/consent\.(youtube|google)\.com/i.test(finalUrl)) {
+    diag('home.consent_wall', { status: res.status || 302, reason: 'eu_consent_redirect' });
+    return null;
+  }
+  if (!res.ok) {
+    diag('home.browser_html', { status: res.status, reason: 'http_error' });
+    if (res.status === 401 || res.status === 403) {
+      const authErr = new Error(`HTTP ${res.status} on browser home`);
+      authErr.status = res.status;
+      throw authErr;
+    }
+    return null;
+  }
   const html = await res.text();
   if (!html) return null;
 
@@ -1556,7 +1642,10 @@ async function fetchRealBrowserHomeData(cookieStr, profile) {
     extractBalancedJsonAfter(html, 'var ytInitialData =') ||
     extractBalancedJsonAfter(html, 'window["ytInitialData"] =') ||
     extractBalancedJsonAfter(html, 'ytInitialData =');
-  if (!initData) return null;
+  if (!initData) {
+    diag('home.browser_html', { status: 200, reason: 'missing_ytInitialData' });
+    return null;
+  }
 
   const cfg = extractYtCfgFromHtml(html);
   const cHash = crypto.createHash('sha1').update(cookieStr).digest('hex').slice(0, 12);
@@ -1603,7 +1692,15 @@ async function fetchRealBrowserContinuation(continuation, cookieStr, yt, store) 
         if (res && res.ok) {
           return await res.json();
         }
-      } catch (_) {}
+        if (res && (res.status === 401 || res.status === 403)) {
+          const authErr = new Error(`HTTP ${res.status} on continuation`);
+          authErr.status = res.status;
+          throw authErr;
+        }
+      } catch (err) {
+        if (isHttpAuthError(err)) throw err;
+        diag('home.browser_cont_cached', { status: 'error', reason: err?.message || 'cached_cont_failed' });
+      }
     }
     const resp = await executeAuthenticatedYouTubePost(yt, '/browse', { continuation }, store);
     return resp?.data || resp;
@@ -1622,7 +1719,7 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
 
     if (t === 'posts') {
       const pRes = await getSubscriptionsFeed('posts', false);
-      return { ...pRes, continuation: '', has_more: false };
+      return { ...pRes, continuation: '', has_more: false, feed_state: (pRes?.posts?.length || 0) > 0 ? 'ok' : 'empty' };
     }
 
     const pool = profile.discoveryPool || HOME_DISCOVERY_POOLS.US;
@@ -1640,13 +1737,17 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
           let batch = extractVideosFromFeed(res, '', '', mode === 'shorts');
           if (batch.length === 0) batch = extractVideosFromRawJson(res?.page || res, '', '', mode === 'shorts');
           found.push(...batch);
-        } catch (_) {}
+        } catch (err) {
+          diag('home.discovery_search', { status: 'error', reason: err?.message || 'search_failed' });
+        }
       }
       if (found.length === 0 && queries[0]) {
         try {
           const m = await searchViaYouTubeMusicFallback(yt, queries[0]);
           found.push(...m);
-        } catch (_) {}
+        } catch (err) {
+          diag('home.discovery_music_fallback', { status: 'error', reason: err?.message || 'music_fallback_failed' });
+        }
       }
       const dedup = [];
       const seen = new Set();
@@ -1672,16 +1773,17 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
         posts: [],
         continuation: nextNum <= 15 ? `page:${nextNum}` : '',
         has_more: nextNum <= 15,
+        feed_state: 'ok',
       };
     };
 
-    // Paginazione sintetica ("page:N") per Carica altri infinito
+    // Paginazione sintetica ("page:N") per Carica altri anonimo
     if (cont.startsWith('page:')) {
       const pageNum = Math.max(1, parseInt(cont.slice(5), 10) || 2);
       return runDiscoveryPage(pageNum, t);
     }
 
-    const isLoggedIn = hasCookieAuth(store) || hasOAuthAuth(store);
+    const isLoggedIn = !_forceAnon && (hasCookieAuth(store) || hasOAuthAuth(store));
     const cookieStr = !_forceAnon && hasCookieAuth(store) ? String(store.auth.cookie).trim() : '';
 
     // Continuation reale di InnerTube / Browser Home FEwhat_to_watch
@@ -1693,7 +1795,7 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
         } else if (!_forceAnon && hasOAuthAuth(store)) {
           const tok = String(store.auth?.credentials?.access_token || '').trim();
           if (tok) {
-            rawData = await executeDirectOAuthTvPost('/browse', { continuation: cont }, tok, profile).catch(() => null);
+            rawData = await executeDirectOAuthTvPost('/browse', { continuation: cont }, tok, profile, { throwOnError: true });
           }
           if (!rawData) {
             const oauthYt = await getOAuthInnertube();
@@ -1705,6 +1807,16 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
         } else {
           const resp = await yt.actions.execute('/browse', { continuation: cont });
           rawData = resp?.data || resp;
+        }
+        if (isLoggedIn && responseIndicatesLoggedOut(rawData)) {
+          diag('home.continuation_auth', { status: 401, reason: 'logged_in=0' });
+          return {
+            ok: false,
+            error_code: 'YOUTUBE_AUTH_EXPIRED',
+            auth_required: true,
+            retryable: false,
+            message: 'Sessione YouTube scaduta o non valida. Ricollega il tuo account.',
+          };
         }
         const vids = extractVideosFromRawJson(rawData, '', '', t === 'shorts');
         const filtered = [];
@@ -1719,7 +1831,7 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
           }
         }
         const nextCont = findNextContinuationToken(rawData);
-        if (filtered.length > 0) {
+        if (filtered.length > 0 || isLoggedIn) {
           return {
             ok: true,
             tab: t,
@@ -1728,9 +1840,22 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
             posts: [],
             continuation: nextCont || (isLoggedIn ? '' : 'page:2'),
             has_more: isLoggedIn ? Boolean(nextCont) : true,
+            feed_state: 'ok',
           };
         }
-      } catch (_) {}
+      } catch (err) {
+        if (isLoggedIn && isHttpAuthError(err)) {
+          diag('home.continuation_auth', { status: err?.status || 401, reason: err?.message || 'auth_expired' });
+          return {
+            ok: false,
+            error_code: 'YOUTUBE_AUTH_EXPIRED',
+            auth_required: true,
+            retryable: false,
+            message: 'Sessione YouTube scaduta o non valida. Ricollega il tuo account.',
+          };
+        }
+        diag('home.continuation', { status: 'error', reason: err?.message || 'continuation_failed' });
+      }
       if (isLoggedIn) {
         return {
           ok: true,
@@ -1740,6 +1865,7 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
           posts: [],
           continuation: '',
           has_more: false,
+          feed_state: 'ok',
         };
       }
       return runDiscoveryPage(2, t);
@@ -1749,38 +1875,56 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
     let videos = [];
     let nextCont = '';
     let gotRealPersonalizedHome = false;
+    let rawPersonalizedCount = 0;
+    let authExpired = false;
 
-    // 1) Se loggato con Cookie F12: carica direttamente https://www.youtube.com/ (ytInitialData = identica 1:1 al browser!)
+    // 1) Se loggato con Cookie: carica direttamente https://www.youtube.com/ (ytInitialData)
     if (cookieStr) {
       try {
         const initData = await fetchRealBrowserHomeData(cookieStr, profile);
         if (initData) {
-          const webVids = extractVideosFromRawJson(initData);
-          if (webVids.length > 0) {
-            videos = webVids;
-            nextCont = findNextContinuationToken(initData);
+          if (responseIndicatesLoggedOut(initData)) {
+            authExpired = true;
+            diag('home.browser_html', { status: 401, reason: 'logged_in=0' });
+          } else {
+            const webVids = extractVideosFromRawJson(initData);
             gotRealPersonalizedHome = true;
+            videos = webVids;
+            rawPersonalizedCount = webVids.length;
+            nextCont = findNextContinuationToken(initData);
+            diag('home.browser_html', { status: 'ok', count: webVids.length });
           }
         }
-      } catch (_) {}
+      } catch (err) {
+        if (isHttpAuthError(err)) authExpired = true;
+        diag('home.browser_html', { status: err?.status || 'error', reason: err?.message || 'browser_home_failed' });
+      }
     }
 
     // 2) Fallback autenticato Cookie su /browse FEwhat_to_watch con tutti e 3 gli hash SAPISID
-    if (videos.length === 0 && cookieStr) {
+    if (!authExpired && !gotRealPersonalizedHome && cookieStr) {
       try {
         const resp = await executeAuthenticatedYouTubePost(yt, '/browse', { browseId: 'FEwhat_to_watch' }, store);
         const rawData = resp?.data || resp;
-        const rawVids = extractVideosFromRawJson(rawData);
-        if (rawVids.length > 0) {
-          videos = rawVids;
-          nextCont = findNextContinuationToken(rawData);
+        if (responseIndicatesLoggedOut(rawData)) {
+          authExpired = true;
+          diag('home.cookie_browse', { status: 401, reason: 'logged_in=0' });
+        } else if (rawData && typeof rawData === 'object' && (rawData.contents || rawData.responseContext)) {
+          const rawVids = extractVideosFromRawJson(rawData);
           gotRealPersonalizedHome = true;
+          videos = rawVids;
+          rawPersonalizedCount = rawVids.length;
+          nextCont = findNextContinuationToken(rawData);
+          diag('home.cookie_browse', { status: 'ok', count: rawVids.length });
         }
-      } catch (_) {}
+      } catch (err) {
+        if (isHttpAuthError(err)) authExpired = true;
+        diag('home.cookie_browse', { status: err?.status || 'error', reason: err?.message || 'cookie_browse_failed' });
+      }
     }
 
     // 3) Se loggato con OAuth TV (codice dispositivo): chiama direttamente InnerTube TV autenticato con Bearer token!
-    if (videos.length === 0 && !_forceAnon && hasOAuthAuth(store)) {
+    if (!authExpired && !gotRealPersonalizedHome && !_forceAnon && hasOAuthAuth(store)) {
       const tok = String(store.auth?.credentials?.access_token || '').trim();
       if (tok) {
         try {
@@ -1788,46 +1932,69 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
             '/browse',
             { browseId: 'FEwhat_to_watch' },
             tok,
-            profile
+            profile,
+            { throwOnError: true }
           );
           if (directHome) {
-            const directVids = extractVideosFromRawJson(directHome);
-            if (directVids.length > 0) {
-              videos = directVids;
-              nextCont = findNextContinuationToken(directHome);
+            if (responseIndicatesLoggedOut(directHome)) {
+              authExpired = true;
+              diag('home.oauth_tv_direct', { status: 401, reason: 'logged_in=0' });
+            } else if (directHome.contents || directHome.responseContext) {
+              const directVids = extractVideosFromRawJson(directHome);
               gotRealPersonalizedHome = true;
+              videos = directVids;
+              rawPersonalizedCount = directVids.length;
+              nextCont = findNextContinuationToken(directHome);
+              diag('home.oauth_tv_direct', { status: 'ok', count: directVids.length });
             }
           }
-        } catch (_) {}
+        } catch (err) {
+          if (isHttpAuthError(err)) authExpired = true;
+          diag('home.oauth_tv_direct', { status: err?.status || 'error', reason: err?.message || 'oauth_tv_failed' });
+        }
       }
     }
-    if (videos.length === 0 && !_forceAnon && hasOAuthAuth(store)) {
+    if (!authExpired && !gotRealPersonalizedHome && !_forceAnon && hasOAuthAuth(store)) {
       try {
         const oauthYt = await getOAuthInnertube();
         if (oauthYt) {
           const resp = await oauthYt.actions.execute('/browse', { browseId: 'FEwhat_to_watch' });
           const rawData = resp?.data || resp;
-          let rawVids = extractVideosFromRawJson(rawData);
-          if (rawVids.length === 0 && ytLibCache?.Mixins?.Feed) {
-            try {
-              const feed = new ytLibCache.Mixins.Feed(oauthYt.actions, resp);
-              rawVids = extractVideosFromFeed(feed);
-            } catch (_) {}
-          }
-          if (rawVids.length === 0) {
-            try {
-              const homeFeed = await oauthYt.getHomeFeed();
-              rawVids = extractVideosFromFeed(homeFeed);
-              if (rawVids.length === 0) rawVids = extractVideosFromRawJson(homeFeed?.page || homeFeed);
-            } catch (_) {}
-          }
-          if (rawVids.length > 0) {
-            videos = rawVids;
-            nextCont = findNextContinuationToken(rawData);
-            gotRealPersonalizedHome = true;
+          if (responseIndicatesLoggedOut(rawData)) {
+            authExpired = true;
+            diag('home.oauth_innertube', { status: 401, reason: 'logged_in=0' });
+          } else {
+            let rawVids = extractVideosFromRawJson(rawData);
+            if (rawVids.length === 0 && ytLibCache?.Mixins?.Feed) {
+              try {
+                const feed = new ytLibCache.Mixins.Feed(oauthYt.actions, resp);
+                rawVids = extractVideosFromFeed(feed);
+              } catch (err) {
+                diag('home.oauth_feed_mixin', { status: 'error', reason: err?.message || 'mixin_failed' });
+              }
+            }
+            if (rawVids.length === 0 && typeof oauthYt.getHomeFeed === 'function') {
+              try {
+                const homeFeed = await oauthYt.getHomeFeed();
+                rawVids = extractVideosFromFeed(homeFeed);
+                if (rawVids.length === 0) rawVids = extractVideosFromRawJson(homeFeed?.page || homeFeed);
+              } catch (err) {
+                diag('home.oauth_getHomeFeed', { status: 'error', reason: err?.message || 'homefeed_failed' });
+              }
+            }
+            if ((rawData && (rawData.contents || rawData.responseContext)) || rawVids.length > 0) {
+              gotRealPersonalizedHome = true;
+              videos = rawVids;
+              rawPersonalizedCount = rawVids.length;
+              nextCont = findNextContinuationToken(rawData);
+              diag('home.oauth_innertube', { status: 'ok', count: rawVids.length });
+            }
           }
         }
-      } catch (_) {}
+      } catch (err) {
+        if (isHttpAuthError(err)) authExpired = true;
+        diag('home.oauth_innertube', { status: err?.status || 'error', reason: err?.message || 'oauth_innertube_failed' });
+      }
     }
 
     // 4) Fallback anonimo youtubei.js: CONSENTITO SOLO SE L'UTENTE NON HA UN ACCOUNT YOUTUBE LOGGATO!
@@ -1841,7 +2008,9 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
           try {
             const feed = new ytLibCache.Mixins.Feed(yt.actions, resp);
             feedVids = extractVideosFromFeed(feed);
-          } catch (_) {}
+          } catch (err) {
+            diag('home.anon_mixin', { status: 'error', reason: err?.message || 'mixin_failed' });
+          }
         }
         const feedById = new Map(feedVids.map((v) => [v.id, v]));
         const merged = rawVids.length > 0 ? rawVids : feedVids;
@@ -1861,16 +2030,22 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
           );
         }
         nextCont = findNextContinuationToken(rawData);
-      } catch (_) {}
+        diag('home.anon_browse', { status: 'ok', count: videos.length });
+      } catch (err) {
+        diag('home.anon_browse', { status: 'error', reason: err?.message || 'anon_browse_failed' });
+      }
     }
 
-    if (videos.length === 0 && !isLoggedIn) {
+    if (videos.length === 0 && !isLoggedIn && typeof yt.getHomeFeed === 'function') {
       try {
         const home = await yt.getHomeFeed();
         videos = extractVideosFromFeed(home);
         if (videos.length === 0) videos = extractVideosFromRawJson(home?.page || home);
         if (!nextCont) nextCont = findNextContinuationToken(home?.page || home);
-      } catch (_) {}
+        diag('home.anon_getHomeFeed', { status: 'ok', count: videos.length });
+      } catch (err) {
+        diag('home.anon_getHomeFeed', { status: 'error', reason: err?.message || 'anon_homefeed_failed' });
+      }
     }
 
     const dedup = [];
@@ -1894,17 +2069,23 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
     };
     appendFiltered(videos);
 
-    // Se abbiamo la vera Home personalizzata ma la 1a pagina ha pochi video nella tab scelta, segui 1 continuation REALE (mai mischiare ricerche finte!)
-    if (gotRealPersonalizedHome && dedup.length < 16 && nextCont) {
+    // Se abbiamo la vera Home personalizzata con video ma la 1a pagina ha pochi video nella tab scelta, segui 1 continuation REALE
+    if (gotRealPersonalizedHome && rawPersonalizedCount > 0 && dedup.length < 16 && nextCont) {
       try {
         let moreRaw = null;
         if (cookieStr) {
           moreRaw = await fetchRealBrowserContinuation(nextCont, cookieStr, yt, store);
         } else if (!_forceAnon && hasOAuthAuth(store)) {
-          const oauthInst = await getOAuthInnertube();
-          if (oauthInst) {
-            const moreResp = await oauthInst.actions.execute('/browse', { continuation: nextCont });
-            moreRaw = moreResp?.data || moreResp || null;
+          const tok = String(store.auth?.credentials?.access_token || '').trim();
+          if (tok) {
+            moreRaw = await executeDirectOAuthTvPost('/browse', { continuation: nextCont }, tok, profile).catch(() => null);
+          }
+          if (!moreRaw) {
+            const oauthInst = await getOAuthInnertube();
+            if (oauthInst) {
+              const moreResp = await oauthInst.actions.execute('/browse', { continuation: nextCont });
+              moreRaw = moreResp?.data || moreResp || null;
+            }
           }
         }
         if (moreRaw) {
@@ -1912,7 +2093,9 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
           const c2 = findNextContinuationToken(moreRaw);
           if (c2) nextCont = c2;
         }
-      } catch (_) {}
+      } catch (err) {
+        diag('home.personalized_cont_fill', { status: 'error', reason: err?.message || 'cont_fill_failed' });
+      }
     }
 
     // Usa la discovery sintetica generica SOLO se l'utente NON è loggato con un account YouTube!
@@ -1927,12 +2110,23 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
       if (!nextCont) nextCont = 'page:2';
     }
 
+    if (isLoggedIn && authExpired) {
+      return {
+        ok: false,
+        error_code: 'YOUTUBE_AUTH_EXPIRED',
+        auth_required: true,
+        retryable: false,
+        message: 'Sessione YouTube scaduta o non valida. Ricollega il tuo account.',
+      };
+    }
+
     // Se l'utente è loggato ma la Home personalizzata non è arrivata, MAI fare fallback anonimo:
     // riprova 1 volta autenticato azzerando le cache client, poi segnala errore pulito.
-    if (isLoggedIn && (!gotRealPersonalizedHome || dedup.length === 0)) {
+    if (isLoggedIn && !gotRealPersonalizedHome) {
       if (!_retry) {
         browserHomeSessionCache.cookieHash = '';
         resetInnertube();
+        diag('home.auth_retry', { status: 'retry', reason: 'personalized_home_missing' });
         return getRecommendedHome(tab, continuation, true, false);
       }
       return {
@@ -1941,6 +2135,19 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
         auth_required: true,
         retryable: true,
         message: 'Impossibile caricare la Home personalizzata del tuo account YouTube. Riprova o ricollega l’account.',
+      };
+    }
+
+    if (isLoggedIn && gotRealPersonalizedHome && rawPersonalizedCount === 0) {
+      return {
+        ok: true,
+        tab: t,
+        region: profile.region,
+        videos: [],
+        posts: [],
+        continuation: '',
+        has_more: false,
+        feed_state: 'empty',
       };
     }
 
@@ -1957,10 +2164,21 @@ async function getRecommendedHome(tab = 'videos', continuation = '', _retry = fa
       posts: [],
       continuation: nextCont || (isLoggedIn ? '' : 'page:2'),
       has_more: isLoggedIn ? Boolean(nextCont) : true,
+      feed_state: 'ok',
     };
   } catch (err) {
     const storeNow = loadStore();
-    const stillLoggedIn = hasCookieAuth(storeNow) || hasOAuthAuth(storeNow);
+    const stillLoggedIn = !_forceAnon && (hasCookieAuth(storeNow) || hasOAuthAuth(storeNow));
+    diag('home.fatal', { status: err?.status || 'error', reason: err?.message || String(err) });
+    if (stillLoggedIn && isHttpAuthError(err)) {
+      return {
+        ok: false,
+        error_code: 'YOUTUBE_AUTH_EXPIRED',
+        auth_required: true,
+        retryable: false,
+        message: 'Sessione YouTube scaduta o non valida. Ricollega il tuo account.',
+      };
+    }
     if (stillLoggedIn) {
       if (!_retry) {
         browserHomeSessionCache.cookieHash = '';
@@ -2034,36 +2252,32 @@ async function getHome(tab = 'videos', _retry = false, _forceAnon = false) {
             const feed = new ytLibCache.Mixins.Feed(yt.actions, resp);
             const rawVids = safeGet(feed, 'videos');
             found = extractVideosFromFeed(Array.isArray(rawVids) ? rawVids : feed);
-          } catch (_) {}
+          } catch (err) {
+            diag('explore.ft_mixin', { status: 'error', reason: err?.message || 'mixin_failed' });
+          }
         }
         if (found.length === 0 && resp?.data) {
           found = extractVideosFromRawJson(resp.data);
         }
         videos = [...videos, ...found];
-      } catch (_) {}
+      } catch (err) {
+        diag('explore.ft_tab', { status: 'error', reason: err?.message || 'ft_tab_failed' });
+      }
     }
 
-    // 2) HomeFeed (homepage YouTube)
+    // 2) HomeFeed anonimo
     if (videos.length < 18) {
       try {
         const home = await yt.getHomeFeed();
         let found = extractVideosFromFeed(home);
         if (found.length === 0) found = extractVideosFromRawJson(home?.page || home);
         videos = [...videos, ...found];
-      } catch (_) {}
+      } catch (err) {
+        diag('explore.homefeed', { status: 'error', reason: err?.message || 'homefeed_failed' });
+      }
     }
 
-    // 3) yt.getTrending() (se ancora attivo nella regione)
-    if (videos.length < 18) {
-      try {
-        const trending = await yt.getTrending();
-        let found = extractVideosFromFeed(trending);
-        if (found.length === 0) found = extractVideosFromRawJson(trending?.page || trending);
-        videos = [...videos, ...found];
-      } catch (_) {}
-    }
-
-    // 4) Fallback ricerca tendenze localizzate per la regione scelta (parsed + raw /search JSON)
+    // 3) Fallback ricerca esplora localizzata per la regione scelta (FEtrending rimossa da YouTube nel 2025)
     if (videos.length < 12) {
       for (const q of profile.trendingQueries) {
         if (videos.length >= 24) break;
@@ -2072,23 +2286,29 @@ async function getHome(tab = 'videos', _retry = false, _forceAnon = false) {
           let found = extractVideosFromFeed(res);
           if (found.length === 0) found = extractVideosFromRawJson(res?.page || res);
           videos = [...videos, ...found];
-        } catch (_) {}
+        } catch (err) {
+          diag('explore.search', { status: 'error', reason: err?.message || 'search_failed' });
+        }
         if (videos.length < 12) {
           try {
             const rawSearch = await yt.actions.execute('/search', { query: q });
             if (rawSearch?.data) {
               videos = [...videos, ...extractVideosFromRawJson(rawSearch.data)];
             }
-          } catch (_) {}
+          } catch (err) {
+            diag('explore.raw_search', { status: 'error', reason: err?.message || 'raw_search_failed' });
+          }
         }
       }
     }
 
-    // 5) Ultimo paracadute: ricerca YouTube Music InnerTube (mai bloccata da cookie/EU wall)
+    // 4) Ultimo paracadute: ricerca YouTube Music InnerTube
     if (videos.length === 0 && profile.trendingQueries?.[0]) {
       try {
         videos = await searchViaYouTubeMusicFallback(yt, profile.trendingQueries[0]);
-      } catch (_) {}
+      } catch (err) {
+        diag('explore.music_fallback', { status: 'error', reason: err?.message || 'music_fallback_failed' });
+      }
     }
 
     const dedup = [];
@@ -2107,7 +2327,7 @@ async function getHome(tab = 'videos', _retry = false, _forceAnon = false) {
       resetInnertube();
       return getHome(tab, true, true);
     }
-    return { ok: true, tab: 'videos', region: profile.region, videos: dedup.slice(0, 36), posts: [] };
+    return { ok: true, tab: 'videos', region: profile.region, videos: dedup.slice(0, 36), posts: [], feed_state: 'ok' };
   } catch (err) {
     if (!_forceAnon) {
       return getHome(tab, _retry, true);
@@ -3498,7 +3718,7 @@ async function fetchIdentityFromYouTubeWebHtml(cookieStr) {
 
 
 
-async function executeDirectOAuthTvPost(endpoint, payload, accessToken, profile) {
+async function executeDirectOAuthTvPost(endpoint, payload, accessToken, profile, opts = {}) {
   const tok = String(accessToken || '').trim();
   if (!tok) return null;
   const lang = profile?.lang || 'it';
@@ -3529,7 +3749,14 @@ async function executeDirectOAuthTvPost(endpoint, payload, accessToken, profile)
     },
     body: JSON.stringify(body),
   });
-  if (!resp.ok) return null;
+  if (!resp.ok) {
+    if (opts?.throwOnError) {
+      const err = new Error(`Request to ${url} failed with status ${resp.status}`);
+      err.status = resp.status;
+      throw err;
+    }
+    return null;
+  }
   return resp.json();
 }
 
@@ -6126,6 +6353,85 @@ async function getDownloadOptions(videoId) {
   }
 }
 
+async function testConnection() {
+  const store = loadStore();
+  const profile = getRegionProfile(store.settings?.region);
+  const cookie = hasCookieAuth(store) ? String(store.auth.cookie).trim() : '';
+  const oauth = hasOAuthAuth(store) ? store.auth.credentials : null;
+
+  if (!cookie && !oauth?.access_token) {
+    return {
+      ok: true,
+      valid: false,
+      auth_mode: 'none',
+      error_code: 'NOT_AUTHENTICATED',
+      message: "Nessun account YouTube collegato. Usa 'Accedi' per collegarlo.",
+    };
+  }
+
+  if (cookie) {
+    try {
+      const data = await fetchRealBrowserHomeData(cookie, profile);
+      const valid = Boolean(data && !responseIndicatesLoggedOut(data));
+      diag('auth.test_connection', { status: valid ? 'ok' : 401, reason: valid ? 'cookie_ok' : 'cookie_expired' });
+      return {
+        ok: true,
+        valid,
+        auth_mode: 'cookie',
+        error_code: valid ? 'OK' : 'SESSION_EXPIRED',
+        account_name: String(store.auth?.account_name || ''),
+        account_handle: String(store.auth?.account_handle || ''),
+        message: valid
+          ? `Connessione Cookie valida${store.auth?.account_name ? `: collegato come ${store.auth.account_name}` : ''}.`
+          : 'Sessione Cookie scaduta su YouTube: ricollega l’account.',
+      };
+    } catch (err) {
+      diag('auth.test_connection', { status: err?.status || 'error', reason: err?.message || 'cookie_test_failed' });
+      return {
+        ok: true,
+        valid: false,
+        auth_mode: 'cookie',
+        error_code: isHttpAuthError(err) ? 'SESSION_EXPIRED' : 'NETWORK_ERROR',
+        account_name: String(store.auth?.account_name || ''),
+        account_handle: String(store.auth?.account_handle || ''),
+        message: isHttpAuthError(err)
+          ? 'Sessione Cookie scaduta o rifiutata da YouTube: ricollega l’account.'
+          : `Test connessione cookie fallito: ${sanitizeYouTubeDiagnosticText(err?.message || String(err))}`,
+      };
+    }
+  }
+
+  try {
+    const data = await executeDirectOAuthTvPost('/browse', { browseId: 'FEwhat_to_watch' }, oauth.access_token, profile, { throwOnError: true });
+    const valid = Boolean(data && !responseIndicatesLoggedOut(data));
+    diag('auth.test_connection', { status: valid ? 'ok' : 401, reason: valid ? 'oauth_ok' : 'oauth_expired' });
+    return {
+      ok: true,
+      valid,
+      auth_mode: 'oauth',
+      error_code: valid ? 'OK' : 'OAUTH_EXPIRED',
+      account_name: String(store.auth?.account_name || ''),
+      account_handle: String(store.auth?.account_handle || ''),
+      message: valid
+        ? `Connessione OAuth valida${store.auth?.account_name ? `: collegato come ${store.auth.account_name}` : ''}.`
+        : 'Token OAuth scaduto o revocato: premi Ricollega.',
+    };
+  } catch (err) {
+    diag('auth.test_connection', { status: err?.status || 'error', reason: err?.message || 'oauth_test_failed' });
+    return {
+      ok: true,
+      valid: false,
+      auth_mode: 'oauth',
+      error_code: isHttpAuthError(err) ? 'OAUTH_EXPIRED' : 'NETWORK_ERROR',
+      account_name: String(store.auth?.account_name || ''),
+      account_handle: String(store.auth?.account_handle || ''),
+      message: isHttpAuthError(err)
+        ? 'Token OAuth scaduto o revocato: ricollega l’account.'
+        : `Test connessione OAuth fallito: ${sanitizeYouTubeDiagnosticText(err?.message || String(err))}`,
+    };
+  }
+}
+
 module.exports = {
   getRecommendedHome,
   getHome,
@@ -6139,6 +6445,11 @@ module.exports = {
   loginWithToken,
   logoutAuth,
   syncAccountSubscriptions,
+  testConnection,
+  getDiagnosticLogs,
+  clearDiagnosticLogs,
+  diag,
+  sanitizeYouTubeDiagnosticText,
   getVideoEngagement,
   rateVideo,
   getVideoComments,
@@ -6159,4 +6470,5 @@ module.exports = {
   importFromFreeTube,
   getVideoStream,
   setYoutubeiLoader,
+  resetInnertube,
 };

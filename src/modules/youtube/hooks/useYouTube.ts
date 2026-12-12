@@ -21,15 +21,21 @@ export function useYouTubeState() {
 export function useYouTubeRecommendedHome(
   tab: YouTubeContentTab = 'videos',
   enabled = true,
-  region = 'IT'
+  region = 'IT',
+  authKey = 'anon'
 ) {
   return useInfiniteQuery({
-    queryKey: youtubeKeys.recommendedHome(tab, region),
+    queryKey: youtubeKeys.recommendedHome(tab, region, authKey),
     initialPageParam: '',
     queryFn: ({ pageParam }) => scenaClient.getYouTubeRecommendedHome(tab, String(pageParam || '')),
     getNextPageParam: (lastPage) => (lastPage.has_more && lastPage.continuation ? lastPage.continuation : undefined),
     enabled,
     staleTime: 120_000,
+    retry: (count, err) => {
+      const e = err as { authRequired?: boolean; retryable?: boolean };
+      if (e?.authRequired || e?.retryable === false) return false;
+      return count < 1;
+    },
   });
 }
 

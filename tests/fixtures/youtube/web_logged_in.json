@@ -1,0 +1,120 @@
+{
+  "responseContext": {
+    "visitorData": "CgtzYW5pdGl6ZWRfV0VCX3Zpc2l0b3I%3D",
+    "serviceTrackingParams": [
+      {
+        "service": "GFEEDBACK",
+        "params": [
+          { "key": "logged_in", "value": "1" }
+        ]
+      }
+    ]
+  },
+  "contents": {
+    "twoColumnBrowseResultsRenderer": {
+      "tabs": [
+        {
+          "tabRenderer": {
+            "selected": true,
+            "content": {
+              "richGridRenderer": {
+                "contents": [
+                  {
+                    "richItemRenderer": {
+                      "content": {
+                        "lockupViewModel": {
+                          "contentId": "dQw4w9WgXcQ",
+                          "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                          "contentImage": {
+                            "thumbnailViewModel": {
+                              "image": {
+                                "sources": [
+                                  { "url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", "width": 480 }
+                                ]
+                              },
+                              "overlays": [
+                                {
+                                  "thumbnailBottomOverlayViewModel": {
+                                    "badges": [
+                                      { "thumbnailBadgeViewModel": { "text": "3:33" } }
+                                    ]
+                                  }
+                                }
+                              ]
+                            }
+                          },
+                          "metadata": {
+                            "lockupMetadataViewModel": {
+                              "title": { "content": "Video Personalizzato Web" },
+                              "image": {
+                                "decoratedAvatarViewModel": {
+                                  "rendererContext": {
+                                    "commandContext": {
+                                      "onTap": {
+                                        "innertubeCommand": {
+                                          "browseEndpoint": { "browseId": "UCuAXFkgsw1L7xaCfnd5JJOw" }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              "metadata": {
+                                "contentMetadataViewModel": {
+                                  "metadataRows": [
+                                    { "metadataParts": [{ "text": { "content": "Canale Test" } }] },
+                                    {
+                                      "metadataParts": [
+                                        { "text": { "content": "1,2 Mln visualizzazioni" } },
+                                        { "text": { "content": "2 giorni fa" } }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "richItemRenderer": {
+                      "content": {
+                        "shortsLockupViewModel": {
+                          "onTap": {
+                            "innertubeCommand": {
+                              "reelWatchEndpoint": { "videoId": "Sh0rtVid001" }
+                            }
+                          },
+                          "thumbnail": {
+                            "sources": [
+                              { "url": "https://i.ytimg.com/vi/Sh0rtVid001/hqdefault.jpg", "width": 480 }
+                            ]
+                          },
+                          "overlayMetadata": {
+                            "primaryText": { "content": "Short Web Personalizzato" },
+                            "secondaryText": { "content": "500K views" }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "continuationItemRenderer": {
+                      "continuationEndpoint": {
+                        "continuationCommand": {
+                          "token": "WEB_HOME_CONT_TOKEN_001"
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

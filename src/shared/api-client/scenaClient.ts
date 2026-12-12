@@ -78,6 +78,7 @@ import type {
 export class ScenaApiException extends Error {
   public readonly code: string;
   public readonly retryable: boolean;
+  public readonly authRequired: boolean;
   public readonly details?: Record<string, unknown>;
 
   constructor(err: IScenaApiError) {
@@ -85,6 +86,7 @@ export class ScenaApiException extends Error {
     this.name = 'ScenaApiException';
     this.code = err.error_code || 'INTERNAL_ERROR';
     this.retryable = Boolean(err.retryable);
+    this.authRequired = Boolean(err.auth_required) || this.code === 'YOUTUBE_AUTH_EXPIRED';
     this.details = err.details;
   }
 }
@@ -168,6 +170,7 @@ class ScenaApiClient {
         error_code: apiErr.error_code || `HTTP_${response.status}`,
         message: apiErr.message || `Errore HTTP ${response.status}`,
         retryable: apiErr.retryable ?? true,
+        auth_required: apiErr.auth_required,
         details: apiErr.details,
       });
     }
@@ -245,7 +248,7 @@ class ScenaApiClient {
   public async getYouTubeRecommendedHome(
     tab: YouTubeContentTab = 'videos',
     continuation = ''
-  ): Promise<{ ok: true; tab?: string; region?: string; videos: IYouTubeVideo[]; posts?: IYouTubePost[]; continuation?: string; has_more?: boolean }> {
+  ): Promise<{ ok: true; tab?: string; region?: string; videos: IYouTubeVideo[]; posts?: IYouTubePost[]; continuation?: string; has_more?: boolean; feed_state?: 'ok' | 'empty' }> {
     const bridge = this.getElectronYouTubeBridge();
     if (!bridge) {
       const qs = new URLSearchParams({ tab, ...(continuation ? { continuation } : {}) });
@@ -397,15 +400,33 @@ class ScenaApiClient {
     return res;
   }
 
-  public testYouTubeConnection(): Promise<IYouTubeConnectionTestResult> {
+  public async testYouTubeConnection(): Promise<IYouTubeConnectionTestResult> {
+    const bridge = this.getElectronYouTubeBridge();
+    if (bridge?.testConnection) {
+      const res = await bridge.testConnection();
+      if (!res.ok) throw new ScenaApiException(res);
+      return res;
+    }
     return this.request('POST', '/api/v1/youtube/auth/test', {});
   }
 
-  public getYouTubeDiagnosticLogs(): Promise<{ ok: true; logs: string[] }> {
+  public async getYouTubeDiagnosticLogs(): Promise<{ ok: true; logs: string[] }> {
+    const bridge = this.getElectronYouTubeBridge();
+    if (bridge?.getDiagnostics) {
+      const res = await bridge.getDiagnostics();
+      if (!res.ok) throw new ScenaApiException(res);
+      return res;
+    }
     return this.request('GET', '/api/v1/youtube/diagnostics');
   }
 
-  public clearYouTubeDiagnosticLogs(): Promise<{ ok: true; logs: string[] }> {
+  public async clearYouTubeDiagnosticLogs(): Promise<{ ok: true; logs: string[] }> {
+    const bridge = this.getElectronYouTubeBridge();
+    if (bridge?.clearDiagnostics) {
+      const res = await bridge.clearDiagnostics();
+      if (!res.ok) throw new ScenaApiException(res);
+      return res;
+    }
     return this.request('POST', '/api/v1/youtube/diagnostics/clear', {});
   }
 

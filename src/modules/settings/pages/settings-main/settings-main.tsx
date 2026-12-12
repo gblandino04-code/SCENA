@@ -183,8 +183,8 @@ export function SettingsPage() {
   const ytDiagLogsQuery = useQuery({
     queryKey: ['youtube', 'diag-logs'],
     queryFn: () => scenaClient.getYouTubeDiagnosticLogs(),
-    enabled: !isDesktopPlatform && activeSection === 'youtube' && Boolean(settingsData?.settings?.youtube_diagnostic_logs_enabled),
-    refetchInterval: !isDesktopPlatform && activeSection === 'youtube' && Boolean(settingsData?.settings?.youtube_diagnostic_logs_enabled) ? 5_000 : false,
+    enabled: activeSection === 'youtube' && Boolean(settingsData?.settings?.youtube_diagnostic_logs_enabled),
+    refetchInterval: activeSection === 'youtube' && Boolean(settingsData?.settings?.youtube_diagnostic_logs_enabled) ? 5_000 : false,
   });
   const twitchAdblockQuery = useQuery({
     queryKey: ['twitch', 'adblock-status'],

@@ -448,10 +448,10 @@ class ScenaBridgePlugin : Plugin() {
                 var initialResumeConsumed = false
                 val uiHandler = Handler(Looper.getMainLooper())
 
-                @Volatile var lastPayloadJson: String? = null
-                @Volatile var lastPayloadUrl: String = ""
-                @Volatile var lastKnownUrl: String = startUrl
-                @Volatile var lastKnownTitle: String = ""
+                val lastPayloadJson = java.util.concurrent.atomic.AtomicReference<String?>(null)
+                val lastPayloadUrl = java.util.concurrent.atomic.AtomicReference("")
+                val lastKnownUrl = java.util.concurrent.atomic.AtomicReference(startUrl)
+                val lastKnownTitle = java.util.concurrent.atomic.AtomicReference("")
                 val closeEmitted = java.util.concurrent.atomic.AtomicBoolean(false)
                 var closeRequested = false
 
@@ -473,10 +473,10 @@ class ScenaBridgePlugin : Plugin() {
                     if (!closeEmitted.compareAndSet(false, true)) return
                     var obj = parseJsReturnToJsonObject(jsReturn)
                     if (obj == null || obj.optString("url", "").isBlank()) {
-                        val u = fallbackUrl.ifBlank { lastKnownUrl }.ifBlank { startUrl }
-                        val t = fallbackTitle.ifBlank { lastKnownTitle }
+                        val u = fallbackUrl.ifBlank { lastKnownUrl.get() }.ifBlank { startUrl }
+                        val t = fallbackTitle.ifBlank { lastKnownTitle.get() }
                         fun key(x: String) = x.substringBefore('#').trimEnd('/')
-                        obj = lastPayloadJson
+                        obj = lastPayloadJson.get()
                             ?.let { try { org.json.JSONObject(it) } catch (_: Exception) { null } }
                             ?.takeIf { key(it.optString("url", "")) == key(u) }
                             ?: org.json.JSONObject().put("url", u).put("title", t)
@@ -493,8 +493,8 @@ class ScenaBridgePlugin : Plugin() {
                 fun requestCloseReader() {
                     if (closeRequested) return
                     closeRequested = true
-                    val curUrl = try { webView.url?.takeIf { it.isNotBlank() } ?: lastKnownUrl } catch (_: Exception) { lastKnownUrl }
-                    val curTitle = try { webView.title?.takeIf { it.isNotBlank() } ?: lastKnownTitle } catch (_: Exception) { lastKnownTitle }
+                    val curUrl = try { webView.url?.takeIf { it.isNotBlank() } ?: lastKnownUrl.get() } catch (_: Exception) { lastKnownUrl.get() }
+                    val curTitle = try { webView.title?.takeIf { it.isNotBlank() } ?: lastKnownTitle.get() } catch (_: Exception) { lastKnownTitle.get() }
                     var settled = false
                     val finishClose = { jsVal: String? ->
                         if (!settled) {
@@ -719,13 +719,13 @@ class ScenaBridgePlugin : Plugin() {
                             android.util.Log.d("ScenaManga", "reportProgress reason=$reason url=$payloadUrl allowed=$allowed")
                             if (!allowed) return
                             if (reason != "nav" && reason != "unload") {
-                                lastPayloadJson = payloadJson
+                                lastPayloadJson.set(payloadJson)
                                 if (payloadUrl.isNotBlank()) {
-                                    lastPayloadUrl = payloadUrl
-                                    lastKnownUrl = payloadUrl
+                                    lastPayloadUrl.set(payloadUrl)
+                                    lastKnownUrl.set(payloadUrl)
                                 }
                                 val title = obj.optString("title", "")
-                                if (title.isNotBlank()) lastKnownTitle = title
+                                if (title.isNotBlank()) lastKnownTitle.set(title)
                             }
                             if (reason == "close") {
                                 if (!closeEmitted.compareAndSet(false, true)) return
@@ -751,8 +751,8 @@ class ScenaBridgePlugin : Plugin() {
                     override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                         super.onPageStarted(view, url, favicon)
                         val nextUrl = url ?: return
-                        val prevJson = lastPayloadJson
-                        val prevUrl = lastPayloadUrl
+                        val prevJson = lastPayloadJson.get()
+                        val prevUrl = lastPayloadUrl.get()
                         if (!prevJson.isNullOrBlank() && prevUrl.isNotBlank() && prevUrl.substringBefore('#').trimEnd('/') != nextUrl.substringBefore('#').trimEnd('/')) {
                             try {
                                 val navObj = org.json.JSONObject(prevJson)
@@ -764,16 +764,16 @@ class ScenaBridgePlugin : Plugin() {
                                 }
                             } catch (_: Exception) { }
                             // Il close non deve mai riusare il payload del capitolo lasciato
-                            lastPayloadJson = null
-                            lastPayloadUrl = ""
+                            lastPayloadJson.set(null)
+                            lastPayloadUrl.set("")
                         }
-                        lastKnownUrl = nextUrl
+                        lastKnownUrl.set(nextUrl)
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
-                        if (!url.isNullOrBlank()) lastKnownUrl = url
-                        view?.title?.takeIf { it.isNotBlank() }?.let { lastKnownTitle = it }
+                        if (!url.isNullOrBlank()) lastKnownUrl.set(url)
+                        view?.title?.takeIf { it.isNotBlank() }?.let { lastKnownTitle.set(it) }
                         if (trackerScript.isNotBlank() && view != null) {
                             val isFirstStart = !initialResumeConsumed && (url == null || url.trimEnd('/') == startUrl.trimEnd('/'))
                             initialResumeConsumed = true
@@ -789,7 +789,7 @@ class ScenaBridgePlugin : Plugin() {
 
                     override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                         super.doUpdateVisitedHistory(view, url, isReload)
-                        if (!url.isNullOrBlank()) lastKnownUrl = url
+                        if (!url.isNullOrBlank()) lastKnownUrl.set(url)
                         if (trackerScript.isNotBlank() && view != null && !url.isNullOrBlank()) {
                             val reinject = "(function(){try{if(window.__scenaMangaTrackerLoaded){" +
                                 "window.__scenaMangaSyncUrl&&window.__scenaMangaSyncUrl();}else{" +
@@ -804,14 +804,15 @@ class ScenaBridgePlugin : Plugin() {
                 activeMangaPauseFlush = {
                     act.runOnUiThread {
                         if (dialog.isShowing && !closeEmitted.get()) {
-                            val curUrl = try { webView.url?.takeIf { it.isNotBlank() } ?: lastKnownUrl } catch (_: Exception) { lastKnownUrl }
-                            val curTitle = try { webView.title?.takeIf { it.isNotBlank() } ?: lastKnownTitle } catch (_: Exception) { lastKnownTitle }
+                            val curUrl = try { webView.url?.takeIf { it.isNotBlank() } ?: lastKnownUrl.get() } catch (_: Exception) { lastKnownUrl.get() }
+                            val curTitle = try { webView.title?.takeIf { it.isNotBlank() } ?: lastKnownTitle.get() } catch (_: Exception) { lastKnownTitle.get() }
                             try {
                                 webView.evaluateJavascript(
                                     "(function(){try{return window.__scenaMangaFlush?window.__scenaMangaFlush('unload'):null}catch(e){return null}})()"
                                 ) { v ->
                                     val obj = parseJsReturnToJsonObject(v)
-                                        ?: lastPayloadJson?.let { try { org.json.JSONObject(it) } catch (_: Exception) { null } }
+                                        ?: lastPayloadJson.get()?.let { try { org.json.JSONObject(it) } catch (_: Exception) { null } }
+                                            ?.takeIf { it.optString("url", "").substringBefore('#').trimEnd('/') == curUrl.substringBefore('#').trimEnd('/') }
                                         ?: org.json.JSONObject().put("url", curUrl).put("title", curTitle)
                                     obj.put("reason", "unload")
                                     if (isUrlAllowed(obj.optString("url", ""))) {
@@ -850,8 +851,8 @@ class ScenaBridgePlugin : Plugin() {
                 dialog.setOnDismissListener {
                     activeMangaPauseFlush = null
                     uiHandler.removeCallbacks(hideBarRunnable)
-                    val curUrl = try { webView.url?.takeIf { it.isNotBlank() } ?: lastKnownUrl } catch (_: Exception) { lastKnownUrl }
-                    val curTitle = try { webView.title?.takeIf { it.isNotBlank() } ?: lastKnownTitle } catch (_: Exception) { lastKnownTitle }
+                    val curUrl = try { webView.url?.takeIf { it.isNotBlank() } ?: lastKnownUrl.get() } catch (_: Exception) { lastKnownUrl.get() }
+                    val curTitle = try { webView.title?.takeIf { it.isNotBlank() } ?: lastKnownTitle.get() } catch (_: Exception) { lastKnownTitle.get() }
                     android.util.Log.d("ScenaManga", "onDismiss curUrl=$curUrl closeEmitted=${closeEmitted.get()}")
                     emitCloseOnce(null, curUrl, curTitle)
                     uiHandler.postDelayed({

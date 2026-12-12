@@ -1,0 +1,131 @@
+{
+  "responseContext": {
+    "serviceTrackingParams": [
+      {
+        "service": "GFEEDBACK",
+        "params": [
+          { "key": "logged_in", "value": "1" }
+        ]
+      }
+    ]
+  },
+  "contents": {
+    "tvBrowseRenderer": {
+      "content": {
+        "tvSurfaceContentRenderer": {
+          "content": {
+            "sectionListRenderer": {
+              "contents": [
+                {
+                  "shelfRenderer": {
+                    "title": { "runs": [{ "text": "Consigliati per te" }] },
+                    "content": {
+                      "horizontalListRenderer": {
+                        "items": [
+                          {
+                            "tileRenderer": {
+                              "contentId": "TvVid000001",
+                              "onSelectCommand": {
+                                "watchEndpoint": { "videoId": "TvVid000001" }
+                              },
+                              "header": {
+                                "tileHeaderRenderer": {
+                                  "thumbnail": {
+                                    "thumbnails": [
+                                      { "url": "https://i.ytimg.com/vi/TvVid000001/hqdefault.jpg", "width": 480 }
+                                    ]
+                                  },
+                                  "thumbnailOverlays": [
+                                    {
+                                      "thumbnailOverlayTimeStatusRenderer": {
+                                        "text": { "simpleText": "12:34" },
+                                        "style": "DEFAULT"
+                                      }
+                                    }
+                                  ]
+                                }
+                              },
+                              "metadata": {
+                                "tileMetadataRenderer": {
+                                  "title": { "simpleText": "Video TV Consigliato" },
+                                  "lines": [
+                                    {
+                                      "lineRenderer": {
+                                        "items": [
+                                          { "lineItemRenderer": { "text": { "simpleText": "Creator TV" } } }
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "lineRenderer": {
+                                        "items": [
+                                          { "lineItemRenderer": { "text": { "simpleText": "45K visualizzazioni" } } },
+                                          { "lineItemRenderer": { "text": { "simpleText": "1 giorno fa" } } }
+                                        ]
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "tileRenderer": {
+                              "onSelectCommand": {
+                                "reelWatchEndpoint": { "videoId": "TvShort0002" }
+                              },
+                              "header": {
+                                "tileHeaderRenderer": {
+                                  "thumbnail": {
+                                    "thumbnails": [
+                                      { "url": "https://i.ytimg.com/vi/TvShort0002/hqdefault.jpg", "width": 480 }
+                                    ]
+                                  },
+                                  "thumbnailOverlays": [
+                                    {
+                                      "thumbnailOverlayTimeStatusRenderer": {
+                                        "text": { "simpleText": "SHORT" },
+                                        "style": "SHORTS"
+                                      }
+                                    }
+                                  ]
+                                }
+                              },
+                              "metadata": {
+                                "tileMetadataRenderer": {
+                                  "title": { "simpleText": "Short TV Verticale" },
+                                  "lines": [
+                                    {
+                                      "lineRenderer": {
+                                        "items": [
+                                          { "lineItemRenderer": { "text": { "simpleText": "Canale Shorts TV" } } }
+                                        ]
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "continuationItemRenderer": {
+                              "continuationEndpoint": {
+                                "continuationCommand": {
+                                  "token": "TV_HOME_CONT_TOKEN_001"
+                                }
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

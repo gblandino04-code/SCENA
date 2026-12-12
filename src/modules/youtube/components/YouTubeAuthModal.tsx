@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Copy, ExternalLink, KeyRound, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { scenaClient } from '@/shared/api-client/scenaClient';
@@ -14,76 +14,201 @@ interface IYouTubeAuthModalProps {
   reason?: string;
 }
 
+const MAX_CONSECUTIVE_POLL_FAILURES = 5;
+
+interface ICapacitorAppPlugin {
+  addListener?: (
+    ev: string,
+    cb: (state: { isActive?: boolean }) => void
+  ) => Promise<{ remove: () => void }> | { remove: () => void };
+}
+
 export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeAuthModalProps) {
   const queryClient = useQueryClient();
-  const { data: settingsResp } = useSettings(open);
+  const { data: settingsResp, isFetched: settingsFetched } = useSettings(open);
+  const isDesktop = isElectronDesktop();
   const preferManualCookie =
-    !isElectronDesktop() && settingsResp?.settings?.youtube_android_auth_method === 'cookie_manual';
+    !isDesktop && settingsResp?.settings?.youtube_android_auth_method === 'cookie_manual';
+  const settingsReady = isDesktop || settingsFetched;
   const [flow, setFlow] = useState<IYouTubeDeviceAuthStart | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [copied, setCopied] = useState(false);
+  const [secondsLeft, setSecondsLeft] = useState(0);
+  const [pollFailed, setPollFailed] = useState(false);
+
+  const onCloseRef = useRef(onClose);
+  const onSuccessRef = useRef(onSuccess);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+    onSuccessRef.current = onSuccess;
+  });
+  const pollNowRef = useRef<(() => void) | null>(null);
+  const expiresAtRef = useRef(0);
 
   // Login manuale da F12 (Cookie o Token OAuth, stile Twixy)
   const [manualAuthInput, setManualAuthInput] = useState('');
   const [manualBusy, setManualBusy] = useState(false);
   const [manualError, setManualError] = useState('');
 
-  const startFlow = async () => {
+  const startFlow = useCallback(async (msg = '') => {
     setLoading(true);
     setError('');
+    setNotice(msg);
+    setPollFailed(false);
     setCopied(false);
     setFlow(null);
     try {
       const res = await scenaClient.startYouTubeDeviceAuth();
+      expiresAtRef.current = Date.now() + Math.max(30, res.expires_in || 900) * 1000;
+      setSecondsLeft(Math.max(0, Math.round((expiresAtRef.current - Date.now()) / 1000)));
       setFlow(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Impossibile generare il codice YouTube.');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (!open) {
       setFlow(null);
       setError('');
+      setNotice('');
       setCopied(false);
+      setPollFailed(false);
       setManualAuthInput('');
       setManualError('');
       setManualBusy(false);
       return;
     }
+    // Non avviare il device flow se l'utente preferisce il cookie manuale
+    if (!settingsReady || preferManualCookie) return;
     void startFlow();
-  }, [open]);
+  }, [open, settingsReady, preferManualCookie, startFlow]);
 
+  // Conto alla rovescia di scadenza
   useEffect(() => {
     if (!open || !flow?.user_code) return;
-    const intervalMs = Math.max(3500, (flow.interval || 5) * 1000);
-    const timer = window.setInterval(async () => {
+    const t = window.setInterval(() => {
+      setSecondsLeft(Math.max(0, Math.round((expiresAtRef.current - Date.now()) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [open, flow]);
+
+  // Polling con timeout ricorsivo: interval dinamico (slow_down +5s), ref stabili
+  useEffect(() => {
+    if (!open || !flow?.user_code) return;
+    let cancelled = false;
+    let timer = 0;
+    let intervalMs = Math.max(3500, (flow.interval || 5) * 1000);
+    let failures = 0;
+    let inFlight = false;
+
+    const schedule = () => {
+      if (cancelled) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => void tick(), intervalMs);
+    };
+
+    const tick = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
       try {
         const res = await scenaClient.pollYouTubeDeviceAuth();
+        failures = 0;
+        setPollFailed(false);
+        if (cancelled) return;
         if (res.status === 'authorized') {
-          window.clearInterval(timer);
+          cancelled = true;
           await queryClient.resetQueries({ queryKey: youtubeKeys.all });
-      await queryClient.invalidateQueries({ queryKey: youtubeKeys.all });
-          onSuccess?.();
-          onClose();
-        } else if (res.status === 'expired') {
-          window.clearInterval(timer);
+          await queryClient.invalidateQueries({ queryKey: youtubeKeys.all });
+          try {
+            await scenaClient.syncYouTubeAccountSubscriptions();
+            await queryClient.invalidateQueries({ queryKey: youtubeKeys.all });
+          } catch {
+            // la sincronizzazione iscrizioni non blocca il login
+          }
+          onSuccessRef.current?.();
+          onCloseRef.current();
+          return;
+        }
+        if (res.status === 'expired') {
+          cancelled = true;
           setFlow(null);
-          setError('Codice scaduto. Genera un nuovo codice oppure usa il login F12 qui sotto.');
-        } else if (res.status === 'error') {
-          window.clearInterval(timer);
+          setError('Codice scaduto. Genera un nuovo codice per continuare.');
+          return;
+        }
+        if (res.status === 'error') {
+          cancelled = true;
           setFlow(null);
-          setError(res.message || 'Errore durante l’autenticazione YouTube.');
+          setError(res.message || 'Errore durante l\u2019autenticazione YouTube.');
+          return;
+        }
+        if (res.status === 'idle') {
+          // Flusso perso (es. processo sospeso/riavviato): rigenera il codice
+          cancelled = true;
+          void startFlow('Il codice precedente non \u00e8 pi\u00f9 valido: ne ho generato uno nuovo.');
+          return;
+        }
+        if (typeof res.interval === 'number' && res.interval * 1000 > intervalMs) {
+          intervalMs = res.interval * 1000;
         }
       } catch {
-        // Continua polling fino alla scadenza
+        failures += 1;
+        if (failures >= MAX_CONSECUTIVE_POLL_FAILURES) {
+          cancelled = true;
+          setPollFailed(true);
+          setError('Connessione assente: impossibile verificare l\u2019accesso. Controlla la rete e riprova.');
+          return;
+        }
+      } finally {
+        inFlight = false;
       }
-    }, intervalMs);
-    return () => window.clearInterval(timer);
-  }, [open, flow, queryClient, onClose, onSuccess]);
+      schedule();
+    };
+
+    pollNowRef.current = () => {
+      if (cancelled) return;
+      window.clearTimeout(timer);
+      void tick();
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      pollNowRef.current = null;
+    };
+  }, [open, flow, queryClient, startFlow]);
+
+  // Poll immediato al ritorno in primo piano (browser/Custom Tab -> app)
+  useEffect(() => {
+    if (!open) return;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') pollNowRef.current?.();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    let removeCap: (() => void) | null = null;
+    let disposed = false;
+    const capApp = (window as unknown as { Capacitor?: { Plugins?: { App?: ICapacitorAppPlugin } } }).Capacitor
+      ?.Plugins?.App;
+    if (capApp?.addListener) {
+      void Promise.resolve(
+        capApp.addListener('appStateChange', (st) => {
+          if (st?.isActive) pollNowRef.current?.();
+        })
+      ).then((h) => {
+        if (disposed) h?.remove?.();
+        else removeCap = () => h?.remove?.();
+      });
+    }
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', onVisible);
+      removeCap?.();
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -112,8 +237,8 @@ export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeA
       await queryClient.resetQueries({ queryKey: youtubeKeys.all });
       await queryClient.invalidateQueries({ queryKey: youtubeKeys.all });
       setManualAuthInput('');
-      onSuccess?.();
-      onClose();
+      onSuccessRef.current?.();
+      onCloseRef.current();
     } catch (err) {
       setManualError(err instanceof Error ? err.message : 'Cookie o token YouTube non valido.');
     } finally {
@@ -216,17 +341,19 @@ export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeA
             </button>
             <span style={{ fontSize: 11, color: 'var(--tertiary-text-color)', display: 'flex', alignItems: 'center', gap: 6 }}>
               <ShieldCheck size={13} />
-              In attesa di conferma dal browser…
+              In attesa di conferma dal browser… {secondsLeft > 0 ? `(scade tra ${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')})` : ''}
             </span>
           </div>
         ) : null}
 
+        {notice ? <p style={{ fontSize: 12, color: 'var(--secondary-text-color)', margin: 0 }}>{notice}</p> : null}
+
         {error ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <p style={{ fontSize: 12, color: 'var(--destructive-color)' }}>{error}</p>
-            <button type="button" className="sc-btn-secondary" onClick={startFlow}>
+            <button type="button" className="sc-btn-secondary" onClick={() => void startFlow()}>
               <RefreshCw size={13} />
-              Rigenera codice dispositivo
+              {pollFailed ? 'Riprova' : 'Rigenera codice dispositivo'}
             </button>
           </div>
         ) : null}
@@ -248,7 +375,9 @@ export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeA
               userSelect: 'none',
             }}
           >
-            Avanzate · Cookie manuale (richiede SID o __Secure-1PSID + SAPISID)
+            {isDesktop
+              ? 'Avanzate · Cookie manuale (richiede SID o __Secure-1PSID + SAPISID)'
+              : 'Avanzate · Accesso con cookie (solo se il codice non funziona)'}
           </summary>
 
           <form
@@ -262,7 +391,7 @@ export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeA
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
               <label htmlFor="yt-f12-auth-input" style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--primary-text-color)' }}>
-                Header Cookie completo da Rete (F12)
+                {isDesktop ? 'Header Cookie completo da Rete (F12)' : 'Header Cookie completo'}
               </label>
               <button
                 type="button"
@@ -275,8 +404,17 @@ export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeA
             </div>
 
             <p style={{ fontSize: 11.5, color: 'var(--tertiary-text-color)', lineHeight: 1.45, margin: 0 }}>
-              Non usare <code>document.cookie</code> (manca il cookie HttpOnly <code>SID</code>). Da{' '}
-              <strong>F12 → Rete</strong> copia l&apos;intero valore dell&apos;intestazione <strong><code>cookie</code></strong>:
+              {isDesktop ? (
+                <>
+                  Non usare <code>document.cookie</code> (manca il cookie HttpOnly <code>SID</code>). Da{' '}
+                  <strong>F12 → Rete</strong> copia l&apos;intero valore dell&apos;intestazione <strong><code>cookie</code></strong>:
+                </>
+              ) : (
+                <>
+                  Incolla l&apos;intero header <strong><code>cookie</code></strong> copiato da youtube.com (ad esempio da un
+                  browser sul computer). Sul telefono è consigliato usare il codice qui sopra.
+                </>
+              )}
             </p>
 
             <div style={{ display: 'flex', gap: 8 }}>
@@ -319,7 +457,7 @@ export function YouTubeAuthModal({ open, onClose, onSuccess, reason }: IYouTubeA
         </details>
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-          <button type="button" className="sc-btn-secondary" onClick={onClose}>
+          <button type="button" className="sc-btn-secondary" onClick={() => onCloseRef.current()}>
             Annulla
           </button>
         </div>
