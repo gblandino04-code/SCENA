@@ -104,5 +104,5 @@
       "changelog": "2.0.0: Home 'Per te' solo con feed personale (stato feed vuoto, sessione scaduta -> Riaccedi), parser tileRenderer su Android, Home anonima paginata senza FEtrending, device flow persistente e login da telefono, diagnostica sanitizzata."
     }
   ],
-  "updated_at": 1797080779
+  "updated_at": 1797081931
 }

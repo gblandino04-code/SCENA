@@ -119,9 +119,11 @@ export function MangaPage() {
 
   // Stato ricerca unificazione canonica (AniList / MangaUpdates / MangaDex)
   const [linkingSiteSeriesId, setLinkingSiteSeriesId] = useState('');
+  const [mandatoryLink, setMandatoryLink] = useState(false);
   const [metaSearchQuery, setMetaSearchQuery] = useState('');
   const [metaResults, setMetaResults] = useState<IMangaMetadataMatch[]>([]);
   const [metaBusy, setMetaBusy] = useState(false);
+  const seenFollowedIdsRef = useRef<Set<string> | null>(null);
   const [checkingReleases, setCheckingReleases] = useState(false);
   const [ongoingFilterChip, setOngoingFilterChip] = useState<'all' | 'it' | 'en' | 'completed'>('all');
   const [checkScope, setCheckScope] = useState<'all' | 'it' | 'global'>('all');
@@ -621,8 +623,9 @@ export function MangaPage() {
     }
   };
 
-  const handleSearchCanonical = async (siteSeriesId: string, initialQuery: string) => {
+  const handleSearchCanonical = async (siteSeriesId: string, initialQuery: string, isMandatory = false) => {
     setLinkingSiteSeriesId(siteSeriesId);
+    setMandatoryLink(isMandatory);
     setMetaSearchQuery(initialQuery);
     setMetaBusy(true);
     setMetaResults([]);
@@ -641,6 +644,7 @@ export function MangaPage() {
     try {
       await scenaClient.linkMangaSiteSeries(linkingSiteSeriesId, match);
       setLinkingSiteSeriesId('');
+      setMandatoryLink(false);
       setMetaResults([]);
       queryClient.invalidateQueries({ queryKey: ['manga', 'overview'] });
       setNotice(`Serie collegata a "${match.title}" (${match.provider}): il progresso ora è unificato tra i siti.`);
@@ -660,6 +664,24 @@ export function MangaPage() {
 
   // --- Dati derivati ---
   const ov = overviewQuery.data;
+  useEffect(() => {
+    const lib = ov?.library;
+    if (!lib) return;
+    const curIds = new Set(lib.map((e) => e.series.id));
+    if (seenFollowedIdsRef.current === null) {
+      seenFollowedIdsRef.current = curIds;
+      return;
+    }
+    const prev = seenFollowedIdsRef.current;
+    const newlyAdded = lib.find(
+      (e) => !prev.has(e.series.id) && !e.series.mu_id && e.site_series?.[0]
+    );
+    seenFollowedIdsRef.current = curIds;
+    if (newlyAdded && newlyAdded.site_series?.[0]) {
+      setActiveTab('ongoing');
+      void handleSearchCanonical(newlyAdded.site_series[0].id, newlyAdded.series.title, true);
+    }
+  }, [ov?.library]);
   const qNorm = searchQuery.trim().toLowerCase();
   const coverBySeries = new Map<string, string>();
   for (const e of [...(ov?.library || []), ...(ov?.ongoing_series || []), ...(ov?.completed_series || [])]) {
@@ -1332,31 +1354,17 @@ export function MangaPage() {
 
                                   <div className={styles.menuRow}>
                                     <span className={styles.menuLabel}>Fonti</span>
-                                    <button
-                                      type="button"
-                                      title="Correggi il match MangaUpdates"
-                                      onClick={async () => {
-                                        setMuPickerSeriesId(entry.series.id);
-                                        setOpenCardMenuId('');
-                                        const res = await scenaClient.searchMangaCanonicalMetadata(entry.series.title);
-                                        setMetaResults(
-                                          (res.results || []).filter((r) => r.provider === 'mangaupdates').slice(0, 3)
-                                        );
-                                      }}
-                                    >
-                                      Match MU
-                                    </button>
                                     {firstSiteSeries ? (
                                       <button
                                         type="button"
                                         title="Collega API (AniList / MangaUpdates / MangaDex)"
                                         onClick={() => {
                                           setOpenCardMenuId('');
-                                          void handleSearchCanonical(firstSiteSeries.id, entry.series.title);
+                                          void handleSearchCanonical(firstSiteSeries.id, entry.series.title, false);
                                         }}
                                       >
                                         <Link2 size={12} />
-                                        <span>API</span>
+                                        <span>Collega API</span>
                                       </button>
                                     ) : null}
                                   </div>
@@ -1456,6 +1464,11 @@ export function MangaPage() {
 
                       {showLinkBox && firstSiteSeries ? (
                         <div className={styles.matchBox}>
+                          {mandatoryLink ? (
+                            <div className={styles.matchHeader}>
+                              <strong>Nuova serie aggiunta: seleziona il manga corrispondente per completare il collegamento.</strong>
+                            </div>
+                          ) : null}
                           <div className={styles.tools}>
                             <input
                               type="text"
@@ -1468,17 +1481,19 @@ export function MangaPage() {
                               type="button"
                               className={`${styles.btn} ${styles.btnSm}`}
                               disabled={metaBusy}
-                              onClick={() => void handleSearchCanonical(firstSiteSeries.id, metaSearchQuery)}
+                              onClick={() => void handleSearchCanonical(firstSiteSeries.id, metaSearchQuery, mandatoryLink)}
                             >
                               {metaBusy ? 'Ricerca…' : 'Cerca'}
                             </button>
-                            <button
-                              type="button"
-                              className={`${styles.btn} ${styles.btnGhost} ${styles.btnSm}`}
-                              onClick={() => setLinkingSiteSeriesId('')}
-                            >
-                              Chiudi
-                            </button>
+                            {!mandatoryLink ? (
+                              <button
+                                type="button"
+                                className={`${styles.btn} ${styles.btnGhost} ${styles.btnSm}`}
+                                onClick={() => setLinkingSiteSeriesId('')}
+                              >
+                                Chiudi
+                              </button>
+                            ) : null}
                           </div>
                           {metaResults.map((m) => (
                             <div key={m.canonical_id} className={styles.matchCard}>
