@@ -224,6 +224,81 @@ class TestYouTubeT1T9(unittest.TestCase):
         mf = json.loads((ROOT / "modules_src" / "youtube" / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(mf["version"], SERVICE_VERSION)
 
+    def test_device_auth_succeeds_when_account_menu_returns_http_400(self):
+        """Android Device Flow: account/account_menu spesso risponde HTTP 400 su TVHTML5, non deve bloccare il login."""
+        self.svc._device_flow = {
+            "device_code": "dev_400",
+            "user_code": "WXYZ-1234",
+            "verification_url": "https://www.google.com/device",
+            "expires_at": 9999999999,
+            "interval": 5,
+            "client_id": "cid",
+            "client_secret": "csec",
+            "token_url": "https://oauth2.googleapis.com/token",
+        }
+
+        def fake_post(url, data=None, json=None, headers=None, timeout=10.0):
+            if "oauth2.googleapis.com/token" in url:
+                return FakeResp(200, {
+                    "access_token": "ya29.ValidTvToken400Case",
+                    "refresh_token": "1//RefreshTv400Case",
+                    "expires_in": 3600,
+                })
+            if "account/account_menu" in url:
+                return FakeResp(400, {"error": {"code": 400, "status": "INVALID_ARGUMENT"}})
+            if "account/accounts_list" in url:
+                return FakeResp(400, {"error": {"code": 400}})
+            return FakeResp(200, {
+                "responseContext": {"serviceTrackingParams": [{"params": [{"key": "logged_in", "value": "1"}]}]},
+                "contents": {},
+            })
+
+        def fake_get(url, headers=None, timeout=6.0):
+            if "youtube/v3/channels" in url:
+                return FakeResp(200, {"items": [{"snippet": {"title": "Canale Test", "customUrl": "@canaletest"}}]})
+            return FakeResp(404, {})
+
+        with patch.object(self.svc._http, "post", side_effect=fake_post), patch.object(
+            self.svc._http, "get", side_effect=fake_get
+        ):
+            res = self.svc.poll_device_auth()
+
+        self.assertEqual(res["status"], "authorized", res)
+        self.assertTrue(res["authenticated"])
+        self.assertEqual(res["account_name"], "Canale Test")
+        self.assertEqual(res["account_handle"], "@canaletest")
+
+    def test_server_youtube_log_uses_stderr_preserving_stdout_handshake(self):
+        """Windows startup: server._log_youtube_impl non deve mai scrivere su stdout (riservato al JSON handshake)."""
+        import contextlib
+        import io
+        from backend.server import ScenaBackendServer
+
+        dummy = ScenaBackendServer.__new__(ScenaBackendServer)
+        dummy._yt_active_desc = ""
+        dummy._yt_override_ver = ""
+        dummy._yt_override_svc = None
+        dummy._yt_Core = self.svc
+        dummy.module_manager = type(
+            "MM",
+            (),
+            {"get_active_dir": lambda *_: None, "get_manifest": lambda *_: None},
+        )()
+
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            _ = dummy.youtube_mobile
+
+        self.assertEqual(out_buf.getvalue(), "")
+        self.assertIn("[SCENA][YouTube] active=core", err_buf.getvalue())
+        self.assertEqual(
+            hashlib.sha256((ROOT / "backend" / "server.py").read_bytes()).hexdigest(),
+            hashlib.sha256(
+                (ROOT / "android" / "app" / "src" / "main" / "python" / "backend" / "server.py").read_bytes()
+            ).hexdigest(),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

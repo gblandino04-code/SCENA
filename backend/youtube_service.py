@@ -1122,6 +1122,49 @@ class YouTubeMobileService:
             is_logged_in = False
         return (is_logged_in, name or "Account YouTube", handle, avatar)
 
+    def _enrich_oauth_profile_from_google(self, access_token: str) -> Tuple[str, str, str]:
+        tok = str(access_token or "").strip()
+        if not tok:
+            return ("", "", "")
+        hdrs = {"Authorization": f"Bearer {tok}", "Accept": "application/json"}
+        g_name = ""
+        g_handle = ""
+        g_avatar = ""
+        try:
+            rc = self._http.get(
+                "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true",
+                headers=hdrs,
+                timeout=6.0,
+            )
+            if rc.status_code == 200:
+                items = (rc.json() or {}).get("items") or []
+                if items and isinstance(items[0], dict):
+                    sn = items[0].get("snippet") or {}
+                    g_name = str(sn.get("title") or "").strip()
+                    g_handle = str(sn.get("customUrl") or "").strip()
+                    thumbs = sn.get("thumbnails") or {}
+                    g_avatar = str(
+                        (thumbs.get("high") or thumbs.get("medium") or thumbs.get("default") or {}).get("url") or ""
+                    ).strip()
+        except Exception:
+            pass
+        if not g_name or not g_avatar:
+            try:
+                ru = self._http.get(
+                    "https://www.googleapis.com/oauth2/v3/userinfo",
+                    headers=hdrs,
+                    timeout=6.0,
+                )
+                if ru.status_code == 200:
+                    uj = ru.json() or {}
+                    if not g_name:
+                        g_name = str(uj.get("name") or uj.get("given_name") or "").strip()
+                    if not g_avatar:
+                        g_avatar = str(uj.get("picture") or "").strip()
+            except Exception:
+                pass
+        return (g_name, g_handle, g_avatar)
+
     def _verify_credentials_live(
         self,
         *,
@@ -1129,59 +1172,98 @@ class YouTubeMobileService:
         oauth_override: Optional[Dict[str, Any]] = None,
     ) -> Tuple[bool, str, str, str, str]:
         is_oauth = oauth_override is not None or (cookie_override is None and self._active_auth_mode() == "oauth")
-        ck_kind = "TVHTML5" if is_oauth else "WEB"
-        try:
-            data = self._innertube_post(
-                "account/account_menu",
-                {},
-                client_kind=ck_kind,
-                use_auth=True,
-                timeout=10.0,
-                cookie_override=cookie_override,
-                oauth_override=oauth_override,
+        if is_oauth:
+            tok = str(
+                (oauth_override or {}).get("access_token")
+                or ((self._store.get("auth") or {}).get("oauth") or {}).get("access_token")
+                or ""
+            ).strip()
+            last_err = ""
+            # TVHTML5 OAuth: account/accounts_list e browse FEwhat_to_watch/FEsubscriptions sono i veri endpoint TV
+            # (account/account_menu spesso risponde HTTP 400 su client TVHTML5 e non deve bloccare il login).
+            endpoints = (
+                ("account/accounts_list", {}),
+                ("account/account_menu", {}),
+                ("browse", {"browseId": "FEwhat_to_watch"}),
+                ("browse", {"browseId": "FEsubscriptions"}),
             )
-            ok_login, name, handle, avatar = self._extract_profile_and_logged_in(data)
-            if ok_login:
-                return (True, name, handle, avatar, "")
-
-            if is_oauth:
-                for ep, body in (("account/accounts_list", {}), ("browse", {"browseId": "FEsubscriptions"})):
-                    try:
-                        extra_data = self._innertube_post(
-                            ep,
-                            body,
-                            client_kind="TVHTML5",
-                            use_auth=True,
-                            timeout=10.0,
-                            oauth_override=oauth_override,
-                        )
-                        ok_sub, s_name, s_handle, s_avatar = self._extract_profile_and_logged_in(extra_data)
-                        if ok_sub or (isinstance(extra_data, dict) and "error" not in extra_data):
-                            if s_name in ("", "Account YouTube") and oauth_override and oauth_override.get("access_token"):
-                                try:
-                                    ru = self._http.get(
-                                        "https://www.googleapis.com/oauth2/v3/userinfo",
-                                        headers={"Authorization": f"Bearer {oauth_override['access_token']}"},
-                                        timeout=6.0,
-                                    )
-                                    if ru.status_code == 200:
-                                        uj = ru.json() or {}
-                                        s_name = str(uj.get("name") or uj.get("given_name") or s_name).strip()
-                                        s_avatar = str(uj.get("picture") or s_avatar).strip()
-                                except Exception:
-                                    pass
-                            return (True, s_name or "Account YouTube (TV)", s_handle, s_avatar, "")
-                    except Exception:
+            for ep, body in endpoints:
+                try:
+                    data = self._innertube_post(
+                        ep,
+                        body,
+                        client_kind="TVHTML5",
+                        use_auth=True,
+                        timeout=10.0,
+                        oauth_override=oauth_override,
+                    )
+                    if not isinstance(data, dict) or "error" in data:
                         continue
+                    if self._response_indicates_logged_out(data):
+                        last_err = "Sessione OAuth YouTube disconnessa (logged_in=0)."
+                        continue
+                    ok_login, name, handle, avatar = self._extract_profile_and_logged_in(data)
+                    if ok_login or ep in ("account/accounts_list", "browse"):
+                        if name in ("", "Account YouTube") or not avatar:
+                            g_name, g_handle, g_avatar = self._enrich_oauth_profile_from_google(tok)
+                            if g_name and name in ("", "Account YouTube"):
+                                name = g_name
+                            if g_handle and not handle:
+                                handle = g_handle
+                            if g_avatar and not avatar:
+                                avatar = g_avatar
+                        return (True, name or "Account YouTube (TV)", handle, avatar, "")
+                except Exception as exc:
+                    last_err = str(exc)
+                    if self._is_auth_failure(last_err):
+                        return (False, "", "", "", last_err)
+                    continue
             return (
                 False,
                 "",
                 "",
                 "",
-                "Sessione YouTube non valida o scaduta (YouTube risulta disconnesso). Ricollega l'account.",
+                last_err or "Sessione YouTube non valida o scaduta (YouTube risulta disconnesso). Ricollega l'account.",
             )
-        except Exception as exc:
-            return (False, "", "", "", str(exc))
+
+        last_err = ""
+        web_checks = (
+            ("account/account_menu", {"deviceTheme": "DEVICE_THEME_SUPPORTED", "userInterfaceTheme": "USER_INTERFACE_THEME_DARK"}),
+            ("browse", {"browseId": "FEwhat_to_watch"}),
+        )
+        for ep, body in web_checks:
+            try:
+                data = self._innertube_post(
+                    ep,
+                    body,
+                    client_kind="WEB",
+                    use_auth=True,
+                    timeout=10.0,
+                    cookie_override=cookie_override,
+                )
+                ok_login, name, handle, avatar = self._extract_profile_and_logged_in(data)
+                if ok_login:
+                    return (True, name, handle, avatar, "")
+                if self._response_indicates_logged_out(data):
+                    return (
+                        False,
+                        "",
+                        "",
+                        "",
+                        "Sessione YouTube non valida o scaduta (YouTube risulta disconnesso). Ricollega l'account.",
+                    )
+            except Exception as exc:
+                last_err = str(exc)
+                if self._is_auth_failure(last_err):
+                    return (False, "", "", "", last_err)
+                continue
+        return (
+            False,
+            "",
+            "",
+            "",
+            last_err or "Sessione YouTube non valida o scaduta (YouTube risulta disconnesso). Ricollega l'account.",
+        )
 
     def _fetch_account_profile(self) -> Tuple[str, str, str]:
         ok_login, name, handle, avatar, _err = self._verify_credentials_live()
