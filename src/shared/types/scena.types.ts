@@ -1489,6 +1489,14 @@ export interface IMangaChapterBookmark {
   updated_at: string;
 }
 
+export interface IMangaPageStatus {
+  ok?: boolean;
+  series_id: string;
+  tracked: boolean;
+  bookmarked: boolean;
+  bookmark_id?: string | null;
+}
+
 export interface IMangaHistoryEntry {
   url: string;
   site_id: string;

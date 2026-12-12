@@ -1,6 +1,32 @@
 import { create } from 'zustand';
 import type { PlayerExitBehavior, ScenaTheme } from '@/shared/types/scena.types';
 
+const SIDEBAR_STORAGE_KEY = 'scena_sidebar_expanded_v1';
+
+function readInitialSidebarExpanded(): boolean {
+  if (typeof window === 'undefined') return true;
+  if (window.scena) {
+    try {
+      const saved = window.localStorage.getItem(SIDEBAR_STORAGE_KEY);
+      if (saved === '0' || saved === 'false') return false;
+      if (saved === '1' || saved === 'true') return true;
+    } catch {
+      // ignora errori storage
+    }
+    return window.innerWidth > 900;
+  }
+  return window.innerWidth >= 768;
+}
+
+function persistSidebarExpanded(expanded: boolean): void {
+  if (typeof window === 'undefined' || !window.scena) return;
+  try {
+    window.localStorage.setItem(SIDEBAR_STORAGE_KEY, expanded ? '1' : '0');
+  } catch {
+    // ignora errori storage
+  }
+}
+
 export interface IAppShellUiState {
   theme: ScenaTheme;
   playerExitBehavior: PlayerExitBehavior;
@@ -27,7 +53,7 @@ export interface IAppShellUiState {
 const INITIAL_STATE = {
   theme: 'dark' as ScenaTheme,
   playerExitBehavior: 'mini_player' as PlayerExitBehavior,
-  sidebarExpanded: typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
+  sidebarExpanded: readInitialSidebarExpanded(),
   searchInput: '',
   committedSearch: '',
   backendReady: false,
@@ -50,8 +76,16 @@ export const useAppShellStore = create<IAppShellUiState>()((set) => ({
     set({ theme });
   },
   setPlayerExitBehavior: (playerExitBehavior) => set({ playerExitBehavior }),
-  toggleSidebar: () => set((s) => ({ sidebarExpanded: !s.sidebarExpanded })),
-  setSidebarExpanded: (sidebarExpanded) => set({ sidebarExpanded }),
+  toggleSidebar: () =>
+    set((s) => {
+      const next = !s.sidebarExpanded;
+      persistSidebarExpanded(next);
+      return { sidebarExpanded: next };
+    }),
+  setSidebarExpanded: (sidebarExpanded) => {
+    persistSidebarExpanded(sidebarExpanded);
+    set({ sidebarExpanded });
+  },
   setSearchInput: (searchInput) => set({ searchInput }),
   commitSearch: (value) => set({ searchInput: value, committedSearch: value.trim() }),
   clearSearch: () => set({ searchInput: '', committedSearch: '' }),

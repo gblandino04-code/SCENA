@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Trash2, X } from 'lucide-react';
-import { useQueries } from '@tanstack/react-query';
+import { BookOpen, ChevronLeft, ChevronRight, Trash2, X } from 'lucide-react';
+import { useQueries, useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { useBookmarks } from '@/modules/bookmarks';
 import { buildPlayerUrl } from '@/modules/player';
@@ -10,6 +10,8 @@ import { AppSourceIcon } from '@/shared/components/AppSourceIcon';
 import { useWatchHistory } from '@/shared/hooks/useWatchHistory';
 import type { IBookmarkItem, IInstalledModule, IWatchHistoryItem, ScenaSource } from '@/shared/types/scena.types';
 import { formatDuration, getSourceLabel } from '@/shared/utils/format';
+import { isElectronDesktop } from '@/shared/utils/platformBridge';
+import { DesktopHomeDashboard } from '../../components/DesktopHomeDashboard';
 import styles from './home-dashboard.module.css';
 
 interface IAppCardMeta {
@@ -65,6 +67,11 @@ const APP_CARDS_META: Record<string, IAppCardMeta> = {
   },
 };
 
+/** Quante card Twitch (live/VOD) di «La tua attività» ricevono la copertina aggiornata dal backend. */
+const TWITCH_FRESH_COVERS_MAX = 10;
+/** Quante serie lette compaiono al massimo in «La tua attività». */
+const MANGA_ACTIVITY_MAX = 12;
+
 interface IContinueCardItem {
   key: string;
   source: ScenaSource;
@@ -81,6 +88,15 @@ interface IContinueCardItem {
   episodeId?: number;
   lang?: string;
   vodId?: string;
+  /** Login del canale Twitch (per recuperare anteprima live o miniatura VOD aggiornata). */
+  channel?: string;
+  /** Manga: indirizzo del capitolo da riaprire nel reader. */
+  mangaUrl?: string;
+  /** Manga: capitolo letto e percentuale di lettura (0–100). */
+  mangaChapter?: string;
+  readPct?: number;
+  /** Copertine verticali (manga): mostrate intere su sfondo sfocato. */
+  posterCover?: boolean;
   progressSec: number;
   durationSec: number;
   unseenEpisodes: number;
@@ -91,6 +107,17 @@ function toTimestampSec(raw: number | undefined): number {
   const n = Number(raw || 0);
   if (!Number.isFinite(n) || n <= 0) return 0;
   return n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
+}
+
+function isoToTimestampSec(raw: unknown): number {
+  if (typeof raw === 'number') return toTimestampSec(raw);
+  const ms = Date.parse(String(raw || ''));
+  return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0;
+}
+
+/** Anteprime Twitch «temporanee» che, a live finita, diventano il riquadro grigio con la telecamera. */
+function isTwitchTempPreview(url: string): boolean {
+  return /previews-ttv\/live_user_|404_preview|404_processing|\/_404\//i.test(url || '');
 }
 
 function getHistoryCanonicalKey(item: IWatchHistoryItem): string {
@@ -191,12 +218,75 @@ function SportMatchThumb({ title, subtitle }: { title: string; subtitle?: string
 }
 
 export function HomePage() {
+  if (isElectronDesktop()) {
+    return <DesktopHomeDashboard />;
+  }
+  return <MobileHomePage />;
+}
+
+function MobileHomePage() {
   const navigate = useNavigate();
   const { data: storeOverview } = useStoreOverview();
   const { data: bookmarksData } = useBookmarks();
   const { data: historyData } = useWatchHistory('');
   const [brokenThumbs, setBrokenThumbs] = useState<Record<string, boolean>>({});
   const [dismissedMap, setDismissedMap] = useState<Record<string, number>>(() => readDismissedContinueMap());
+
+  const isMangaInstalled = Boolean(
+    storeOverview?.installed?.some((m) => m.id === 'manga' || m.ui_page === 'manga')
+  );
+
+  // Cronologia di lettura Manga (stessa query della pagina Manga, quindi condivisa in cache)
+  const { data: mangaOverview } = useQuery({
+    queryKey: ['manga', 'overview'],
+    queryFn: () => scenaClient.getMangaOverview(),
+    enabled: isMangaInstalled,
+    staleTime: 30_000,
+  });
+
+  const mangaActivityItems = useMemo<IContinueCardItem[]>(() => {
+    if (!mangaOverview) return [];
+    const coverBySeries = new Map<string, string>();
+    for (const e of [
+      ...(mangaOverview.library || []),
+      ...(mangaOverview.ongoing_series || []),
+      ...(mangaOverview.completed_series || []),
+    ]) {
+      if (e.series?.id && e.series.cover_url) coverBySeries.set(e.series.id, e.series.cover_url);
+    }
+    const sorted = [...(mangaOverview.history || [])].sort((a, b) =>
+      String(b.visited_at).localeCompare(String(a.visited_at))
+    );
+    const seen = new Set<string>();
+    const out: IContinueCardItem[] = [];
+    for (const h of sorted) {
+      const groupKey = h.series_id || h.url;
+      if (!groupKey || seen.has(groupKey)) continue;
+      seen.add(groupKey);
+      out.push({
+        key: `manga:${groupKey}`,
+        source: 'manga',
+        mediaId: h.url,
+        titleIdNum: 0,
+        slug: '',
+        title: h.series_title || 'Manga',
+        subtitle: h.site_name || '',
+        coverUrl: (h.series_id && coverBySeries.get(h.series_id)) || '',
+        isEpisodic: false,
+        isTv: false,
+        mangaUrl: h.url,
+        mangaChapter: h.chapter_text || '',
+        readPct: Math.max(0, Math.min(100, Math.round((Number(h.ratio) || 0) * 100))),
+        posterCover: true,
+        progressSec: 0,
+        durationSec: 0,
+        unseenEpisodes: 0,
+        updatedAt: isoToTimestampSec(h.visited_at),
+      });
+      if (out.length >= MANGA_ACTIVITY_MAX) break;
+    }
+    return out;
+  }, [mangaOverview]);
 
   const handleDismissContinue = (item: IContinueCardItem) => {
     const dismissTs = Math.max(item.updatedAt, Math.floor(Date.now() / 1000));
@@ -237,10 +327,12 @@ export function HomePage() {
     });
   }, [storeOverview?.installed]);
 
-  // Deduplica Continua a guardare: 1 sola card per serie/contenuto, privilegiando sempre il Bookmark (salvataggio piu recente)
+  // Deduplica «La tua attività»: 1 sola card per serie/contenuto, privilegiando sempre il Bookmark (salvataggio piu recente)
   const continueItems = useMemo<IContinueCardItem[]>(() => {
     const historyByKey = new Map<string, IWatchHistoryItem>();
     for (const h of historyData?.items || []) {
+      // Le letture Manga arrivano dalla cronologia del modulo Manga (con copertina e capitolo), non dal player
+      if (h.source === 'manga') continue;
       const key = getHistoryCanonicalKey(h);
       const prev = historyByKey.get(key);
       if (!prev || toTimestampSec(h.watched_at) > toTimestampSec(prev.watched_at)) {
@@ -253,6 +345,7 @@ export function HomePage() {
 
     // 1) Prima passa dai Bookmark: per serie TV e anime (e contenuti salvati), il Bookmark e la fonte unica senza doppioni
     for (const bm of bookmarksData?.items || []) {
+      if (bm.source === 'manga') continue;
       const key = bm.id;
       const hist = historyByKey.get(key);
       const isTv = isBookmarkTv(bm) || Boolean(hist && isHistoryTv(hist));
@@ -265,7 +358,7 @@ export function HomePage() {
       const bmTs = toTimestampSec(bm.updated_at || bm.created_at);
       const histTs = toTimestampSec(hist?.watched_at);
 
-      // Se il bookmark e gia marcato Visto e non ha nuovi episodi, non riproporlo in Continua a guardare
+      // Se il bookmark e gia marcato Visto e non ha nuovi episodi, non riproporlo in «La tua attività»
       if (bm.watched_state === 'watched' && unseen === 0) {
         skippedWatchedKeys.add(key);
         continue;
@@ -342,6 +435,15 @@ export function HomePage() {
         bm.source === 'anime' && epNum
           ? `${slug || baseMediaId}:${epNum}`
           : bm.media_id;
+      const vodId = (extra.vodId ? String(extra.vodId) : undefined) || hist?.vod_id;
+      const channel =
+        bm.source === 'twitch'
+          ? bm.twitch_login ||
+            (extra.twitch_login ? String(extra.twitch_login) : '') ||
+            hist?.channel ||
+            (!vodId ? bm.media_id : '') ||
+            undefined
+          : undefined;
 
       resultByKey.set(key, {
         key,
@@ -358,7 +460,8 @@ export function HomePage() {
         episodeNumber: epNum,
         episodeId: epId,
         lang: (extra.lang ? String(extra.lang) : undefined) || hist?.lang,
-        vodId: (extra.vodId ? String(extra.vodId) : undefined) || hist?.vod_id,
+        vodId,
+        channel,
         progressSec,
         durationSec,
         unseenEpisodes: isEpisodic ? unseen : 0,
@@ -373,6 +476,8 @@ export function HomePage() {
       const isEpisodic = h.source === 'anime' || isTv;
       const baseMediaId = h.media_id.split(':')[0];
       const titleIdNum = h.source === 'movies_tv' ? Number(baseMediaId) || 0 : 0;
+      const channel =
+        h.source === 'twitch' ? h.channel || (!h.vod_id ? h.media_id : '') || undefined : undefined;
 
       resultByKey.set(key, {
         key,
@@ -390,11 +495,17 @@ export function HomePage() {
         episodeId: isTv ? h.episode_id || undefined : undefined,
         lang: h.lang,
         vodId: h.vod_id,
+        channel,
         progressSec: h.progress_sec || 0,
         durationSec: h.duration_sec || 0,
         unseenEpisodes: 0,
         updatedAt: toTimestampSec(h.watched_at),
       });
+    }
+
+    // 3) Letture Manga (1 card per serie, ultimo capitolo aperto)
+    for (const m of mangaActivityItems) {
+      if (!resultByKey.has(m.key)) resultByKey.set(m.key, m);
     }
 
     return [...resultByKey.values()]
@@ -404,9 +515,32 @@ export function HomePage() {
       })
       .sort((a, b) => b.updatedAt - a.updatedAt)
       ;
-  }, [bookmarksData?.items, historyData?.items, dismissedMap]);
+  }, [bookmarksData?.items, historyData?.items, dismissedMap, mangaActivityItems]);
 
-  // Recupera i dettagli della stagione corrente per le Serie TV in Continua a guardare (per usare l'anteprima reale dell'episodio!)
+  // Copertine reali per le prime card Twitch (live o VOD): anteprima live attuale se il canale e in onda,
+  // altrimenti la miniatura del VOD (personalizzata dal creator o automatica). Evita il riquadro grigio
+  // con la telecamera che Twitch restituisce quando l'anteprima temporanea della live non esiste piu.
+  const twitchCoverTargets = useMemo(
+    () =>
+      continueItems
+        .filter((it) => it.source === 'twitch')
+        .slice(0, TWITCH_FRESH_COVERS_MAX)
+        .map((it) => ({ key: it.key, login: it.channel || '', vod_id: it.vodId || '' }))
+        .filter((t) => Boolean(t.login || t.vod_id)),
+    [continueItems]
+  );
+
+  const { data: twitchCoversData } = useQuery({
+    queryKey: ['home', 'twitch-covers', twitchCoverTargets.map((t) => `${t.key}|${t.login}|${t.vod_id}`).join(',')],
+    queryFn: () => scenaClient.getTwitchCovers(twitchCoverTargets),
+    enabled: twitchCoverTargets.length > 0,
+    staleTime: 120_000,
+    refetchInterval: 300_000,
+    retry: 1,
+  });
+  const twitchCovers = twitchCoversData?.covers || {};
+
+  // Recupera i dettagli della stagione corrente per le Serie TV in «La tua attività» (per usare l'anteprima reale dell'episodio!)
   const tvItemsToFetch = useMemo(
     () => continueItems.filter((it) => it.isTv && it.titleIdNum > 0 && Boolean(it.slug)),
     [continueItems]
@@ -467,6 +601,10 @@ export function HomePage() {
   };
 
   const handleResumeCard = (item: IContinueCardItem) => {
+    if (item.source === 'manga') {
+      navigate(item.mangaUrl ? `/manga?open=${encodeURIComponent(item.mangaUrl)}` : '/manga');
+      return;
+    }
     navigate(
       buildPlayerUrl({
         source: item.source,
@@ -540,16 +678,16 @@ export function HomePage() {
       </section>
 
       {continueItems.length > 0 ? (
-        <section className={styles.section} aria-label="Continua a guardare">
+        <section className={styles.section} aria-label="La tua attività">
           <div className={styles.sectionHeader}>
             <div className={styles.sectionTitleGroup}>
-              <h2 className={styles.sectionTitle}>Continua a guardare</h2>
+              <h2 className={styles.sectionTitle}>La tua attività</h2>
               <button
                 type="button"
                 className={styles.clearContinueBtn}
                 onClick={handleClearAllContinue}
-                title="Pulisci tutti i contenuti da Continua a guardare (restano nei Bookmark)"
-                aria-label="Pulisci Continua a guardare"
+                title="Pulisci tutti i contenuti da La tua attività (restano nei Bookmark e nella cronologia Manga)"
+                aria-label="Pulisci La tua attività"
               >
                 <Trash2 size={13} strokeWidth={2} />
                 <span>Pulisci</span>
@@ -576,6 +714,8 @@ export function HomePage() {
               onScroll={updateResumeScrollState}
             >
             {continueItems.map((item) => {
+              const isManga = item.source === 'manga';
+              const sourceLabel = isManga ? 'Manga' : getSourceLabel(item.source);
               const epLabel = item.isEpisodic
                 ? item.isTv
                   ? item.seasonNumber && item.episodeNumber
@@ -593,20 +733,37 @@ export function HomePage() {
               const resumeLabel =
                 item.progressSec > 3 ? `Riprendi da ${formatDuration(item.progressSec)}` : '';
 
-              const metaLine =
-                [epLabel, resumeLabel].filter(Boolean).join(' · ') ||
-                item.subtitle ||
-                getSourceLabel(item.source);
+              const metaLine = isManga
+                ? [
+                    item.mangaChapter ? `Cap. ${item.mangaChapter}` : '',
+                    item.readPct ? `${item.readPct}% letto` : '',
+                    item.subtitle,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ') || 'Manga'
+                : [epLabel, resumeLabel].filter(Boolean).join(' · ') ||
+                  item.subtitle ||
+                  sourceLabel;
 
-              const pct =
-                item.durationSec > 0
+              const pct = isManga
+                ? item.readPct || 0
+                : item.durationSec > 0
                   ? Math.max(0, Math.min(100, Math.round((item.progressSec / item.durationSec) * 100)))
                   : 0;
 
+              // Twitch: la copertina aggiornata dal backend vince sull'anteprima salvata al momento della visione
+              const twCover = item.source === 'twitch' ? twitchCovers[item.key] : undefined;
               const epThumb = episodeThumbByKey.get(item.key) || '';
-              const chosenThumb = epThumb || item.coverUrl;
+              let chosenThumb = epThumb || item.coverUrl;
+              if (twCover?.cover_url) {
+                chosenThumb = twCover.cover_url;
+              } else if (twCover && isTwitchTempPreview(chosenThumb)) {
+                // L'anteprima temporanea non esiste piu (riquadro grigio): meglio l'avatar del canale
+                chosenThumb = '';
+              }
               const thumbBrokenKey = `${item.key}:${chosenThumb}`;
               const hasThumb = Boolean(chosenThumb) && !brokenThumbs[thumbBrokenKey];
+              const twAvatar = twCover?.avatar_url || '';
 
               return (
                 <div
@@ -624,7 +781,35 @@ export function HomePage() {
                   title={item.title}
                 >
                   <div className={styles.resumeThumbWrap}>
-                    {hasThumb ? (
+                    {hasThumb && item.posterCover ? (
+                      <>
+                        <img
+                          className={styles.resumeThumb}
+                          src={chosenThumb}
+                          alt=""
+                          aria-hidden="true"
+                          loading="lazy"
+                          style={{ filter: 'blur(14px) brightness(0.55)', transform: 'scale(1.15)' }}
+                        />
+                        <img
+                          src={chosenThumb}
+                          alt={item.title}
+                          loading="lazy"
+                          onError={() => setBrokenThumbs((prev) => ({ ...prev, [thumbBrokenKey]: true }))}
+                          style={{
+                            position: 'absolute',
+                            top: 0,
+                            bottom: 0,
+                            left: '50%',
+                            transform: 'translateX(-50%)',
+                            height: '100%',
+                            width: 'auto',
+                            maxWidth: '100%',
+                            objectFit: 'contain',
+                          }}
+                        />
+                      </>
+                    ) : hasThumb ? (
                       <img
                         className={styles.resumeThumb}
                         src={chosenThumb}
@@ -634,13 +819,28 @@ export function HomePage() {
                       />
                     ) : item.source === 'sport' ? (
                       <SportMatchThumb title={item.title} subtitle={item.subtitle} />
+                    ) : isManga ? (
+                      <div className={styles.resumePlaceholder}>
+                        <BookOpen size={28} strokeWidth={1.75} />
+                      </div>
+                    ) : twAvatar ? (
+                      <div className={styles.resumePlaceholder}>
+                        <img
+                          src={twAvatar}
+                          alt=""
+                          loading="lazy"
+                          style={{ width: 64, height: 64, borderRadius: '50%', objectFit: 'cover' }}
+                        />
+                      </div>
                     ) : (
                       <div className={styles.resumePlaceholder}>
                         <AppSourceIcon source={item.source} size={28} strokeWidth={1.75} />
                       </div>
                     )}
 
-                    <span className={styles.resumeSourceBadge}>{getSourceLabel(item.source)}</span>
+                    <span className={styles.resumeSourceBadge}>
+                      {twCover?.kind === 'live' && twCover.is_live ? '● LIVE' : sourceLabel}
+                    </span>
 
                     <div className={styles.resumeTopRight}>
                       {item.isEpisodic && item.unseenEpisodes > 0 ? (
@@ -663,8 +863,12 @@ export function HomePage() {
                           e.stopPropagation();
                           handleDismissContinue(item);
                         }}
-                        title="Rimuovi da Continua a guardare (resta nei Bookmark)"
-                        aria-label={`Rimuovi ${item.title} da Continua a guardare`}
+                        title={
+                          isManga
+                            ? 'Rimuovi da La tua attività (resta nella cronologia Manga)'
+                            : 'Rimuovi da La tua attività (resta nei Bookmark)'
+                        }
+                        aria-label={`Rimuovi ${item.title} da La tua attività`}
                       >
                         <X size={13} strokeWidth={2} />
                       </button>

@@ -31,6 +31,7 @@ import { bookmarkKeys } from '../../hooks/bookmarkKeys';
 import { useBookmarkMutations, useBookmarks } from '../../hooks/useBookmarks';
 import { type BookmarkFilterTab, useBookmarksUiStore } from '../../stores/bookmarks.store';
 import styles from './bookmarks-list.module.css';
+import { MangaBookmarkRow, buildMangaBookmarkItems, getMangaEntryFromItem, useMangaOverviewForBookmarks } from '../../components/MangaBookmarksSection';
 
 const FILTER_TABS: Array<{ id: BookmarkFilterTab; label: string }> = [
   { id: 'all', label: 'In corso' },
@@ -40,6 +41,7 @@ const FILTER_TABS: Array<{ id: BookmarkFilterTab; label: string }> = [
   { id: 'sport', label: 'Sport' },
   { id: 'twitch', label: 'Twitch' },
   { id: 'youtube', label: 'YouTube' },
+  { id: 'manga', label: 'Manga' },
   { id: 'watched', label: 'Visti' },
 ];
 
@@ -72,6 +74,20 @@ function isOfflineTwitchStreamer(item: IBookmarkItem): boolean {
   return true;
 }
 
+/** Login Twitch del bookmark streamer (per recuperare l'immagine profilo anche quando è offline). */
+function resolveStreamerLogin(item: IBookmarkItem): string {
+  const extra = (item.extra || {}) as Record<string, unknown>;
+  return String(item.twitch_login || extra.twitch_login || item.media_id || item.slug || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, '');
+}
+
+/** Anteprime temporanee della live: a stream finito Twitch restituisce il riquadro grigio con la telecamera. */
+function isTwitchTempPreview(url: string): boolean {
+  return /previews-ttv\/live_user_|404_preview|404_processing|\/_404\//i.test(url || '');
+}
+
 function isTvBookmark(item: IBookmarkItem): boolean {
   if (item.source !== 'movies_tv') return false;
   if (item.category === 'tv') return true;
@@ -88,13 +104,15 @@ function isWatchedBookmark(item: IBookmarkItem): boolean {
 function matchesTab(item: IBookmarkItem, tab: BookmarkFilterTab): boolean {
   if (tab === 'watched') return isWatchedBookmark(item);
   if (isWatchedBookmark(item)) return false;
-  if (tab === 'all') return true;
+  // «In corso»: i manga di serie concluse restano solo nella scheda «Manga»
+  if (tab === 'all') return !(item.source === 'manga' && item.series_status === 'completed');
   if (tab === 'anime') return item.source === 'anime';
   if (tab === 'tv') return isTvBookmark(item);
   if (tab === 'movies') return item.source === 'movies_tv' && !isTvBookmark(item);
   if (tab === 'sport') return item.source === 'sport';
   if (tab === 'twitch') return item.source === 'twitch';
   if (tab === 'youtube') return item.source === 'youtube';
+  if (tab === 'manga') return item.source === 'manga';
   return true;
 }
 
@@ -172,8 +190,30 @@ export function BookmarksPage() {
     },
   });
 
-  const items = data?.items ?? [];
+  // Manga seguiti nella stessa lista dei Bookmark: stesso ordinamento (pinnati → novità → ultima attività)
+  const mangaOverview = useMangaOverviewForBookmarks();
+  const items = [...(data?.items ?? []), ...buildMangaBookmarkItems(mangaOverview.data)];
   const query = committedSearch.toLowerCase();
+
+  // Immagine profilo dei canali Twitch salvati: il backend la recupera anche per i canali offline,
+  // così non si vedono più le iniziali al posto della foto.
+  const [brokenAvatars, setBrokenAvatars] = useState<Record<string, boolean>>({});
+  const streamerLogins = Array.from(
+    new Set(items.filter(isTwitchStreamerBookmark).map(resolveStreamerLogin).filter(Boolean))
+  )
+    .sort()
+    .slice(0, 40);
+  const twitchAvatarsQuery = useQuery({
+    queryKey: ['bookmarks', 'twitch-avatars', streamerLogins.join(',')],
+    queryFn: () => scenaClient.getTwitchCovers(streamerLogins.map((lg) => ({ key: lg, login: lg }))),
+    enabled: streamerLogins.length > 0,
+    staleTime: 3_600_000,
+    retry: 1,
+  });
+  const twitchAvatarByLogin: Record<string, string> = {};
+  for (const [lg, info] of Object.entries(twitchAvatarsQuery.data?.covers || {})) {
+    if (info?.avatar_url) twitchAvatarByLogin[lg] = info.avatar_url;
+  }
 
   const allLiveFavorites = (twitchFavsQuery.data?.streams ?? []).filter((s) => s.is_live);
   const filteredLiveFavorites = allLiveFavorites.filter((s) => {
@@ -201,6 +241,7 @@ export function BookmarksPage() {
     sport: items.filter((it) => matchesTab(it, 'sport')).length,
     twitch: items.filter((it) => matchesTab(it, 'twitch')).length + allLiveFavorites.length,
     youtube: items.filter((it) => matchesTab(it, 'youtube')).length,
+    manga: items.filter((it) => matchesTab(it, 'manga')).length,
     watched: items.filter((it) => matchesTab(it, 'watched')).length,
   };
 
@@ -522,13 +563,24 @@ export function BookmarksPage() {
       ) : (
         <div className={styles.list} ref={listRef}>
           {filtered.map((item) => {
+            const mangaEntry = getMangaEntryFromItem(item, mangaOverview.data);
+            if (mangaEntry) {
+              return <MangaBookmarkRow key={item.id} entry={mangaEntry} classes={styles} />;
+            }
             const progressText =
               item.progress_label || (item.progress_sec > 0 ? formatDuration(item.progress_sec) : '');
             const isTwitchStreamer = isTwitchStreamerBookmark(item);
             const twitchLive = isTwitchStreamer && Boolean(item.twitch_is_live);
-            const twitchAvatarSrc = isTwitchStreamer
-              ? (item.twitch_avatar_url || (!item.cover_url.includes('previews-ttv/live_user_') ? item.cover_url : ''))
-              : '';
+            // Foto profilo: dato del bookmark → salvata in extra → recuperata dal backend → copertina (se non è un'anteprima live)
+            const twitchAvatarCandidates = isTwitchStreamer
+              ? [
+                  item.twitch_avatar_url || '',
+                  String((item.extra || {}).twitch_avatar_url || ''),
+                  twitchAvatarByLogin[resolveStreamerLogin(item)] || '',
+                  !isTwitchTempPreview(item.cover_url || '') ? item.cover_url || '' : '',
+                ].filter((u) => Boolean(u) && !brokenAvatars[u])
+              : [];
+            const twitchAvatarSrc = twitchAvatarCandidates[0] || '';
             const twitchUptime = twitchLive ? formatLiveUptime(item.twitch_started_at, liveClockMs) : '';
             const coverClass = item.aspect === '2:3' ? styles.cover2x3 : styles.cover16x9;
             const isTv = isTvBookmark(item);
@@ -659,6 +711,8 @@ export function BookmarksPage() {
                         src={twitchAvatarSrc}
                         alt={item.twitch_display_name || item.title}
                         loading="lazy"
+                        referrerPolicy="no-referrer"
+                        onError={() => setBrokenAvatars((prev) => ({ ...prev, [twitchAvatarSrc]: true }))}
                       />
                     ) : (
                       <div className={`${styles.coverTwitchAvatar} ${styles.coverFallback}`}>

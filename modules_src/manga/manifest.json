@@ -1,10 +1,10 @@
 {
   "id": "manga",
   "name": "Manga",
-  "description": "Reader browser isolato per Manga, Manhwa e Manhua (Comix.to, AsuraScans, MangaUnion e siti custom) con tracking automatico, segnalibri multi-sito e sync cloud.",
+  "description": "Reader browser isolato per Manga, Manhwa e Manhua (Comix, AsuraScans, MangaUnion e siti custom) con tracking automatico, segnalibri multi-sito e sync cloud.",
   "icon": "icon.png",
   "category": "manga",
-  "version": "1.0.5",
+  "version": "2.0.1",
   "min_core": "0.1.0",
   "watchparty_protocol": 1,
   "ui_page": "manga",
@@ -20,5 +20,5 @@
     "urllib3"
   ],
   "files": {},
-  "changelog": "Auto-copertina + lightbox zoom, pulizia titoli prefissi ID, fix Continua su sito reale, fix AsuraScans 404 e aggiornamento immediato capitoli."
+  "changelog": "Comix: nuovo dominio comix.li (comix.to resta riconosciuto). Auto-copertina + lightbox zoom, pulizia titoli prefissi ID, fix Continua su sito reale, fix AsuraScans 404 e aggiornamento immediato capitoli."
 }

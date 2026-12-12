@@ -7,7 +7,10 @@ import ssl
 import struct
 import time
 
-from . import _state
+try:
+    from . import _state
+except ImportError:
+    _state = getattr(_scena_load_local_rel('__init__'), '_state')
 
 _IRC_HOST = "irc.chat.twitch.tv"
 _IRC_PORT = 6697

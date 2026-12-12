@@ -1096,7 +1096,7 @@ export function SettingsPage() {
                 <label className={styles.toggleRow}>
                   <div>
                     <strong>
-                      Cosa sincronizzare · Cronologia &laquo;Continua a guardare&raquo;{' '}
+                      Cosa sincronizzare · Cronologia &laquo;La tua attività&raquo;{' '}
                       <span className={styles.scopePillB}>Sincronizzata · Tipo B</span>
                     </strong>
                     <span>Opzionale (spento di default per privacy): sincronizza anche le voci recenti della cronologia riproduzione.</span>
@@ -1353,9 +1353,9 @@ export function SettingsPage() {
               {sectionNotice ? <p className={styles.notice}>{sectionNotice}</p> : null}
 
               <div className={styles.toggleStack}>
-                {(['comix.to', 'asurascans.com', 'mangaunion.com'] as const).map((domain) => {
+                {(['comix.li', 'asurascans.com', 'mangaunion.com'] as const).map((domain) => {
                   const map = settingsData?.settings?.manga_enabled_sites || {
-                    'comix.to': true,
+                    'comix.li': true,
                     'asurascans.com': true,
                     'mangaunion.com': true,
                   };
@@ -2891,7 +2891,7 @@ export function SettingsPage() {
                   <div>
                     <h2>Cronologia e cache visualizzazioni</h2>
                     <p className={styles.hint}>
-                      Scegli per quali moduli salvare i contenuti in &ldquo;Continua a guardare&rdquo; o svuota la cronologia locale.
+                      Scegli per quali moduli salvare i contenuti in &ldquo;La tua attività&rdquo; o svuota la cronologia locale.
                     </p>
                   </div>
                   <button

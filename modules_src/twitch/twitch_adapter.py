@@ -1,6 +1,44 @@
+from __future__ import annotations
+
+def _scena_tw_ensure_vendor_paths():
+    import os, sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    for rel in ("", "vendor", os.path.join("vendor", "twixy_ui")):
+        cand = os.path.abspath(os.path.join(here, rel)) if rel else here
+        if os.path.isdir(cand) and cand not in sys.path:
+            sys.path.insert(0, cand)
+
+try:
+    from backend.config import (  # type: ignore
+        PROJECT_ROOT,
+        RESOURCES_DIR,
+        ensure_vendor_paths,
+        load_local_config,
+        save_local_config,
+    )
+except Exception:
+    import json as _json, os as _os
+    PROJECT_ROOT = _os.path.dirname(_os.path.abspath(__file__))
+    RESOURCES_DIR = PROJECT_ROOT
+    ensure_vendor_paths = _scena_tw_ensure_vendor_paths
+
+    def load_local_config():
+        cfg_p = _os.path.join(PROJECT_ROOT, "config.local.json")
+        if _os.path.isfile(cfg_p):
+            try:
+                with open(cfg_p, "r", encoding="utf-8") as _f:
+                    return _json.load(_f)
+            except Exception:
+                return {}
+        return {}
+
+    def save_local_config(data):
+        cfg_p = _os.path.join(PROJECT_ROOT, "config.local.json")
+        with open(cfg_p, "w", encoding="utf-8") as _f:
+            _json.dump(data or {}, _f, indent=2, ensure_ascii=False)
+
 """Adapter SCENA per Twitch (TwixyEngine + GQL + OAuth Device Flow)."""
 
-from __future__ import annotations
 
 import datetime
 import inspect
@@ -21,8 +59,51 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from .config import PROJECT_ROOT, RESOURCES_DIR, ensure_vendor_paths, load_local_config, save_local_config
+def _scena_load_local_rel(rel_module: str):
+    import importlib.util, os, sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    parts = [p for p in rel_module.split(".") if p]
+    if not parts or parts == ["__init__"]:
+        cands = [os.path.join(here, "__init__.py")]
+        mod_name = "_scena_tw_" + os.path.basename(here) + "_init"
+    else:
+        rel_py = os.path.join(*parts) + ".py"
+        rel_pkg = os.path.join(*parts, "__init__.py")
+        cands = [
+            os.path.join(here, rel_py),
+            os.path.join(here, rel_pkg),
+            os.path.join(here, "vendor", "twixy_ui", rel_py),
+            os.path.join(here, "vendor", "twixy_ui", rel_pkg),
+            os.path.join(here, "vendor", rel_py),
+            os.path.join(here, "vendor", rel_pkg),
+        ]
+        # Ricerca ricorsiva fino a 3 livelli sotto 'here' se non trovato nei percorsi noti
+        for root_d, dirs, files in os.walk(here):
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
+            depth = len(os.path.relpath(root_d, here).split(os.sep))
+            if depth <= 3:
+                cands.append(os.path.join(root_d, rel_py))
+                cands.append(os.path.join(root_d, rel_pkg))
+        mod_name = "_scena_tw_" + "_".join(parts)
 
+    if mod_name in sys.modules:
+        return sys.modules[mod_name]
+
+    for cand in cands:
+        if cand and os.path.isfile(cand):
+            cand_dir = os.path.dirname(os.path.abspath(cand))
+            if cand_dir not in sys.path:
+                sys.path.insert(0, cand_dir)
+            spec = importlib.util.spec_from_file_location(mod_name, cand)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[mod_name] = mod
+                spec.loader.exec_module(mod)
+                return mod
+
+    return __import__(".".join(parts), fromlist=["*"])
 TWITCH_GQL_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
 TWITCH_TV_CLIENT_ID = "ue6666qo983tsx6so1t0vnawi233wa"
 TWITCH_ANDROID_CLIENT_ID = "kd1unb4b3q4t58fwlpcbzcbnm76a8fp"

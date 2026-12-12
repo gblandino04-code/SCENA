@@ -1,7 +1,8 @@
-import os
 """Strumenti di rilascio SCENA: keygen Ed25519, packaging moduli .zip, aggiornamento e firma index.json."""
 
 from __future__ import annotations
+
+import os
 
 import argparse
 import base64

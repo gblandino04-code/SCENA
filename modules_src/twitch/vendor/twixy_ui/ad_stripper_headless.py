@@ -5,8 +5,12 @@ from __future__ import annotations
 import threading
 from typing import Any
 
-from . import _state
-from .ad_stripper_dvr import (
+try:
+    from . import _state
+except ImportError:
+    _state = getattr(_scena_load_local_rel('__init__'), '_state')
+try:
+    from .ad_stripper_dvr import (
     _install_resilient_dns_cache,
     _is_slot_cloudfront_live,
     _pop_slot_soft_reopen,
@@ -30,7 +34,32 @@ from .ad_stripper_dvr import (
     _xtra_get_live_stream_qualities,
     _xtra_refresh_slot_urls,
     _xtra_trim_live_tail_segments,
-)
+    )
+except ImportError:
+    _scena_rel_mod = _scena_load_local_rel('ad_stripper_dvr')
+    _install_resilient_dns_cache = getattr(_scena_rel_mod, '_install_resilient_dns_cache')
+    _is_slot_cloudfront_live = getattr(_scena_rel_mod, '_is_slot_cloudfront_live')
+    _pop_slot_soft_reopen = getattr(_scena_rel_mod, '_pop_slot_soft_reopen')
+    _redesigned_ad_dl_file = getattr(_scena_rel_mod, '_redesigned_ad_dl_file')
+    _redesigned_ad_ingest_live = getattr(_scena_rel_mod, '_redesigned_ad_ingest_live')
+    _redesigned_ad_init = getattr(_scena_rel_mod, '_redesigned_ad_init')
+    _redesigned_ad_parse_segs = getattr(_scena_rel_mod, '_redesigned_ad_parse_segs')
+    _redesigned_ad_poller_loop = getattr(_scena_rel_mod, '_redesigned_ad_poller_loop')
+    _redesigned_ad_set_live_delay_ms = getattr(_scena_rel_mod, '_redesigned_ad_set_live_delay_ms')
+    _redesigned_ad_set_slot_paused = getattr(_scena_rel_mod, '_redesigned_ad_set_slot_paused')
+    _redesigned_ad_start_server = getattr(_scena_rel_mod, '_redesigned_ad_start_server')
+    _redesigned_fetch_and_strip_ads = getattr(_scena_rel_mod, '_redesigned_fetch_and_strip_ads')
+    _redesigned_get_live_dvr_stats = getattr(_scena_rel_mod, '_redesigned_get_live_dvr_stats')
+    _redesigned_get_vod_proxy_stats = getattr(_scena_rel_mod, '_redesigned_get_vod_proxy_stats')
+    _redesigned_prewarm_slot = getattr(_scena_rel_mod, '_redesigned_prewarm_slot')
+    _redesigned_set_target_stream = getattr(_scena_rel_mod, '_redesigned_set_target_stream')
+    _redesigned_try_fetch_playlist = getattr(_scena_rel_mod, '_redesigned_try_fetch_playlist')
+    _xtra_absolutize_and_filter_m3u8 = getattr(_scena_rel_mod, '_xtra_absolutize_and_filter_m3u8')
+    _xtra_fetch_via_gql_usher = getattr(_scena_rel_mod, '_xtra_fetch_via_gql_usher')
+    _xtra_fetch_via_stream_proxy = getattr(_scena_rel_mod, '_xtra_fetch_via_stream_proxy')
+    _xtra_get_live_stream_qualities = getattr(_scena_rel_mod, '_xtra_get_live_stream_qualities')
+    _xtra_refresh_slot_urls = getattr(_scena_rel_mod, '_xtra_refresh_slot_urls')
+    _xtra_trim_live_tail_segments = getattr(_scena_rel_mod, '_xtra_trim_live_tail_segments')
 
 _PATCH_LOCK = threading.Lock()
 

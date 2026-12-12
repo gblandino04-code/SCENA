@@ -1,6 +1,15 @@
 import { create } from 'zustand';
 
-export type BookmarkFilterTab = 'all' | 'anime' | 'movies' | 'tv' | 'sport' | 'twitch' | 'youtube' | 'watched';
+export type BookmarkFilterTab =
+  | 'all'
+  | 'anime'
+  | 'movies'
+  | 'tv'
+  | 'sport'
+  | 'twitch'
+  | 'youtube'
+  | 'manga'
+  | 'watched';
 
 export interface IBookmarksUiState {
   activeTab: BookmarkFilterTab;

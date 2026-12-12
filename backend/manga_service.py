@@ -31,10 +31,10 @@ from .config import DATA_DIR, PROJECT_ROOT, load_local_config
 DEFAULT_MANGA_SITES: List[Dict[str, Any]] = [
     {
         "id": "comix",
-        "domain": "comix.to",
-        "name": "Comix.to",
-        "base_url": "https://comix.to",
-        "hosts": ["comix.to", "www.comix.to"],
+        "domain": "comix.li",
+        "name": "Comix",
+        "base_url": "https://comix.li",
+        "hosts": ["comix.li", "www.comix.li", "comix.to", "www.comix.to"],
         "description": "Catalogo manga, manhwa e manhua ad alta velocità con reader verticale.",
         "series_url_regex": r"/(?:title|manga|comic|series)/([^/?#]+)",
         "chapter_url_regex": r"/(?:title|manga|comic|series)/([^/?#]+)/(?:[^/?#]*?(?:ch(?:apter)?[-_.]?))?(\d+(?:[.-]\d+)?|extra|special|prologue)",
@@ -51,8 +51,8 @@ DEFAULT_MANGA_SITES: List[Dict[str, Any]] = [
         "base_url": "https://asuracomic.net",
         "hosts": ["asurascans.com", "www.asurascans.com", "asuracomic.net", "www.asuracomic.net"],
         "description": "Manhwa e webtoon action/fantasy tradotti da Asura Scans.",
-        "series_url_regex": r"/series/([^/?#]+)",
-        "chapter_url_regex": r"/series/([^/?#]+)/chapter/(\d+(?:[.-]\d+)?|extra|special|prologue)",
+        "series_url_regex": r"/(?:series|comics?)/([^/?#]+)",
+        "chapter_url_regex": r"/(?:series|comics?)/([^/?#]+)/chapter/(\d+(?:[.-]\d+)?|extra|special|prologue)",
         "reader_img_selectors": ["img[alt*='chapter' i]", "div.w-full img", "main img", "img"],
         "ad_block_domains": [
             "doubleclick.net", "googlesyndication.com", "popads.net", "popcash.net",
@@ -67,7 +67,7 @@ DEFAULT_MANGA_SITES: List[Dict[str, Any]] = [
         "hosts": ["mangaunion.com", "www.mangaunion.com"],
         "description": "Manga, manhwa e manhua multi-genere con capitoli aggiornati.",
         "series_url_regex": r"/(?:manga|series|comic)/([^/?#]+)",
-        "chapter_url_regex": r"/(?:manga|series|comic)/([^/?#]+)/(?:chapter[-_.]?|capitolo[-_.]?|cap[-_.]?|ch[-_.]?)(\d+(?:[.-]\d+)?|extra|special|prologue)",
+        "chapter_url_regex": r"/(?:manga|series|comic)/([^/?#]+)/(?:(?:chapter|capitolo|cap|ch)[-_.]?)?(\d+(?:[.-]\d+)?|extra|special|prologue)(?:/|$)",
         "reader_img_selectors": [".reading-content img", ".chapter-content img", "main img", "img"],
         "ad_block_domains": [
             "doubleclick.net", "googlesyndication.com", "popads.net", "popcash.net",
@@ -78,7 +78,7 @@ DEFAULT_MANGA_SITES: List[Dict[str, Any]] = [
 
 _GENERIC_SERIES_RE = re.compile(r"/(?:manga|series|title|comic|webtoon|read)/([^/?#]+)", re.I)
 _GENERIC_CHAPTER_RE = re.compile(
-    r"(?:chapter|capitolo|chap|cap|ch|ep|episode)[-_./ ]*(\d+(?:[.-]\d+)?|extra|special|prologue|oneshot)",
+    r"(?<![a-z])(?:chapter|capitolo|chap|cap|ch|ep|episode)[-_./ ]*(\d+(?:[.-]\d+)?|extra|special|prologue|oneshot)",
     re.I,
 )
 _HISTORY_MAX_ITEMS = 200
@@ -93,13 +93,42 @@ def _utc_iso(ts: Optional[float] = None) -> str:
     return dt.isoformat().replace("+00:00", "Z")
 
 
+def normalize_manga_url(url: str) -> str:
+    """URL confrontabile: senza slash finale né ancora (restano le rotte hash '#/' e '#!')."""
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    try:
+        p = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return raw
+    frag = p.fragment if p.fragment.startswith(("/", "!")) else ""
+    return urllib.parse.urlunsplit((p.scheme.lower(), p.netloc.lower(), p.path.rstrip("/"), p.query, frag))
+
+
+def _same_url(a: Any, b: Any) -> bool:
+    return bool(a) and normalize_manga_url(str(a)) == normalize_manga_url(str(b))
+
+
 def normalize_manga_title(title: str) -> str:
     """Normalizza il titolo (minuscolo, senza punteggiatura né suffissi capitolo) per il matching canonico."""
     s = str(title or "").strip()
-    s = re.sub(r"\s*[-–|•]\s*(?:chapter|chap|ch\.?|cap\.?|ep\.?)\s*[\d.\w]+.*$", "", s, flags=re.I)
-    s = re.sub(r"\s*[-–|•]\s*(?:comix\.to|asura\s*scans?|asura\s*comic|mangaunion).*$", "", s, flags=re.I)
+    s = re.sub(r"\s*[-–—|•:]\s*(?:chapter|chap|ch\.?|capitolo|cap\.?|episode|ep\.?)\s*[-–—:#.]?\s*\d.*$", "", s, flags=re.I)
+    s = re.sub(r"\s*[-–—|•]\s*(?:comix(?:\.(?:to|li))?|asura\s*scans?|asura\s*comic|mangaunion)\b.*$", "", s, flags=re.I)
+    # Titoli di pagina tipo "Nano Machine Chapter 342 Read Online" (senza separatore)
+    s = re.sub(r"\s+(?:chapter|chap|ch\.?|capitolo|cap\.?|episode|ep\.?)\s*\d[\d.]*\b.*$", "", s, flags=re.I)
+    s = re.sub(r"\s+read\s+online\s*$", "", s, flags=re.I)
     s = re.sub(r"[^\w\s]", " ", s, flags=re.UNICODE)
     s = re.sub(r"\s+", " ", s).strip().lower()
+    return s
+
+
+def series_base_slug(slug: str) -> str:
+    """Slug stabile di una serie: senza hash finali (AsuraScans) e senza suffissi capitolo finiti nello slug."""
+    s = urllib.parse.unquote(str(slug or "")).strip().lower()
+    s = re.sub(r"-read-online$", "", s)
+    s = re.sub(r"-(?:chapter|chap|ch|capitolo|cap|episode|ep)-\d[\d-]*$", "", s)
+    s = re.sub(r"-(?=[a-f]*\d)[0-9a-f]{6,10}$", "", s)
     return s
 
 
@@ -210,7 +239,7 @@ def load_manga_sites_registry(cfg: Optional[Dict[str, Any]] = None) -> List[Dict
 
 def parse_manga_url(url: str, sites: Optional[List[Dict[str, Any]]] = None, page_title: str = "") -> Dict[str, Any]:
     """Analizza un URL di un sito manga restituendo site_id, series_slug, chapter_text, chapter_num e is_chapter."""
-    clean_url = str(url or "").strip()
+    clean_url = normalize_manga_url(url)
     parsed = urllib.parse.urlsplit(clean_url)
     host = (parsed.hostname or "").lower()
     path = parsed.path or "/"
@@ -263,6 +292,16 @@ def parse_manga_url(url: str, sites: Optional[List[Dict[str, Any]]] = None, page
             chapter_text, chapter_num = parse_chapter_number(m_gc.group(1))
             is_chapter = bool(chapter_text)
 
+    # Siti generici/custom: lo slug è il segmento che precede il capitolo (/<slug>/chapter-X o /<slug>-chapter-X)
+    prefix_path = ""
+    if not series_slug:
+        m_fb = re.search(
+            r"^(.*/([^/]+?))(?:/|[-_])(?:chapter|capitolo|chap|cap|ch|episode|ep)[-_./]?\d[^/]*/?$", path, flags=re.I
+        )
+        if m_fb and m_fb.group(2).lower() not in ("manga", "series", "title", "comic", "comics", "read", "webtoon"):
+            series_slug = m_fb.group(2)
+            prefix_path = m_fb.group(1)
+
     if not series_slug and page_title:
         norm = normalize_manga_title(page_title)
         if norm:
@@ -270,11 +309,15 @@ def parse_manga_url(url: str, sites: Optional[List[Dict[str, Any]]] = None, page
 
     series_title = slug_to_title(series_slug) if series_slug else (normalize_manga_title(page_title).title() or "Manga")
     base_origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else ""
-    series_url = f"{base_origin}/series/{series_slug}" if (base_origin and series_slug and site_id == "asurascans") else (
+    asura_seg = "comics" if re.match(r"^/comics?/", path, flags=re.I) else "series"
+    series_url = f"{base_origin}/{asura_seg}/{series_slug}" if (base_origin and series_slug and site_id == "asurascans") else (
         f"{base_origin}/title/{series_slug}" if (base_origin and series_slug and site_id == "comix") else (
             f"{base_origin}/manga/{series_slug}" if (base_origin and series_slug) else clean_url
         )
     )
+
+    if prefix_path and base_origin:
+        series_url = base_origin + prefix_path
 
     return {
         "site_id": site_id,
@@ -302,7 +345,7 @@ def build_injected_tracker_script(
     """Script JS iniettato nel reader browser:
     - Supporta scroll verticale, pagina singola e fallback scroll_ratio.
     - Estrae automaticamente la copertina (og:image / twitter:image / img cover) e la invia al backend.
-    - Invia un evento 'open' dopo 1.2s cosi l'ultimo capitolo aperto si aggiorna subito.
+    - Invia 'open' subito e dopo 1s cosi l'ultimo capitolo aperto si aggiorna subito.
     - Su AsuraScans 404 ('Lost in the Void') reindirizza automaticamente alla ricerca della serie."""
     hosts_json = json.dumps([str(h).lower() for h in (allowed_hosts or [])])
     sels_json = json.dumps(img_selectors or ["main img", ".reading-content img", ".chapter-images img", "img"])
@@ -344,6 +387,7 @@ def build_injected_tracker_script(
   }} catch (e) {{}}
 
   var lastUrl = location.href;
+  var lastEmitted = null;
   var dwellSec = 0;
   var maxRatio = 0;
   var currentRatio = 0;
@@ -541,13 +585,14 @@ def build_injected_tracker_script(
     if (resumeAttempts >= 12) resumedDone = true;
   }}
 
-  function emitEvent(reason, overrideUrl) {{
-    updateReadingState();
-    var scRatio = computeScrollRatio();
+  function emitEvent(reason, overrideUrl, bare) {{
+    // bare: DOM non ancora aggiornato/ripreso, invia solo l'indirizzo senza posizione
+    if (!bare) updateReadingState();
+    var scRatio = bare ? 0 : computeScrollRatio();
     var payload = {{
       url: overrideUrl || location.href,
       title: document.title || '',
-      cover_url: extractCoverUrl(),
+      cover_url: bare ? '' : extractCoverUrl(),
       img_index: currentImgIndex,
       total_imgs: totalImgs,
       page_num: currentPageNum,
@@ -558,6 +603,12 @@ def build_injected_tracker_script(
       dwell_sec: dwellSec,
       reason: reason || 'tick'
     }};
+    if (!overrideUrl) lastEmitted = payload;
+    sendPayload(payload);
+    return payload;
+  }}
+
+  function sendPayload(payload) {{
     try {{
       if (window.__scenaMangaBridge && typeof window.__scenaMangaBridge.reportProgress === 'function') {{
         window.__scenaMangaBridge.reportProgress(JSON.stringify(payload));
@@ -565,10 +616,10 @@ def build_injected_tracker_script(
         window.ScenaMangaAndroid.reportProgress(JSON.stringify(payload));
       }}
     }} catch (e) {{}}
-    return payload;
   }}
 
   window.__scenaMangaFlush = function(reason) {{
+    syncUrl();
     return emitEvent(reason || 'close');
   }};
 
@@ -601,7 +652,8 @@ def build_injected_tracker_script(
   }}
 
   setupObserver();
-  setTimeout(function() {{ emitEvent('open'); }}, 1200);
+  emitEvent('open', null, true);
+  setTimeout(function() {{ emitEvent('open'); }}, 1000);
 
   try {{
     var mo = new MutationObserver(function() {{
@@ -610,32 +662,79 @@ def build_injected_tracker_script(
     if (document.body) mo.observe(document.body, {{ childList: true, subtree: true }});
   }} catch (e) {{}}
 
-  setInterval(function() {{
-    if (location.href !== lastUrl) {{
-      var prevUrl = lastUrl;
-      emitEvent('nav', prevUrl);
-      lastUrl = location.href;
-      dwellSec = 0;
-      maxRatio = 0;
-      currentRatio = 0;
-      currentImgIndex = 0;
-      currentPageNum = 1;
-      totalPages = 0;
-      seenSingleSrcs = [];
-      lastSingleSrc = '';
-      resumedDone = false;
-      resumeAttempts = 0;
-      setupObserver();
-      emitEvent('open');
-      setTimeout(function() {{ emitEvent('open'); }}, 1000);
-      return;
+  function pageKey(u) {{
+    var h = u.indexOf('#') >= 0 ? u.slice(u.indexOf('#')) : '';
+    var base = u.split('#')[0].split('?')[0].replace(/\/+$/, '');
+    var q = (u.split('#')[0].split('?')[1] || '').replace(/(^|&)(page|p|pag)=\d+/gi, '');
+    return base + '?' + q + (/^#[\/!]/.test(h) ? h : '');
+  }}
+
+  var openTimer = null;
+  function syncUrl() {{
+    if (location.href === lastUrl) return;
+    var prevUrl = lastUrl;
+    lastUrl = location.href;
+    if (pageKey(prevUrl) === pageKey(lastUrl)) return;
+    // Stato del capitolo che stai lasciando (salvato prima del cambio pagina, non letto dal DOM nuovo)
+    if (lastEmitted && pageKey(lastEmitted.url) === pageKey(prevUrl)) {{
+      var navPayload = JSON.parse(JSON.stringify(lastEmitted));
+      navPayload.reason = 'nav';
+      navPayload.dwell_sec = dwellSec;
+      sendPayload(navPayload);
     }}
-    if (!document.hidden) {{
+    dwellSec = 0;
+    maxRatio = 0;
+    currentRatio = 0;
+    currentImgIndex = 0;
+    totalImgs = 0;
+    currentPageNum = 1;
+    totalPages = 0;
+    seenSingleSrcs = [];
+    lastSingleSrc = '';
+    RESUME_IMG_INDEX = 0;
+    RESUME_PAGE_NUM = 0;
+    RESUME_SCROLL_RATIO = 0;
+    resumedDone = true;
+    if (observer) {{ try {{ observer.disconnect(); }} catch (e) {{}} }}
+    emitEvent('open', null, true);
+    clearTimeout(openTimer);
+    openTimer = setTimeout(function() {{ setupObserver(); emitEvent('open'); }}, 1000);
+  }}
+  window.__scenaMangaSyncUrl = syncUrl;
+
+  ['pushState', 'replaceState'].forEach(function(name) {{
+    try {{
+      var orig = history[name];
+      history[name] = function() {{
+        var res = orig.apply(this, arguments);
+        setTimeout(syncUrl, 0);
+        return res;
+      }};
+    }} catch (e) {{}}
+  }});
+  window.addEventListener('popstate', syncUrl);
+  window.addEventListener('hashchange', syncUrl);
+
+  var lastTickAt = Date.now();
+  var sentPos = '';
+  var seenPos = '';
+  setInterval(function() {{
+    syncUrl();
+    if (document.hidden) {{ lastTickAt = Date.now(); return; }}
+    var pos = currentPageNum + ':' + currentImgIndex;
+    var moved = pos !== sentPos && pos === seenPos;
+    seenPos = pos;
+    var due = Date.now() - lastTickAt >= 2000;
+    if (due) {{
+      lastTickAt = Date.now();
       dwellSec += 2;
       if (!resumedDone || totalImgs === 0 || readingMode === 'paged') setupObserver();
-      if (dwellSec % 4 === 0) emitEvent('tick');
     }}
-  }}, 2000);
+    if (due || moved) {{
+      var p = emitEvent('tick');
+      sentPos = p.page_num + ':' + p.img_index;
+    }}
+  }}, 500);
 
   window.addEventListener('pagehide', function() {{ emitEvent('unload'); }});
   window.addEventListener('beforeunload', function() {{ emitEvent('unload'); }});
@@ -1092,10 +1191,40 @@ class MangaService:
                 base["chapter_bookmarks"].pop(bm_id, None)
                 migrated = True
 
+        # Migrazione dominio: comix.li era registrato come sito generico "comix_li" -> ora sito "comix"
+        for ss_id in list(base["site_series"].keys()):
+            ss = base["site_series"].get(ss_id)
+            if isinstance(ss, dict) and str(ss.get("site_id") or "") == "comix_li":
+                new_id = "comix:" + ss_id.split(":", 1)[1] if ":" in ss_id else ss_id
+                base["site_series"].pop(ss_id, None)
+                if new_id not in base["site_series"]:
+                    ss["id"] = new_id
+                    ss["site_id"] = "comix"
+                    if ss.get("slug"):
+                        ss["url"] = "https://comix.li/title/" + str(ss["slug"])
+                    base["site_series"][new_id] = ss
+                migrated = True
+        for bm in base["chapter_bookmarks"].values():
+            if isinstance(bm, dict) and str(bm.get("site_id") or "") == "comix_li":
+                bm["site_id"] = "comix"
+                bm["site_name"] = "Comix"
+                migrated = True
+
         _clean_prefix_title_rx = re.compile(r"^(?=[a-z0-9]*\d)[a-z0-9]{4,7}\s+(?=[a-z])", re.I)
         for _srec in base["series"].values():
             if isinstance(_srec, dict) and isinstance(_srec.get("title"), str):
                 _nt = _clean_prefix_title_rx.sub("", _srec["title"]).strip()
+                if _nt and _nt != _srec["title"]:
+                    _srec["title"] = _nt
+                    migrated = True
+        # Pulizia titoli presi dalla pagina tipo "Nano Machine Chapter 342 Read Online" -> "Nano Machine"
+        _chapter_suffix_rx = re.compile(
+            r"\s+(?:chapter|chap|ch\.?|capitolo|cap\.?|episode|ep\.?)\s*\d[\d.]*(?:\s+read\s+online)?\s*$", re.I
+        )
+        _site_suffix_rx = re.compile(r"\s*[|•]\s*(?:asura\s*scans?|asura\s*comic|comix(?:\.(?:to|li))?|mangaunion)\s*$", re.I)
+        for _srec in base["series"].values():
+            if isinstance(_srec, dict) and isinstance(_srec.get("title"), str):
+                _nt = _chapter_suffix_rx.sub("", _site_suffix_rx.sub("", _srec["title"])).strip()
                 if _nt and _nt != _srec["title"]:
                     _srec["title"] = _nt
                     migrated = True
@@ -1113,6 +1242,61 @@ class MangaService:
         tmp.write_text(json.dumps(self._store, indent=2, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, self._store_path)
 
+    def _is_tracked_locked(self, sid: str) -> bool:
+        lib = self._store["library"].get(sid)
+        return bool(isinstance(lib, dict) and not lib.get("deleted_at") and lib.get("tracked", True))
+
+    def _find_tracked_series_locked(self, parsed: Dict[str, Any], cur_sid: str, sites: Optional[List[Dict[str, Any]]] = None) -> str:
+        """Se il capitolo aperto è finito su una serie NON seguita, cerca la serie seguita corrispondente
+        (stesso sito + stesso slug base, oppure stesso titolo normalizzato). Restituisce '' se non c'è."""
+        site_id = str(parsed.get("site_id") or "")
+        def _compact(x: str) -> str:
+            return re.sub(r"[\W_]+", "", str(x or "").lower())
+
+        base = _compact(series_base_slug(str(parsed.get("series_slug") or "")))
+        titles = {
+            _compact(t) for t in (
+                normalize_manga_title(str(parsed.get("series_title") or "")),
+                normalize_manga_title(str((self._store["series"].get(cur_sid) or {}).get("title") or "")),
+            ) if t
+        }
+        if base:
+            for ss in self._store["site_series"].values():
+                if not isinstance(ss, dict):
+                    continue
+                cand = str(ss.get("series_id") or "")
+                if cand and cand != cur_sid and ss.get("site_id") == site_id and self._is_tracked_locked(cand):
+                    if _compact(series_base_slug(str(ss.get("slug") or ""))) == base:
+                        return cand
+        # Confronto con gli indirizzi già letti della serie seguita (ultimo capitolo, progresso, pagina serie):
+        # funziona anche se il collegamento sito->serie è stato spostato (es. sync o collegamento AniList)
+        if base:
+            for cand, lib in self._store["library"].items():
+                if cand == cur_sid or not self._is_tracked_locked(cand):
+                    continue
+                urls = [
+                    str((self._store["progress"].get(cand) or {}).get("url") or ""),
+                    str((self._store.get("last_read", {}).get(cand) or {}).get("url") or ""),
+                ] + [
+                    str(ss.get("url") or "") for ss in self._store["site_series"].values()
+                    if isinstance(ss, dict) and ss.get("series_id") == cand
+                ]
+                for u in urls:
+                    if not u:
+                        continue
+                    try:
+                        pu = parse_manga_url(u, sites=sites)
+                    except Exception:
+                        continue
+                    if pu.get("site_id") == site_id and _compact(series_base_slug(str(pu.get("series_slug") or ""))) == base:
+                        return cand
+        if titles:
+            for cand, srec in self._store["series"].items():
+                if cand != cur_sid and self._is_tracked_locked(cand) and isinstance(srec, dict):
+                    if _compact(normalize_manga_title(str(srec.get("title") or ""))) in titles:
+                        return cand
+        return ""
+
     def _ensure_site_and_canonical_series_locked(self, parsed: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         site_id = parsed["site_id"]
         slug = parsed["series_slug"] or "unknown"
@@ -1121,28 +1305,32 @@ class MangaService:
 
         ss = self._store["site_series"].get(ss_id)
 
-        # Per AsuraScans (hash rotante tipo -a1b2c3d4): se lo slug esatto non c'e, cerca per base-slug sullo stesso sito
-        if not isinstance(ss, dict) and site_id == "asurascans":
-            base_slug = re.sub(r"-[0-9a-f]{6,10}$", "", slug, flags=re.I)
-            if base_slug:
-                for old_k, old_ss in list(self._store["site_series"].items()):
-                    if isinstance(old_ss, dict) and old_ss.get("site_id") == "asurascans":
-                        old_base = re.sub(r"-[0-9a-f]{6,10}$", "", str(old_ss.get("slug") or ""), flags=re.I)
-                        if old_base == base_slug:
-                            old_ss["slug"] = slug
-                            old_ss["url"] = parsed["series_url"]
-                            old_ss["updated_at"] = now_iso
-                            ss = old_ss
-                            break
+        # Stessa serie sullo stesso sito (slug base uguale, es. hash rotante AsuraScans): riusa la voce esistente
+        if not isinstance(ss, dict) and slug != "unknown":
+            base_slug = series_base_slug(slug)
+            matches = [
+                old for old in self._store["site_series"].values()
+                if isinstance(old, dict) and old.get("site_id") == site_id
+                and series_base_slug(str(old.get("slug") or "")) == base_slug
+            ]
+            if base_slug and matches:
+                matches.sort(key=lambda o: 0 if self._is_tracked_locked(str(o.get("series_id") or "")) else 1)
+                ss = matches[0]
+                ss["slug"] = slug
+                ss["url"] = parsed["series_url"]
+                ss["updated_at"] = now_iso
 
         if not isinstance(ss, dict):
             norm_t = normalize_manga_title(parsed["series_title"])
             existing_sid = ""
             if norm_t:
-                for sid, srec in self._store["series"].items():
-                    if normalize_manga_title(srec.get("title") or "") == norm_t:
-                        existing_sid = sid
-                        break
+                # Preferisci una serie seguita con lo stesso titolo rispetto a una vecchia rimossa
+                same_title = [
+                    sid for sid, srec in self._store["series"].items()
+                    if normalize_manga_title(srec.get("title") or "") == norm_t
+                ]
+                tracked_same = [sid for sid in same_title if self._is_tracked_locked(sid)]
+                existing_sid = (tracked_same or same_title or [""])[0]
             series_id = existing_sid or f"local:{hashlib.sha1((norm_t or ss_id).encode('utf-8')).hexdigest()[:14]}"
             if series_id not in self._store["series"]:
                 self._store["series"][series_id] = {
@@ -1251,7 +1439,11 @@ class MangaService:
 
                 if unread_list:
                     has_new = True
-                    unread_cnt = len(unread_list)
+                    # I capitoli rilevati possono essere pochi (es. solo l'ultimo): il conteggio reale è il divario fino all'ultimo uscito
+                    gap_cnt = 0
+                    if latest_num > 0 and (base_read < 0 or latest_num > base_read):
+                        gap_cnt = int(latest_num) - int(max(0.0, base_read))
+                    unread_cnt = max(len(unread_list), gap_cnt)
                     next_unread_text = unread_list[0][1]
                     next_unread_url = unread_list[0][2]
                 elif latest_num > 0 and (base_read < 0 or latest_num > base_read):
@@ -1356,11 +1548,12 @@ class MangaService:
         }
 
     def get_resume_position(self, url: str) -> Dict[str, Any]:
-        clean_url = str(url or "").strip()
+        raw_url = str(url or "").strip()
+        clean_url = normalize_manga_url(raw_url)
         parsed = parse_manga_url(clean_url)
         with self._lock:
             # 1) Controlla resume_points esatti (funziona anche a meta capitolo prima di raggiungere l'85%!)
-            rp = self._store.get("resume_points", {}).get(clean_url)
+            rp = self._store.get("resume_points", {}).get(clean_url) or self._store.get("resume_points", {}).get(raw_url)
             if isinstance(rp, dict):
                 return {
                     "ok": True,
@@ -1378,8 +1571,9 @@ class MangaService:
                 prog = self._store["progress"].get(str(ss.get("series_id") or ""))
                 if isinstance(prog, dict):
                     ch_pos = prog.get("chapter_positions") if isinstance(prog.get("chapter_positions"), dict) else {}
-                    if clean_url in ch_pos:
-                        raw_p = ch_pos[clean_url]
+                    pos_key = clean_url if clean_url in ch_pos else raw_url
+                    if pos_key in ch_pos:
+                        raw_p = ch_pos[pos_key]
                         if isinstance(raw_p, dict):
                             return {
                                 "ok": True,
@@ -1391,7 +1585,7 @@ class MangaService:
                                 "source": "progress",
                             }
                         return {"ok": True, "img_index": int(raw_p or 0), "scroll_ratio": 0.0, "page_num": 0, "total_pages": 0, "reading_mode": "", "source": "progress"}
-                    if prog.get("url") == clean_url:
+                    if _same_url(prog.get("url"), clean_url):
                         return {
                             "ok": True,
                             "img_index": int(prog.get("img_index") or 0),
@@ -1403,7 +1597,7 @@ class MangaService:
                         }
             # 3) Controlla segnalibri capitoli
             for b in self._store["chapter_bookmarks"].values():
-                if isinstance(b, dict) and not b.get("deleted_at") and b.get("url") == clean_url:
+                if isinstance(b, dict) and not b.get("deleted_at") and _same_url(b.get("url"), clean_url):
                     return {
                         "ok": True,
                         "img_index": int(b.get("img_index") or 0),
@@ -1415,7 +1609,7 @@ class MangaService:
                     }
             # 4) Controlla cronologia
             for h in self._store["history"]:
-                if isinstance(h, dict) and h.get("url") == clean_url:
+                if isinstance(h, dict) and _same_url(h.get("url"), clean_url):
                     return {
                         "ok": True,
                         "img_index": int(h.get("img_index") or 0),
@@ -1492,10 +1686,21 @@ class MangaService:
                 ser["cover_url"] = clean_cover
                 ser["updated_at"] = now_iso
 
+            if not self._is_tracked_locked(sid) and parsed["is_chapter"]:
+                tracked_sid = self._find_tracked_series_locked(parsed, sid, sites)
+                if tracked_sid:
+                    # Ricollega l'indirizzo del sito alla serie che stai seguendo
+                    ss["series_id"] = tracked_sid
+                    ss["updated_at"] = now_iso
+                    sid = tracked_sid
+                    ser = self._store["series"][sid]
             lib = self._store["library"].get(sid)
             is_tracked = bool(isinstance(lib, dict) and not lib.get("deleted_at") and lib.get("tracked", True))
 
-            if manga_history_enabled and clean_dwell >= hist_delay:
+            # In cronologia anche il capitolo su cui chiudi il reader, anche se ci resti pochi secondi
+            if manga_history_enabled and (
+                clean_dwell >= hist_delay or (parsed["is_chapter"] and clean_reason in ("close", "unload"))
+            ):
                 entry = {
                     "url": parsed["url"],
                     "site_id": parsed["site_id"],
@@ -1513,14 +1718,21 @@ class MangaService:
                     "ratio": round(clean_ratio, 4),
                     "visited_at": now_iso,
                 }
-                self._store["history"] = [h for h in self._store["history"] if h.get("url") != parsed["url"]]
+                self._store["history"] = [h for h in self._store["history"] if not _same_url(h.get("url"), parsed["url"])]
                 self._store["history"].insert(0, entry)
                 self._store["history"] = self._store["history"][:_HISTORY_MAX_ITEMS]
                 history_recorded = True
 
             if parsed["is_chapter"]:
                 rp_map = self._store.setdefault("resume_points", {})
-                rp_map[parsed["url"]] = {
+                # Un 'open'/'close' senza posizione non deve azzerare il punto di ripresa già salvato
+                old_rp = rp_map.get(parsed["url"])
+                keep_rp = bool(
+                    is_open_or_exit and clean_img_idx == 0 and clean_scroll <= 0.0 and clean_page_num <= 1
+                    and isinstance(old_rp, dict)
+                    and (old_rp.get("img_index") or old_rp.get("scroll_ratio") or int(old_rp.get("page_num") or 0) > 1)
+                )
+                new_rp = {
                     "url": parsed["url"],
                     "series_id": sid,
                     "site_id": parsed["site_id"],
@@ -1535,27 +1747,34 @@ class MangaService:
                     "ratio": round(clean_ratio, 4),
                     "updated_at": now_iso,
                 }
+                rp_map[parsed["url"]] = old_rp if keep_rp else new_rp
                 if len(rp_map) > 500:
                     oldest = sorted(rp_map.items(), key=lambda kv: str((kv[1] or {}).get("updated_at") or ""))[:100]
                     for k_old, _ in oldest:
                         rp_map.pop(k_old, None)
 
                 last_r_map = self._store.setdefault("last_read", {})
-                last_r_map[sid] = {
-                    "url": parsed["url"],
-                    "site_id": parsed["site_id"],
-                    "site_name": parsed["site_name"],
-                    "chapter_text": parsed["chapter_text"],
-                    "chapter_num": parsed["chapter_num"],
-                    "img_index": clean_img_idx,
-                    "total_imgs": clean_total_imgs,
-                    "scroll_ratio": round(clean_scroll, 4),
-                    "page_num": clean_page_num,
-                    "total_pages": clean_total_pages,
-                    "reading_mode": clean_mode,
-                    "ratio": round(clean_ratio, 4),
-                    "updated_at": now_iso,
-                }
+                # 'nav' riguarda la pagina appena lasciata: non deve sovrascrivere il capitolo aperto adesso
+                prev_last = last_r_map.get(sid)
+                skip_last_read = bool(
+                    clean_reason == "nav" and isinstance(prev_last, dict) and not _same_url(prev_last.get("url"), parsed["url"])
+                )
+                if not skip_last_read:
+                    last_r_map[sid] = {
+                        "url": parsed["url"],
+                        "site_id": parsed["site_id"],
+                        "site_name": parsed["site_name"],
+                        "chapter_text": parsed["chapter_text"],
+                        "chapter_num": parsed["chapter_num"],
+                        "img_index": clean_img_idx,
+                        "total_imgs": clean_total_imgs,
+                        "scroll_ratio": round(clean_scroll, 4),
+                        "page_num": clean_page_num,
+                        "total_pages": clean_total_pages,
+                        "reading_mode": clean_mode,
+                        "ratio": round(clean_ratio, 4),
+                        "updated_at": now_iso,
+                    }
 
                 existing_prog = self._store["progress"].get(sid)
                 if isinstance(existing_prog, dict):
@@ -1567,7 +1786,7 @@ class MangaService:
                 for bm in self._store["chapter_bookmarks"].values():
                     if not isinstance(bm, dict) or bm.get("deleted_at"):
                         continue
-                    if bm.get("url") == parsed["url"]:
+                    if _same_url(bm.get("url"), parsed["url"]):
                         bm["img_index"] = clean_img_idx
                         bm["scroll_ratio"] = round(clean_scroll, 4)
                         bm["page_num"] = clean_page_num
@@ -1667,6 +1886,8 @@ class MangaService:
             "chapter_marked_read": chapter_marked_read,
             "highest_updated": highest_updated,
             "bookmark_updated": bookmark_updated,
+            "series_tracked": is_tracked,
+            "series_title": str(ser.get("title") or ""),
         }
 
     def track_series(
@@ -1689,12 +1910,20 @@ class MangaService:
                 parsed = parse_manga_url(url, page_title=title)
                 parsed_opt = parsed
                 clean_passed = re.sub(r"\s*(?:chapter|cap\.?|capitolo|ch\.?)\s*\d+.*$", "", str(title or ""), flags=re.I)
-                clean_passed = re.sub(r"\s*[-–|•]\s*(?:comix\.to|comix|asura\s*scans?|asura\s*comic|mangaunion).*$", "", clean_passed, flags=re.I).strip()
+                clean_passed = re.sub(r"\s*[-–|•]\s*(?:comix\.(?:to|li)|comix|asura\s*scans?|asura\s*comic|mangaunion).*$", "", clean_passed, flags=re.I).strip()
                 clean_passed = re.sub(r"^(?=[a-z0-9]*\d)[a-z0-9]{4,7}\s+", "", clean_passed, flags=re.I).strip()
                 if clean_passed and not parsed["series_slug"]:
                     parsed["series_title"] = clean_passed
-                _ss, ser = self._ensure_site_and_canonical_series_locked(parsed)
+                    parsed["series_slug"] = re.sub(r"\s+", "-", normalize_manga_title(clean_passed))[:80]
+                sites = load_manga_sites_registry()
+                ss, ser = self._ensure_site_and_canonical_series_locked(parsed)
                 sid = str(ser["id"])
+                if not self._is_tracked_locked(sid):
+                    tracked_sid = self._find_tracked_series_locked(parsed, sid, sites)
+                    if tracked_sid:
+                        ss["series_id"] = tracked_sid
+                        ss["updated_at"] = now_iso
+                        sid = tracked_sid
             else:
                 raise ValueError("Specifica url o series_id")
 
@@ -1741,10 +1970,60 @@ class MangaService:
                 existing["updated_at"] = now_iso
                 existing["deleted_at"] = now_iso
                 self._store["library"][sid] = existing
+                # Smetti anche le eventuali voci doppie della stessa serie create in passato
+                while parsed_opt:
+                    dup = self._find_tracked_series_locked(parsed_opt, sid, sites)
+                    if not dup:
+                        break
+                    self._store["library"][dup].update(tracked=False, updated_at=now_iso, deleted_at=now_iso)
             self._save_store_locked()
 
         self._notify_sync()
         return {"ok": True, "series_id": sid, "tracked": tracked}
+
+    def get_page_status(self, url: str, title: str = "") -> Dict[str, Any]:
+        """Stato (sola lettura) della pagina aperta: serie canonica, seguita, capitolo salvato."""
+        clean_url = normalize_manga_url(url)
+        out: Dict[str, Any] = {"ok": True, "series_id": "", "tracked": False, "bookmarked": False, "bookmark_id": None}
+        if not clean_url.startswith(("http://", "https://")):
+            return out
+        sites = load_manga_sites_registry()
+        parsed = parse_manga_url(clean_url, sites=sites, page_title=title)
+        with self._lock:
+            slug = parsed["series_slug"]
+            base = series_base_slug(slug)
+            cands = [
+                str(ss.get("series_id") or "") for ss in self._store["site_series"].values()
+                if isinstance(ss, dict) and ss.get("site_id") == parsed["site_id"] and base
+                and series_base_slug(str(ss.get("slug") or "")) == base
+            ]
+            exact = self._store["site_series"].get(f"{parsed['site_id']}:{slug}")
+            if isinstance(exact, dict):
+                cands.insert(0, str(exact.get("series_id") or ""))
+            sid = next((c for c in cands if self._is_tracked_locked(c)), "")
+            if not sid and slug:
+                sid = self._find_tracked_series_locked(parsed, cands[0] if cands else "", sites)
+            out["tracked"] = bool(sid)
+            out["series_id"] = sid or (cands[0] if cands else "")
+            for bm_id, bm in self._store["chapter_bookmarks"].items():
+                if isinstance(bm, dict) and not bm.get("deleted_at") and _same_url(bm.get("url"), clean_url):
+                    out["bookmarked"] = True
+                    out["bookmark_id"] = bm_id
+                    break
+        return out
+
+    def remove_bookmark_by_url(self, url: str) -> Dict[str, Any]:
+        now_iso = _utc_iso()
+        removed = ""
+        with self._lock:
+            for bm_id, bm in self._store["chapter_bookmarks"].items():
+                if isinstance(bm, dict) and not bm.get("deleted_at") and _same_url(bm.get("url"), url):
+                    bm["deleted_at"] = now_iso
+                    bm["updated_at"] = now_iso
+                    removed = bm_id
+            if removed:
+                self._save_store_locked()
+        return {"ok": True, "removed": bool(removed), "id": removed}
 
     def save_chapter_bookmark(
         self,
@@ -1760,7 +2039,7 @@ class MangaService:
     ) -> Dict[str, Any]:
         """Salva un capitolo di qualsiasi sito nei segnalibri globali Manga di SCENA,
         ereditando automaticamente la posizione esatta corrente (img_index, scroll_ratio, page_num, reading_mode)."""
-        clean_url = str(url or "").strip()
+        clean_url = normalize_manga_url(url)
         if not clean_url:
             raise ValueError("URL capitolo obbligatorio")
         parsed = parse_manga_url(clean_url, page_title=title)
@@ -1787,7 +2066,7 @@ class MangaService:
                 "site_id": parsed["site_id"],
                 "site_name": parsed["site_name"],
                 "series_id": ser["id"],
-                "series_title": title.strip() or ser["title"],
+                "series_title": ser["title"],
                 "chapter_text": parsed["chapter_text"] or "Capitolo",
                 "chapter_num": parsed["chapter_num"],
                 "img_index": eff_img,
@@ -1795,7 +2074,7 @@ class MangaService:
                 "page_num": eff_page,
                 "total_pages": eff_total_pages,
                 "reading_mode": eff_mode,
-                "title": title.strip() or f"{ser['title']} · Cap. {parsed['chapter_text'] or '?'}",
+                "title": f"{ser['title']} · Cap. {parsed['chapter_text']}" if parsed["chapter_text"] else ser["title"],
                 "created_at": now_iso,
                 "updated_at": now_iso,
                 "deleted_at": None,
@@ -1815,24 +2094,7 @@ class MangaService:
         target = str(url or "").strip()
         with self._lock:
             before = len(self._store.get("history") or [])
-            self._store["history"] = [h for h in (self._store.get("history") or []) if str(h.get("url") or "") != target]
-            removed = len(self._store["history"]) < before
-            if removed:
-                self._save_store_locked()
-        return {"ok": True, "removed": removed, "history": copy.deepcopy(self._store["history"])}
-
-    def clear_history(self) -> Dict[str, Any]:
-        with self._lock:
-            cleared = len(self._store.get("history") or [])
-            self._store["history"] = []
-            self._save_store_locked()
-        return {"ok": True, "cleared": cleared, "history": []}
-
-    def remove_history_item(self, url: str) -> Dict[str, Any]:
-        target = str(url or "").strip()
-        with self._lock:
-            before = len(self._store.get("history") or [])
-            self._store["history"] = [h for h in (self._store.get("history") or []) if str(h.get("url") or "") != target]
+            self._store["history"] = [h for h in (self._store.get("history") or []) if not _same_url(h.get("url"), target)]
             removed = len(self._store["history"]) < before
             if removed:
                 self._save_store_locked()
@@ -2217,6 +2479,104 @@ class MangaService:
         if src != "mangaunion":
             raise ValueError(f"Sorgente feed non supportata: {src}")
         return self.check_new_chapters(scope="it", mangaunion_html=str(html or ""))
+
+    def set_series_progress(self, series_id: str, chapter: Any) -> Dict[str, Any]:
+        """Imposta a mano il capitolo a cui sei arrivato (anche all'indietro). Aggiorna progresso e ultimo letto."""
+        sid = str(series_id or "").strip()
+        if not sid:
+            raise ValueError("series_id obbligatorio")
+        ch_text, ch_num = normalize_chapter_key(chapter)
+        if ch_num < 0:
+            raise ValueError("Numero di capitolo non valido")
+        now_iso = _utc_iso()
+        cfg = load_local_config()
+        sites = load_manga_sites_registry(cfg)
+        with self._lock:
+            lib = self._store["library"].get(sid)
+            if not isinstance(lib, dict) or lib.get("deleted_at"):
+                raise ValueError("Serie non trovata in libreria")
+            prev_raw = self._store["progress"].get(sid)
+            prev = prev_raw if isinstance(prev_raw, dict) else {}
+            last_r = self._store.setdefault("last_read", {}).get(sid)
+            last_r = last_r if isinstance(last_r, dict) else {}
+            rel = self._store.setdefault("release_checks", {}).get(sid)
+            rel = rel if isinstance(rel, dict) else {}
+
+            # Indirizzo del capitolo scelto: dai capitoli rilevati, dalla cronologia o dai punti di ripresa
+            target_url = ""
+            det = rel.get("detected_chapters") if isinstance(rel.get("detected_chapters"), dict) else {}
+            for _ck, ci in det.items():
+                if isinstance(ci, dict) and float(ci.get("chapter_num", -1.0)) == ch_num and ci.get("url"):
+                    cand = str(ci["url"])
+                    if "mangaupdates." not in cand:
+                        target_url = cand
+                        break
+            if not target_url:
+                pool = [h.get("url") for h in self._store.get("history", []) if isinstance(h, dict) and h.get("series_id") == sid]
+                pool += [
+                    rp.get("url")
+                    for rp in self._store.get("resume_points", {}).values()
+                    if isinstance(rp, dict) and rp.get("series_id") == sid
+                ]
+                for u in pool:
+                    if not u:
+                        continue
+                    pu = parse_manga_url(str(u), sites=sites)
+                    if pu.get("is_chapter") and float(pu.get("chapter_num", -1.0)) == ch_num:
+                        target_url = str(u)
+                        break
+            keep_url = str(prev.get("url") or last_r.get("url") or "")
+            same_ch = float(prev.get("chapter_num", -1.0)) == ch_num
+            new_url = target_url or (keep_url if same_ch else "")
+            if not new_url:
+                ss_url = next(
+                    (
+                        str(ss.get("url") or "")
+                        for ss in self._store["site_series"].values()
+                        if isinstance(ss, dict) and ss.get("series_id") == sid and ss.get("url")
+                    ),
+                    "",
+                )
+                new_url = ss_url or keep_url
+
+            new_site_id = str(prev.get("site_id") or "")
+            if new_url:
+                try:
+                    pu2 = parse_manga_url(new_url, sites=sites)
+                    new_site_id = str(pu2.get("site_id") or new_site_id)
+                except Exception:
+                    pass
+
+            self._store["progress"][sid] = {
+                **prev,
+                "series_id": sid,
+                "site_id": new_site_id,
+                "url": new_url,
+                "chapter_text": ch_text,
+                "chapter_num": ch_num,
+                "img_index": int(prev.get("img_index") or 0) if same_ch else 0,
+                "ratio": float(prev.get("ratio") or 0.0) if same_ch else 1.0,
+                "read_at": now_iso,
+                "updated_at": now_iso,
+                "deleted_at": None,
+            }
+            last_same = float(last_r.get("chapter_num", -1.0)) == ch_num
+            self._store["last_read"][sid] = {
+                **last_r,
+                "url": new_url,
+                "chapter_text": ch_text,
+                "chapter_num": ch_num,
+                "img_index": int(last_r.get("img_index") or 0) if last_same else 0,
+                "updated_at": now_iso,
+            }
+            latest_num = float(rel.get("latest_chapter_num") or -1.0)
+            if rel and latest_num >= 0 and ch_num >= latest_num:
+                rel["last_notified_num"] = latest_num
+                rel["check_state"] = "up_to_date"
+                self._store["release_checks"][sid] = rel
+            self._save_store_locked()
+        self._notify_sync()
+        return {"ok": True, "series_id": sid, "chapter_text": ch_text, "overview": self.get_overview()}
 
     def mark_series_as_read(self, series_id: str) -> Dict[str, Any]:
         """Segna tutti i capitoli rilevati come letti portando progress/last_read a max(esistente, latest_num)."""

@@ -3,16 +3,18 @@
   "sites": [
     {
       "id": "comix",
-      "domain": "comix.to",
-      "name": "Comix.to",
-      "base_url": "https://comix.to",
+      "domain": "comix.li",
+      "name": "Comix",
+      "base_url": "https://comix.li",
       "hosts": [
+        "comix.li",
+        "www.comix.li",
         "comix.to",
         "www.comix.to"
       ],
       "description": "Catalogo manga, manhwa e manhua ad alta velocità con reader verticale.",
       "series_url_regex": "/(?:title|manga|comic|series)/([^/?#]+)",
-      "chapter_url_regex": "/(?:title|manga|comic|series)/([^/?#]+)/(?:[^/?#]*?(?:ch(?:apter)?[-_.]?))(\\d+(?:[.-]\\d+)?|extra|special|prologue)",
+      "chapter_url_regex": "/(?:title|manga|comic|series)/([^/?#]+)/(?:[^/?#]*?(?:ch(?:apter)?[-_.]?))?(\\d+(?:[.-]\\d+)?|extra|special|prologue)",
       "reader_img_selectors": [
         "main img",
         ".reader img",
@@ -45,8 +47,8 @@
         "www.asuracomic.net"
       ],
       "description": "Manhwa e webtoon action/fantasy tradotti da Asura Scans.",
-      "series_url_regex": "/series/([^/?#]+)",
-      "chapter_url_regex": "/series/([^/?#]+)/chapter/(\\d+(?:[.-]\\d+)?|extra|special|prologue)",
+      "series_url_regex": "/(?:series|comics?)/([^/?#]+)",
+      "chapter_url_regex": "/(?:series|comics?)/([^/?#]+)/chapter/(\\d+(?:[.-]\\d+)?|extra|special|prologue)",
       "reader_img_selectors": [
         "img[alt*='chapter' i]",
         "div.w-full img",
@@ -76,7 +78,7 @@
       ],
       "description": "Manga, manhwa e manhua multi-genere con capitoli aggiornati.",
       "series_url_regex": "/(?:manga|series|comic)/([^/?#]+)",
-      "chapter_url_regex": "/(?:manga|series|comic)/([^/?#]+)/(?:chapter[-_.]?|capitolo[-_.]?|cap[-_.]?|ch[-_.]?)?(\\d+(?:[.-]\\d+)?|extra|special|prologue)",
+      "chapter_url_regex": "/(?:manga|series|comic)/([^/?#]+)/(?:(?:chapter|capitolo|cap|ch)[-_.]?)?(\\d+(?:[.-]\\d+)?|extra|special|prologue)(?:/|$)",
       "reader_img_selectors": [
         ".reading-content img",
         ".chapter-content img",

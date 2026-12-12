@@ -565,6 +565,26 @@ class BookmarkManager:
             lg = str(extra.get("twitch_login") or it.get("media_id") or it.get("slug") or "").strip().lower()
             info = self._lookup_twitch_cache(uid, lg)
 
+            # [scena-fix] avatar persistente: la foto profilo non scade come lo stato live.
+            # Va mostrata anche se lo stato è pending/stale e viene salvata nel bookmark (extra)
+            # così resta disponibile per gli streamer offline anche quando Twitch non risponde.
+            _av = str(info.get("avatar_url") or "").strip() if isinstance(info, dict) else ""
+            if not _av:
+                _av = str(extra.get("twitch_avatar_url") or "").strip()
+            if _av:
+                it["twitch_avatar_url"] = _av
+                if extra.get("twitch_avatar_url") != _av:
+                    extra["twitch_avatar_url"] = _av
+                    it["extra"] = extra
+                    if it.get("id"):
+                        with self._lock:
+                            _stored = self._items.get(str(it["id"]))
+                            if isinstance(_stored, dict):
+                                _st_extra = dict(_stored.get("extra")) if isinstance(_stored.get("extra"), dict) else {}
+                                _st_extra["twitch_avatar_url"] = _av
+                                _stored["extra"] = _st_extra
+                        persist_needed = True
+
             if not isinstance(info, dict):
                 it["twitch_status_pending"] = True
                 it["twitch_status_stale"] = bool(fetch_failed)

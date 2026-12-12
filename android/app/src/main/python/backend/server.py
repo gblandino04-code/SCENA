@@ -279,6 +279,191 @@ def _enrich_sc_title_detail(sc_client: Any, title_id: int, slug: str, res: Dict[
     return res
 
 
+_TW_COVER_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_TW_COVER_LOCK = threading.Lock()
+_TW_COVER_TTL_SEC = 120.0
+_TW_PUBLIC_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
+_TW_PLACEHOLDER_RE = re.compile(r"404_preview|404_processing|/_404/|ttv-static/404", re.I)
+
+
+def _tw_valid_img(url: Any) -> str:
+    """Scarta le immagini segnaposto di Twitch (riquadro grigio con la telecamera, VOD in elaborazione)."""
+    u = str(url or "").strip()
+    if not u.startswith(("http://", "https://")):
+        return ""
+    if _TW_PLACEHOLDER_RE.search(u):
+        return ""
+    return u
+
+
+def _tw_gql_call(adapter: Any, query: str) -> Dict[str, Any]:
+    gql_fn = getattr(adapter, "_gql", None) if adapter is not None else None
+    if callable(gql_fn):
+        try:
+            res = gql_fn(query, use_auth=False)
+        except TypeError:
+            res = gql_fn(query)
+        return res if isinstance(res, dict) else {}
+    resp = requests.post(
+        "https://gql.twitch.tv/gql",
+        json={"query": query},
+        headers={"Client-Id": _TW_PUBLIC_CLIENT_ID},
+        timeout=8,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    return data if isinstance(data, dict) else {}
+
+
+def _twitch_covers_lookup(adapter: Any, raw_items: Any) -> Dict[str, Any]:
+    """Copertine aggiornate per le card Twitch della Home e avatar dei canali per i Bookmark.
+
+    Per ogni voce {key, login, vod_id}:
+      1. VOD noto con miniatura reale (personalizzata dal creator o automatica);
+      2. canale in live → anteprima attuale (con cache-buster a 5 minuti);
+      3. canale offline → miniatura dell'ultima trasmissione (il VOD della live appena finita);
+      4. immagine offline del canale.
+    Restituisce sempre anche avatar_url, così il frontend può mostrare la foto profilo
+    al posto del riquadro grigio generico o delle iniziali.
+    """
+    items: List[Dict[str, str]] = []
+    for raw in (raw_items or [])[:40]:
+        if not isinstance(raw, dict):
+            continue
+        key = str(raw.get("key") or "").strip()
+        login = re.sub(r"[^a-z0-9_]", "", str(raw.get("login") or "").strip().lower())
+        vod_id = re.sub(r"[^0-9]", "", str(raw.get("vod_id") or ""))
+        if not key or (not login and not vod_id):
+            continue
+        items.append({"key": key, "login": login, "vod_id": vod_id})
+    if not items:
+        return {"ok": True, "covers": {}}
+
+    now = time.time()
+    bucket = int(now // 300)
+    logins = sorted({it["login"] for it in items if it["login"]})
+    vod_ids = sorted({it["vod_id"] for it in items if it["vod_id"]})
+
+    user_info: Dict[str, Dict[str, Any]] = {}
+    vod_info: Dict[str, Dict[str, Any]] = {}
+    missing_users: List[str] = []
+    missing_vods: List[str] = []
+    with _TW_COVER_LOCK:
+        for lg in logins:
+            hit = _TW_COVER_CACHE.get(f"u:{lg}")
+            if hit and now - hit[0] < _TW_COVER_TTL_SEC:
+                user_info[lg] = hit[1]
+            else:
+                missing_users.append(lg)
+        for vid in vod_ids:
+            hit = _TW_COVER_CACHE.get(f"v:{vid}")
+            if hit and now - hit[0] < _TW_COVER_TTL_SEC:
+                vod_info[vid] = hit[1]
+            else:
+                missing_vods.append(vid)
+
+    def _build_query(full: bool, ulist: List[str], vlist: List[str]) -> str:
+        parts: List[str] = []
+        for i, lg in enumerate(ulist):
+            extra = (
+                " offlineImageURL videos(first: 1, type: ARCHIVE, sort: TIME) {"
+                " edges { node { id previewThumbnailURL(width: 640, height: 360) } } }"
+                if full
+                else ""
+            )
+            parts.append(
+                f'u{i}: user(login: "{lg}") {{ id login displayName profileImageURL(width: 150)'
+                f" stream {{ id previewImageURL(width: 640, height: 360) }}{extra} }}"
+            )
+        for i, vid in enumerate(vlist):
+            parts.append(
+                f'v{i}: video(id: "{vid}") {{ id previewThumbnailURL(width: 640, height: 360)'
+                f" owner {{ login displayName profileImageURL(width: 150) }} }}"
+            )
+        return "query { " + " ".join(parts) + " }"
+
+    if missing_users or missing_vods:
+        for start in range(0, max(len(missing_users), len(missing_vods)), 20):
+            ulist = missing_users[start : start + 20]
+            vlist = missing_vods[start : start + 20]
+            if not ulist and not vlist:
+                continue
+            data: Dict[str, Any] = {}
+            for full in (True, False):
+                try:
+                    resp = _tw_gql_call(adapter, _build_query(full, ulist, vlist))
+                    d = resp.get("data") if isinstance(resp, dict) else None
+                    if isinstance(d, dict) and d:
+                        data = d
+                        break
+                except Exception:
+                    continue
+            stamp = time.time()
+            for i, lg in enumerate(ulist):
+                node = data.get(f"u{i}")
+                if not isinstance(node, dict):
+                    continue
+                stream = node.get("stream") if isinstance(node.get("stream"), dict) else None
+                last_vod = ""
+                edges = ((node.get("videos") or {}).get("edges") or []) if isinstance(node.get("videos"), dict) else []
+                if edges and isinstance(edges[0], dict):
+                    last_vod = _tw_valid_img((edges[0].get("node") or {}).get("previewThumbnailURL"))
+                info = {
+                    "login": str(node.get("login") or lg).lower(),
+                    "display_name": str(node.get("displayName") or lg),
+                    "avatar_url": _tw_valid_img(node.get("profileImageURL")),
+                    "is_live": bool(stream),
+                    "live_preview": _tw_valid_img((stream or {}).get("previewImageURL")),
+                    "last_vod_thumb": last_vod,
+                    "offline_image": _tw_valid_img(node.get("offlineImageURL")),
+                }
+                user_info[lg] = info
+                with _TW_COVER_LOCK:
+                    _TW_COVER_CACHE[f"u:{lg}"] = (stamp, info)
+            for i, vid in enumerate(vlist):
+                node = data.get(f"v{i}")
+                if not isinstance(node, dict):
+                    continue
+                owner = node.get("owner") if isinstance(node.get("owner"), dict) else {}
+                info = {
+                    "thumb": _tw_valid_img(node.get("previewThumbnailURL")),
+                    "owner_login": str(owner.get("login") or "").lower(),
+                    "owner_display": str(owner.get("displayName") or ""),
+                    "owner_avatar": _tw_valid_img(owner.get("profileImageURL")),
+                }
+                vod_info[vid] = info
+                with _TW_COVER_LOCK:
+                    _TW_COVER_CACHE[f"v:{vid}"] = (stamp, info)
+        with _TW_COVER_LOCK:
+            if len(_TW_COVER_CACHE) > 600:
+                for k in sorted(_TW_COVER_CACHE, key=lambda k: _TW_COVER_CACHE[k][0])[:300]:
+                    _TW_COVER_CACHE.pop(k, None)
+
+    covers: Dict[str, Dict[str, Any]] = {}
+    for it in items:
+        u = user_info.get(it["login"]) if it["login"] else None
+        v = vod_info.get(it["vod_id"]) if it["vod_id"] else None
+        cover, kind = "", ""
+        if v and v.get("thumb"):
+            cover, kind = v["thumb"], "vod"
+        elif u and u.get("is_live") and u.get("live_preview"):
+            sep = "&" if "?" in u["live_preview"] else "?"
+            cover, kind = f'{u["live_preview"]}{sep}t={bucket}', "live"
+        elif u and u.get("last_vod_thumb"):
+            cover, kind = u["last_vod_thumb"], "vod"
+        elif u and u.get("offline_image"):
+            cover, kind = u["offline_image"], "offline"
+        covers[it["key"]] = {
+            "cover_url": cover,
+            "kind": kind,
+            "is_live": bool(u and u.get("is_live")),
+            "avatar_url": (u or {}).get("avatar_url") or (v or {}).get("owner_avatar") or "",
+            "login": (u or {}).get("login") or (v or {}).get("owner_login") or it["login"],
+            "display_name": (u or {}).get("display_name") or (v or {}).get("owner_display") or "",
+        }
+    return {"ok": True, "covers": covers}
+
+
 class ScenaBackendServer:
     """Backend autenticato su 127.0.0.1:0 condiviso tra Electron e i motori locali."""
 
@@ -1062,6 +1247,12 @@ class ScenaBackendServer:
                         self._send_json(200, app.manga_service.get_resume_position(u))
                         return
 
+                    if path == "/api/v1/manga/page-status":
+                        u = (qs.get("url") or [""])[0]
+                        t = (qs.get("title") or [""])[0]
+                        self._send_json(200, app.manga_service.get_page_status(u, t))
+                        return
+
                     if path == "/api/v1/manga/metadata/search":
                         q = (qs.get("q") or [""])[0]
                         self._send_json(200, app.manga_service.search_canonical_metadata(q))
@@ -1836,6 +2027,15 @@ class ScenaBackendServer:
                         self._send_json(200, res)
                         return
 
+                    if path == "/api/v1/twitch/covers":
+                        tw_ad = None
+                        try:
+                            tw_ad = app.twitch_adapter
+                        except Exception:
+                            tw_ad = None
+                        self._send_json(200, _twitch_covers_lookup(tw_ad, body.get("items") or []))
+                        return
+
                     if path == "/api/v1/twitch/favorites/toggle":
                         self._send_json(200, app.twitch_adapter.toggle_favorite(str(body.get("channel") or "")))
                         return
@@ -2208,6 +2408,7 @@ class ScenaBackendServer:
                                     app.manga_service.record_reader_event(
                                         url=str(body.get("url") or ""),
                                         title=str(body.get("title") or ""),
+                                        cover_url=str(body.get("cover_url") or ""),
                                         img_index=int(body.get("img_index") or 0),
                                         total_imgs=int(body.get("total_imgs") or 0),
                                         ratio=float(body.get("ratio") or 0.0),
@@ -2262,11 +2463,19 @@ class ScenaBackendServer:
                             if path == "/api/v1/manga/bookmark/delete":
                                 self._send_json(
                                     200,
-                                    app.manga_service.remove_chapter_bookmark(str(body.get("id") or "")),
+                                    app.manga_service.remove_chapter_bookmark(str(body.get("id") or ""))
+                                    if body.get("id")
+                                    else app.manga_service.remove_bookmark_by_url(str(body.get("url") or "")),
                                 )
                                 return
                             if path == "/api/v1/manga/ingest-feed":
                                 self._send_json(200, app.manga_service.ingest_feed_html(str(body.get("source") or "mangaunion"), str(body.get("html") or "")))
+                                return
+                            if path == "/api/v1/manga/series/progress":
+                                self._send_json(
+                                    200,
+                                    app.manga_service.set_series_progress(str(body.get("series_id") or ""), body.get("chapter")),
+                                )
                                 return
                             if path == "/api/v1/manga/series/mark-read":
                                 self._send_json(200, app.manga_service.mark_series_as_read(str(body.get("series_id") or "")))

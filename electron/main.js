@@ -3555,7 +3555,7 @@ if (gotTheLock) {
 // =============================================================================
 let mangaView = null;
 let mangaViewAttached = false;
-let mangaAllowedHosts = new Set(['comix.to', 'www.comix.to', 'asurascans.com', 'www.asurascans.com', 'asuracomic.net', 'www.asuracomic.net', 'mangaunion.com', 'www.mangaunion.com']);
+let mangaAllowedHosts = new Set(['comix.li', 'www.comix.li', 'comix.to', 'www.comix.to', 'asurascans.com', 'www.asurascans.com', 'asuracomic.net', 'www.asuracomic.net', 'mangaunion.com', 'www.mangaunion.com']);
 let mangaAdBlockDomains = new Set(['doubleclick.net', 'googlesyndication.com', 'popads.net', 'popcash.net', 'exoclick.com', 'juicyads.com', 'adsterra.com', 'onclickalgo.com', 'tsyndicate.com', 'mgid.com', 'taboola.com', 'propellerads.com']);
 let mangaAdblockEnabled = true;
 let mangaSessionHooked = false;
@@ -3585,7 +3585,7 @@ function syncMangaFullscreenUi() {
           var btn = document.createElement('button');
           btn.id = '__scena_manga_exit_fs_btn';
           btn.type = 'button';
-          btn.title = 'Esci da schermo intero (Esc)';
+          btn.title = 'Esci da schermo intero (Esc) · trascina per spostare';
           btn.setAttribute('aria-label', 'Esci da schermo intero');
           btn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/></svg>';
           btn.style.cssText = [
@@ -3602,7 +3602,7 @@ function syncMangaFullscreenUi() {
             'display:flex',
             'align-items:center',
             'justify-content:center',
-            'cursor:pointer',
+            'cursor:grab',
             'opacity:0.28',
             'backdrop-filter:blur(8px)',
             '-webkit-backdrop-filter:blur(8px)',
@@ -3622,9 +3622,60 @@ function syncMangaFullscreenUi() {
             btn.style.background = 'rgba(15,17,23,0.58)';
             btn.style.transform = 'scale(1)';
           });
+          var POS_KEY = '__scena_manga_fs_btn_pos';
+          function clampPos(x, y) {
+            var w = btn.offsetWidth || 34, h = btn.offsetHeight || 34;
+            return { x: Math.min(Math.max(0, x), Math.max(0, window.innerWidth - w)), y: Math.min(Math.max(0, y), Math.max(0, window.innerHeight - h)) };
+          }
+          function placeBtn(x, y) {
+            var p = clampPos(x, y);
+            btn.style.left = p.x + 'px';
+            btn.style.top = p.y + 'px';
+            btn.style.right = 'auto';
+          }
+          btn.style.touchAction = 'none';
+          var drag = null;
+          btn.addEventListener('pointerdown', function(ev){
+            if (ev.button !== undefined && ev.button !== 0) return;
+            var r = btn.getBoundingClientRect();
+            drag = { dx: ev.clientX - r.left, dy: ev.clientY - r.top, sx: ev.clientX, sy: ev.clientY, moved: false };
+            try { btn.setPointerCapture(ev.pointerId); } catch (_) {}
+          });
+          btn.addEventListener('pointermove', function(ev){
+            if (!drag) return;
+            if (!drag.moved && Math.abs(ev.clientX - drag.sx) + Math.abs(ev.clientY - drag.sy) < 5) return;
+            drag.moved = true;
+            btn.style.cursor = 'grabbing';
+            btn.style.transition = 'opacity 160ms ease, background 160ms ease';
+            placeBtn(ev.clientX - drag.dx, ev.clientY - drag.dy);
+          });
+          function endDrag(ev) {
+            if (!drag) return;
+            var d = drag;
+            drag = null;
+            btn.style.cursor = 'grab';
+            try { btn.releasePointerCapture(ev.pointerId); } catch (_) {}
+            if (d.moved) {
+              btn.__scenaDragAt = Date.now();
+              try {
+                var r2 = btn.getBoundingClientRect();
+                localStorage.setItem(POS_KEY, JSON.stringify({ x: Math.round(r2.left), y: Math.round(r2.top) }));
+              } catch (_) {}
+            }
+          }
+          btn.addEventListener('pointerup', endDrag);
+          btn.addEventListener('pointercancel', endDrag);
+          window.addEventListener('resize', function(){
+            if (btn.style.left) { var r3 = btn.getBoundingClientRect(); placeBtn(r3.left, r3.top); }
+          });
+          try {
+            var saved = JSON.parse(localStorage.getItem(POS_KEY) || 'null');
+            if (saved && typeof saved.x === 'number' && typeof saved.y === 'number') placeBtn(saved.x, saved.y);
+          } catch (_) {}
           btn.addEventListener('click', function(ev){
             ev.preventDefault();
             ev.stopPropagation();
+            if (btn.__scenaDragAt && Date.now() - btn.__scenaDragAt < 350) return;
             if (window.__scenaMangaBridge && typeof window.__scenaMangaBridge.exitFullscreen === 'function') {
               window.__scenaMangaBridge.exitFullscreen();
             }
@@ -3716,7 +3767,14 @@ function sendMangaStateToRenderer() {
 
 function fetchBackendJsonLocal(method, apiPath, bodyObj = null) {
   return new Promise((resolve) => {
-    if (!backendPort) return resolve(null);
+    // FIX: qui si usava `backendPort`, variabile mai dichiarata -> ReferenceError silenziosa:
+    // il tracker non veniva mai iniettato e l'evento di chiusura non arrivava mai al backend.
+    const backendPort = backendInfo && backendInfo.port ? backendInfo.port : 0;
+    const backendToken = (backendInfo && backendInfo.token) || BACKEND_TOKEN;
+    if (!backendPort) {
+      console.log('[SCENA-MangaDbg] backend non pronto: porta sconosciuta per ' + method + ' ' + apiPath);
+      return resolve(null);
+    }
     const payload = bodyObj ? Buffer.from(JSON.stringify(bodyObj), 'utf-8') : null;
     const req = http.request(
       {
@@ -3725,7 +3783,7 @@ function fetchBackendJsonLocal(method, apiPath, bodyObj = null) {
         path: apiPath,
         method,
         headers: {
-          'X-Scena-Token': BACKEND_TOKEN,
+          'X-Scena-Token': backendToken,
           ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': payload.length } : {}),
         },
         timeout: 6000,
@@ -3765,10 +3823,14 @@ async function injectMangaTrackerForCurrentPage() {
     return;
   }
   const resp = await fetchBackendJsonLocal('GET', `/api/v1/manga/tracker-script?url=${encodeURIComponent(curUrl)}`);
+  console.log('[SCENA-MangaDbg] tracker-script url=' + curUrl + ' ok=' + Boolean(resp && resp.ok) + ' len=' + ((resp && resp.script && resp.script.length) || 0));
   if (resp && resp.ok && typeof resp.script === 'string' && resp.script.length > 0) {
     try {
       await wc.executeJavaScript(resp.script, true);
-    } catch (_) { }
+      console.log('[SCENA-MangaDbg] tracker iniettato su ' + curUrl);
+    } catch (e) {
+      console.log('[SCENA-MangaDbg] errore executeJavaScript: ' + (e && e.message ? e.message : e));
+    }
   }
 }
 
@@ -3951,6 +4013,7 @@ ipcMain.handle('scena:manga-nav', async (_ev, opts = {}) => {
 
 ipcMain.handle('scena:manga-close', async () => {
   let closeAck = null;
+  let closePayload = null;
   if (mangaView && mangaViewAttached) {
     try {
       const wc = mangaView.webContents;
@@ -3972,13 +4035,18 @@ ipcMain.handle('scena:manga-close', async () => {
           }
         }
         if (payload && typeof payload === 'object' && payload.url) {
-          closeAck = await fetchBackendJsonLocal('POST', '/api/v1/manga/event', { ...payload, reason: 'close' });
+          closePayload = { ...payload, reason: 'close' };
+          console.log('[SCENA-MangaDbg] chiusura url=' + payload.url + ' img=' + payload.img_index + ' ratio=' + payload.ratio);
+          closeAck = await fetchBackendJsonLocal('POST', '/api/v1/manga/event', closePayload);
+          console.log('[SCENA-MangaDbg] ack chiusura: ' + JSON.stringify(closeAck ? { series_id: closeAck.series_id, highest_updated: closeAck.highest_updated, tracked: closeAck.series_tracked } : null));
           if (closeAck && closeAck.ok && mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('scena:manga-event-ack', closeAck);
           }
         }
       }
-    } catch (_) { }
+    } catch (e) {
+      console.log('[SCENA-MangaDbg] errore chiusura: ' + (e && e.message ? e.message : e));
+    }
   }
   if (mangaFullscreen) {
     setMangaFullscreen(false);
@@ -3989,7 +4057,7 @@ ipcMain.handle('scena:manga-close', async () => {
     } catch (_) { }
     mangaViewAttached = false;
   }
-  return { ok: true, ack: closeAck };
+  return { ok: true, ack: closeAck, payload: closePayload };
 });
 
 ipcMain.handle('scena:manga-clear-data', async () => {
@@ -4008,11 +4076,14 @@ ipcMain.on('scena:manga-reader-event', async (ev, payloadStr) => {
     const senderUrl = ev.sender?.getURL?.() || '';
     const senderHost = senderUrl ? new URL(senderUrl).hostname.toLowerCase() : '';
     if (mangaAllowedHosts.size > 0 && !isHostInSet(senderHost, mangaAllowedHosts)) {
+      console.log('[SCENA-MangaDbg] senderHost BLOCCATO da allowlist: ' + senderHost + ' url=' + senderUrl);
       return; // Origin non in allowlist -> ignorato!
     }
     const parsed = JSON.parse(String(payloadStr || '{}'));
     if (!parsed || typeof parsed !== 'object' || !parsed.url) return;
+    console.log('[SCENA-MangaDbg] evento reason=' + parsed.reason + ' url=' + parsed.url + ' img=' + parsed.img_index + ' ratio=' + parsed.ratio);
     const ack = await fetchBackendJsonLocal('POST', '/api/v1/manga/event', parsed);
+    console.log('[SCENA-MangaDbg] ack event: ' + JSON.stringify(ack || {}));
     if (ack && ack.ok && mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('scena:manga-event-ack', ack);
     }

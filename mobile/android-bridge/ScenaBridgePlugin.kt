@@ -304,6 +304,81 @@ class ScenaBridgePlugin : Plugin() {
     // =========================================================================
     // App Manga (Fase 3) — Reader WebView nativo Android con origin allowlist
     // =========================================================================
+    private val mangaEventExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    @Volatile private var activeMangaPauseFlush: (() -> Unit)? = null
+
+    override fun handleOnPause() {
+        super.handleOnPause()
+        try {
+            activeMangaPauseFlush?.invoke()
+        } catch (_: Exception) { }
+    }
+
+    private fun postMangaEventToBackendSync(payloadJson: String, reasonTag: String): Boolean {
+        val delays = longArrayOf(0L, 300L, 900L)
+        for (attempt in delays.indices) {
+            if (delays[attempt] > 0L) {
+                try { Thread.sleep(delays[attempt]) } catch (_: InterruptedException) { break }
+            }
+            val port = ScenaBackendService.backendPort
+            val token = ScenaBackendService.backendToken
+            if (port <= 0) {
+                android.util.Log.w("ScenaManga", "POST[$reasonTag] saltato (attempt=${attempt + 1}): backendPort=$port")
+                continue
+            }
+            var conn: java.net.HttpURLConnection? = null
+            try {
+                val url = java.net.URL("http://127.0.0.1:$port/api/v1/manga/event")
+                conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 4000
+                    readTimeout = 6000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setRequestProperty("X-Scena-Token", token)
+                }
+                val bodyBytes = payloadJson.toByteArray(Charsets.UTF_8)
+                conn.outputStream.use { it.write(bodyBytes) }
+                val code = conn.responseCode
+                android.util.Log.d("ScenaManga", "POST[$reasonTag] HTTP $code (attempt=${attempt + 1})")
+                if (code in 200..299) {
+                    return true
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("ScenaManga", "POST[$reasonTag] errore attempt=${attempt + 1}: ${e.message}")
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) { }
+            }
+        }
+        return false
+    }
+
+    /** Chiamata diretta al backend locale (stato e tasti del reader). Da usare fuori dal thread UI. */
+    private fun mangaHttp(path: String, body: org.json.JSONObject? = null): org.json.JSONObject? {
+        val port = ScenaBackendService.backendPort
+        if (port <= 0) return null
+        var conn: java.net.HttpURLConnection? = null
+        return try {
+            conn = java.net.URL("http://127.0.0.1:$port/api/v1/manga/$path").openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 3000
+            conn.readTimeout = 5000
+            conn.setRequestProperty("X-Scena-Token", ScenaBackendService.backendToken)
+            if (body != null) {
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            }
+            if (conn.responseCode !in 200..299) null
+            else org.json.JSONObject(conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+        } catch (e: Exception) {
+            android.util.Log.w("ScenaManga", "mangaHttp $path: ${e.message}")
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     @PluginMethod
     fun openMangaReader(call: PluginCall) {
         val startUrl = call.getString("url") ?: ""
@@ -339,6 +414,29 @@ class ScenaBridgePlugin : Plugin() {
                 .replace(Regex("""var\s+RESUME_SCROLL_RATIO\s*=\s*[^;]+;"""), "var RESUME_SCROLL_RATIO = 0;")
         }
 
+        fun isUrlAllowed(u: String?): Boolean {
+            val host = try { Uri.parse(u ?: "").host?.lowercase() ?: "" } catch (_: Exception) { "" }
+            if (host.isBlank()) return false
+            return allowedHosts.isEmpty() || allowedHosts.any { host == it || host.endsWith(".$it") }
+        }
+
+        fun parseJsReturnToJsonObject(raw: String?): org.json.JSONObject? {
+            val s = raw?.trim() ?: return null
+            if (s.isEmpty() || s == "null" || s == "\"null\"") return null
+            return try {
+                if (s.startsWith("{")) {
+                    org.json.JSONObject(s)
+                } else if (s.startsWith("\"")) {
+                    val unwrapped = org.json.JSONTokener(s).nextValue()
+                    if (unwrapped is String && unwrapped.trim().startsWith("{")) {
+                        org.json.JSONObject(unwrapped)
+                    } else null
+                } else null
+            } catch (_: Exception) {
+                null
+            }
+        }
+
         act.runOnUiThread {
             try {
                 val dialog = Dialog(act, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
@@ -350,38 +448,172 @@ class ScenaBridgePlugin : Plugin() {
                 var initialResumeConsumed = false
                 val uiHandler = Handler(Looper.getMainLooper())
 
-                val settingsBtn = Button(act).apply {
-                    text = "? Impostazioni"
-                    textSize = 13f
+                @Volatile var lastPayloadJson: String? = null
+                @Volatile var lastPayloadUrl: String = ""
+                @Volatile var lastKnownUrl: String = startUrl
+                @Volatile var lastKnownTitle: String = ""
+                val closeEmitted = java.util.concurrent.atomic.AtomicBoolean(false)
+                var closeRequested = false
+
+                fun enqueueMangaEvent(jsonStr: String, reasonTag: String, notifyUiAfter: Boolean = true) {
+                    mangaEventExecutor.execute {
+                        val ok = postMangaEventToBackendSync(jsonStr, reasonTag)
+                        if (ok && notifyUiAfter) {
+                            act.runOnUiThread {
+                                notifyListeners(
+                                    "mangaReaderEvent",
+                                    JSObject().put("handledNatively", true).put("reason", reasonTag)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                fun emitCloseOnce(jsReturn: String?, fallbackUrl: String, fallbackTitle: String) {
+                    if (!closeEmitted.compareAndSet(false, true)) return
+                    var obj = parseJsReturnToJsonObject(jsReturn)
+                    if (obj == null || obj.optString("url", "").isBlank()) {
+                        val u = fallbackUrl.ifBlank { lastKnownUrl }.ifBlank { startUrl }
+                        val t = fallbackTitle.ifBlank { lastKnownTitle }
+                        fun key(x: String) = x.substringBefore('#').trimEnd('/')
+                        obj = lastPayloadJson
+                            ?.let { try { org.json.JSONObject(it) } catch (_: Exception) { null } }
+                            ?.takeIf { key(it.optString("url", "")) == key(u) }
+                            ?: org.json.JSONObject().put("url", u).put("title", t)
+                    }
+                    obj.put("reason", "close")
+                    val finalUrl = obj.optString("url", "")
+                    val allowed = isUrlAllowed(finalUrl)
+                    android.util.Log.d("ScenaManga", "emitCloseOnce url=$finalUrl allowed=$allowed")
+                    if (allowed) {
+                        enqueueMangaEvent(obj.toString(), "close", notifyUiAfter = true)
+                    }
+                }
+
+                fun requestCloseReader() {
+                    if (closeRequested) return
+                    closeRequested = true
+                    val curUrl = try { webView.url?.takeIf { it.isNotBlank() } ?: lastKnownUrl } catch (_: Exception) { lastKnownUrl }
+                    val curTitle = try { webView.title?.takeIf { it.isNotBlank() } ?: lastKnownTitle } catch (_: Exception) { lastKnownTitle }
+                    var settled = false
+                    val finishClose = { jsVal: String? ->
+                        if (!settled) {
+                            settled = true
+                            emitCloseOnce(jsVal, curUrl, curTitle)
+                            if (dialog.isShowing) {
+                                try { dialog.dismiss() } catch (_: Exception) { }
+                            }
+                        }
+                    }
+                    val timeoutRunnable = Runnable { finishClose(null) }
+                    uiHandler.postDelayed(timeoutRunnable, 900L)
+                    try {
+                        webView.evaluateJavascript(
+                            "(function(){try{return window.__scenaMangaFlush?window.__scenaMangaFlush('close'):null}catch(e){return null}})()"
+                        ) { v ->
+                            uiHandler.removeCallbacks(timeoutRunnable)
+                            finishClose(v)
+                        }
+                    } catch (_: Exception) {
+                        uiHandler.removeCallbacks(timeoutRunnable)
+                        finishClose(null)
+                    }
+                }
+
+                var pageTracked = false
+                var pageSaved = false
+                var toggleBusy = false
+
+                fun barButton(label: String): Button = Button(act).apply {
+                    text = label
+                    textSize = 12f
                     isAllCaps = false
+                    maxLines = 1
+                    minWidth = 0
+                    minimumWidth = 0
                     setTextColor(Color.WHITE)
-                    setBackgroundColor(Color.parseColor("#E6141821"))
-                    setPadding(28, 14, 28, 14)
-                    visibility = View.GONE
+                    setBackgroundColor(Color.TRANSPARENT)
+                    setPadding(8, 0, 8, 0)
                 }
-                val hideSettingsRunnable = Runnable {
-                    settingsBtn.visibility = View.GONE
+                val backBtn = barButton("‹ Indietro")
+                val trackBtn = barButton("☆ Segui serie")
+                val saveBtn = barButton("Salva capitolo")
+                val moreBtn = barButton("⋯")
+                val closeBtn = barButton("✕ Chiudi")
+                val topBar = LinearLayout(act).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(Color.parseColor("#EE141821"))
+                        cornerRadius = 40f
+                    }
+                    setPadding(8, 4, 8, 4)
+                    val h = (44 * act.resources.displayMetrics.density).toInt()
+                    listOf(backBtn to 1.0f, trackBtn to 1.25f, saveBtn to 1.35f, moreBtn to 0.5f, closeBtn to 0.9f)
+                        .forEach { (btn, w) -> addView(btn, LinearLayout.LayoutParams(0, h, w)) }
+                }
+                val hideBarRunnable = Runnable { topBar.visibility = View.GONE }
+
+                fun renderToggles() {
+                    val on = Color.parseColor("#7C3AED")
+                    trackBtn.text = if (pageTracked) "★ Seguita" else "☆ Segui serie"
+                    trackBtn.isSelected = pageTracked
+                    trackBtn.setBackgroundColor(if (pageTracked) on else Color.TRANSPARENT)
+                    saveBtn.text = if (pageSaved) "✓ Salvato" else "Salva capitolo"
+                    saveBtn.isSelected = pageSaved
+                    saveBtn.setBackgroundColor(if (pageSaved) on else Color.TRANSPARENT)
                 }
 
-                fun showSettingsBtnTemporarily() {
-                    uiHandler.removeCallbacks(hideSettingsRunnable)
-                    settingsBtn.visibility = View.VISIBLE
-                    uiHandler.postDelayed(hideSettingsRunnable, 3000L)
+                fun refreshPageStatus() {
+                    val u = webView.url ?: startUrl
+                    val t = webView.title ?: ""
+                    mangaEventExecutor.execute {
+                        val res = mangaHttp("page-status?url=${Uri.encode(u)}&title=${Uri.encode(t)}") ?: return@execute
+                        act.runOnUiThread {
+                            if (!toggleBusy && u == (webView.url ?: startUrl)) {
+                                pageTracked = res.optBoolean("tracked", false)
+                                pageSaved = res.optBoolean("bookmarked", false)
+                                renderToggles()
+                            }
+                        }
+                    }
                 }
 
-                fun toggleSettingsBtn() {
-                    if (settingsBtn.visibility == View.VISIBLE) {
-                        uiHandler.removeCallbacks(hideSettingsRunnable)
-                        settingsBtn.visibility = View.GONE
-                    } else {
-                        showSettingsBtnTemporarily()
+                fun showBar() {
+                    uiHandler.removeCallbacks(hideBarRunnable)
+                    topBar.visibility = View.VISIBLE
+                    uiHandler.postDelayed(hideBarRunnable, 4500L)
+                }
+
+                fun togglePage(isTrack: Boolean) {
+                    if (toggleBusy) return
+                    toggleBusy = true
+                    val u = webView.url ?: startUrl
+                    val t = webView.title ?: ""
+                    val next = if (isTrack) !pageTracked else !pageSaved
+                    if (isTrack) pageTracked = next else pageSaved = next
+                    renderToggles()
+                    showBar()
+                    mangaEventExecutor.execute {
+                        val body = org.json.JSONObject().put("url", u).put("title", t)
+                        val res = if (isTrack) mangaHttp("library", body.put("tracked", next))
+                        else mangaHttp(if (next) "bookmark" else "bookmark/delete", body)
+                        act.runOnUiThread {
+                            toggleBusy = false
+                            if (res == null) {
+                                if (isTrack) pageTracked = !next else pageSaved = !next
+                                renderToggles()
+                                Toast.makeText(act, "Operazione non riuscita", Toast.LENGTH_SHORT).show()
+                            } else {
+                                val data = JSObject().put("url", u).put("title", t).put("handled", true)
+                                if (isTrack) notifyListeners("mangaTrackRequest", data.put("tracked", next))
+                                else notifyListeners("mangaBookmarkRequest", data.put("bookmarked", next))
+                                refreshPageStatus()
+                            }
+                        }
                     }
                 }
 
                 fun openSettingsMenu() {
-                    uiHandler.removeCallbacks(hideSettingsRunnable)
-                    settingsBtn.visibility = View.GONE
-
                     val menuDialog = Dialog(act)
                     val panel = LinearLayout(act).apply {
                         orientation = LinearLayout.VERTICAL
@@ -427,41 +659,20 @@ class ScenaBridgePlugin : Plugin() {
                         panel.addView(row)
                     }
 
-                    addAction("+ Segui serie", "Aggiunge la serie al tracking automatico dei capitoli letti.") {
-                        val u = webView.url ?: startUrl
-                        val t = webView.title ?: ""
-                        try {
-                            webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('open');}catch(e){}})()", null)
-                        } catch (_: Exception) { }
-                        notifyListeners("mangaTrackRequest", JSObject().put("url", u).put("title", t))
-                        Toast.makeText(act, "Serie aggiunta al tracking SCENA", Toast.LENGTH_SHORT).show()
+                    addAction(if (pageTracked) "★ Seguita (tocca per smettere)" else "☆ Segui serie", "Tracking automatico dei capitoli letti.") {
+                        togglePage(true)
                     }
-                    addAction("? Salva capitolo", "Salva il capitolo corrente e la posizione nei segnalibri.") {
-                        val u = webView.url ?: startUrl
-                        val t = webView.title ?: ""
-                        try {
-                            webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('bookmark');}catch(e){}})()") {
-                                notifyListeners("mangaBookmarkRequest", JSObject().put("url", u).put("title", t))
-                            }
-                        } catch (_: Exception) {
-                            notifyListeners("mangaBookmarkRequest", JSObject().put("url", u).put("title", t))
-                        }
-                        Toast.makeText(act, "Segnalibro capitolo salvato", Toast.LENGTH_SHORT).show()
+                    addAction(if (pageSaved) "✓ Salvato (tocca per rimuovere)" else "Salva capitolo", "Capitolo e posizione in «Da iniziare».") {
+                        togglePage(false)
                     }
-                    addAction("? Indietro", "Torna alla pagina o al capitolo precedente nel browser.") {
+                    addAction("Indietro", "Torna alla pagina o al capitolo precedente nel browser.") {
                         if (webView.canGoBack()) webView.goBack()
                     }
-                    addAction("? Ricarica", "Ricarica la pagina corrente del sito manga.") {
+                    addAction("Ricarica", "Ricarica la pagina corrente del sito manga.") {
                         webView.reload()
                     }
-                    addAction("? Chiudi reader", "Salva il punto di lettura attuale e torna a SCENA.") {
-                        try {
-                            webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('close');}catch(e){}})()") {
-                                dialog.dismiss()
-                            }
-                        } catch (_: Exception) {
-                            dialog.dismiss()
-                        }
+                    addAction("Chiudi reader", "Salva il punto di lettura attuale e torna a SCENA.") {
+                        requestCloseReader()
                     }
 
                     menuDialog.setContentView(panel)
@@ -472,11 +683,16 @@ class ScenaBridgePlugin : Plugin() {
                     menuDialog.show()
                 }
 
-                settingsBtn.setOnClickListener { openSettingsMenu() }
+                backBtn.setOnClickListener { if (webView.canGoBack()) webView.goBack(); showBar() }
+                trackBtn.setOnClickListener { togglePage(true) }
+                saveBtn.setOnClickListener { togglePage(false) }
+                moreBtn.setOnClickListener { openSettingsMenu() }
+                closeBtn.setOnClickListener { requestCloseReader() }
 
                 val gestureDetector = GestureDetector(act, object : GestureDetector.SimpleOnGestureListener() {
-                    override fun onDoubleTap(e: MotionEvent): Boolean {
-                        toggleSettingsBtn()
+                    override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                        showBar()
+                        refreshPageStatus()
                         return true
                     }
                 })
@@ -495,12 +711,28 @@ class ScenaBridgePlugin : Plugin() {
                 webView.addJavascriptInterface(object {
                     @JavascriptInterface
                     fun reportProgress(payloadJson: String) {
-                        act.runOnUiThread {
-                            val curHost = try { Uri.parse(webView.url ?: "").host?.lowercase() ?: "" } catch (_: Exception) { "" }
-                            val allowed = allowedHosts.isEmpty() || allowedHosts.any { curHost == it || curHost.endsWith(".$it") }
-                            if (allowed) {
-                                notifyListeners("mangaReaderEvent", JSObject().put("payload", payloadJson))
+                        try {
+                            val obj = org.json.JSONObject(payloadJson)
+                            val payloadUrl = obj.optString("url", "")
+                            val reason = obj.optString("reason", "tick").ifBlank { "tick" }
+                            val allowed = isUrlAllowed(payloadUrl)
+                            android.util.Log.d("ScenaManga", "reportProgress reason=$reason url=$payloadUrl allowed=$allowed")
+                            if (!allowed) return
+                            if (reason != "nav" && reason != "unload") {
+                                lastPayloadJson = payloadJson
+                                if (payloadUrl.isNotBlank()) {
+                                    lastPayloadUrl = payloadUrl
+                                    lastKnownUrl = payloadUrl
+                                }
+                                val title = obj.optString("title", "")
+                                if (title.isNotBlank()) lastKnownTitle = title
                             }
+                            if (reason == "close") {
+                                if (!closeEmitted.compareAndSet(false, true)) return
+                            }
+                            enqueueMangaEvent(payloadJson, reason, notifyUiAfter = (reason != "nav" && reason != "tick"))
+                        } catch (e: Exception) {
+                            android.util.Log.w("ScenaManga", "reportProgress parse error: ${e.message}")
                         }
                     }
                 }, "ScenaMangaAndroid")
@@ -516,8 +748,32 @@ class ScenaBridgePlugin : Plugin() {
                         return super.shouldInterceptRequest(view, request)
                     }
 
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                        super.onPageStarted(view, url, favicon)
+                        val nextUrl = url ?: return
+                        val prevJson = lastPayloadJson
+                        val prevUrl = lastPayloadUrl
+                        if (!prevJson.isNullOrBlank() && prevUrl.isNotBlank() && prevUrl.substringBefore('#').trimEnd('/') != nextUrl.substringBefore('#').trimEnd('/')) {
+                            try {
+                                val navObj = org.json.JSONObject(prevJson)
+                                navObj.put("reason", "nav")
+                                val u = navObj.optString("url", "")
+                                if (isUrlAllowed(u)) {
+                                    android.util.Log.d("ScenaManga", "onPageStarted synthetic nav prev=$u -> next=$nextUrl")
+                                    enqueueMangaEvent(navObj.toString(), "nav", notifyUiAfter = false)
+                                }
+                            } catch (_: Exception) { }
+                            // Il close non deve mai riusare il payload del capitolo lasciato
+                            lastPayloadJson = null
+                            lastPayloadUrl = ""
+                        }
+                        lastKnownUrl = nextUrl
+                    }
+
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
+                        if (!url.isNullOrBlank()) lastKnownUrl = url
+                        view?.title?.takeIf { it.isNotBlank() }?.let { lastKnownTitle = it }
                         if (trackerScript.isNotBlank() && view != null) {
                             val isFirstStart = !initialResumeConsumed && (url == null || url.trimEnd('/') == startUrl.trimEnd('/'))
                             initialResumeConsumed = true
@@ -528,6 +784,42 @@ class ScenaBridgePlugin : Plugin() {
                             }
                             view.evaluateJavascript(scriptToRun, null)
                         }
+                        uiHandler.postDelayed({ if (dialog.isShowing) refreshPageStatus() }, 500L)
+                    }
+
+                    override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                        super.doUpdateVisitedHistory(view, url, isReload)
+                        if (!url.isNullOrBlank()) lastKnownUrl = url
+                        if (trackerScript.isNotBlank() && view != null && !url.isNullOrBlank()) {
+                            val reinject = "(function(){try{if(window.__scenaMangaTrackerLoaded){" +
+                                "window.__scenaMangaSyncUrl&&window.__scenaMangaSyncUrl();}else{" +
+                                stripResumeFromTracker(trackerScript) +
+                                "}}catch(e){}})();"
+                            view.evaluateJavascript(reinject, null)
+                            uiHandler.postDelayed({ if (dialog.isShowing) refreshPageStatus() }, 700L)
+                        }
+                    }
+                }
+
+                activeMangaPauseFlush = {
+                    act.runOnUiThread {
+                        if (dialog.isShowing && !closeEmitted.get()) {
+                            val curUrl = try { webView.url?.takeIf { it.isNotBlank() } ?: lastKnownUrl } catch (_: Exception) { lastKnownUrl }
+                            val curTitle = try { webView.title?.takeIf { it.isNotBlank() } ?: lastKnownTitle } catch (_: Exception) { lastKnownTitle }
+                            try {
+                                webView.evaluateJavascript(
+                                    "(function(){try{return window.__scenaMangaFlush?window.__scenaMangaFlush('unload'):null}catch(e){return null}})()"
+                                ) { v ->
+                                    val obj = parseJsReturnToJsonObject(v)
+                                        ?: lastPayloadJson?.let { try { org.json.JSONObject(it) } catch (_: Exception) { null } }
+                                        ?: org.json.JSONObject().put("url", curUrl).put("title", curTitle)
+                                    obj.put("reason", "unload")
+                                    if (isUrlAllowed(obj.optString("url", ""))) {
+                                        enqueueMangaEvent(obj.toString(), "unload", notifyUiAfter = false)
+                                    }
+                                }
+                            } catch (_: Exception) { }
+                        }
                     }
                 }
 
@@ -536,26 +828,44 @@ class ScenaBridgePlugin : Plugin() {
                     FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 )
                 container.addView(
-                    settingsBtn,
-                    FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        gravity = Gravity.TOP or Gravity.START
-                        setMargins(24, 32, 0, 0)
+                    topBar,
+                    FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        gravity = Gravity.TOP
+                        setMargins(16, 32, 16, 0)
                     }
                 )
 
                 dialog.setContentView(container)
+                dialog.setOnKeyListener { _, keyCode, event ->
+                    if (keyCode == android.view.KeyEvent.KEYCODE_BACK && event.action == android.view.KeyEvent.ACTION_UP) {
+                        requestCloseReader()
+                        true
+                    } else {
+                        false
+                    }
+                }
                 dialog.setOnCancelListener {
-                    try {
-                        webView.evaluateJavascript("(function(){try{if(window.__scenaMangaFlush)window.__scenaMangaFlush('close');}catch(e){}})()", null)
-                    } catch (_: Exception) { }
+                    requestCloseReader()
                 }
                 dialog.setOnDismissListener {
-                    uiHandler.removeCallbacks(hideSettingsRunnable)
-                    try { webView.destroy() } catch (_: Exception) { }
-                    notifyListeners("mangaReaderClosed", JSObject().put("ok", true))
+                    activeMangaPauseFlush = null
+                    uiHandler.removeCallbacks(hideBarRunnable)
+                    val curUrl = try { webView.url?.takeIf { it.isNotBlank() } ?: lastKnownUrl } catch (_: Exception) { lastKnownUrl }
+                    val curTitle = try { webView.title?.takeIf { it.isNotBlank() } ?: lastKnownTitle } catch (_: Exception) { lastKnownTitle }
+                    android.util.Log.d("ScenaManga", "onDismiss curUrl=$curUrl closeEmitted=${closeEmitted.get()}")
+                    emitCloseOnce(null, curUrl, curTitle)
+                    uiHandler.postDelayed({
+                        try { webView.destroy() } catch (_: Exception) { }
+                    }, 700L)
+                    mangaEventExecutor.execute {
+                        act.runOnUiThread {
+                            notifyListeners("mangaReaderClosed", JSObject().put("ok", true))
+                        }
+                    }
                 }
                 dialog.show()
                 webView.loadUrl(startUrl)
+                showBar()
                 call.resolve(JSObject().put("ok", true))
             } catch (e: Exception) {
                 call.resolve(JSObject().put("ok", false).put("error", e.message ?: "Errore apertura reader"))

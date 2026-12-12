@@ -33,6 +33,7 @@ import type {
   IMangaChapterBookmark,
   IMangaMetadataMatch,
   IMangaOverviewResponse,
+  IMangaPageStatus,
   IStoreOverview,
   ITwitchAdblockDiagnostics,
   ITwitchAuthStatus,
@@ -700,6 +701,28 @@ class ScenaApiClient {
     favorites: string[];
   }> {
     return this.request('POST', '/api/v1/twitch/favorites/toggle', { channel });
+  }
+
+  /**
+   * Copertine reali e aggiornate per live/VOD (Home «La tua attività») e immagini profilo dei canali
+   * (Bookmark, streamer offline). Una sola chiamata batch: per ogni voce il backend sceglie
+   * anteprima live attuale → miniatura VOD (personalizzata dal creator o automatica) → immagine offline.
+   */
+  public getTwitchCovers(items: Array<{ key: string; login?: string; vod_id?: string }>): Promise<{
+    ok: true;
+    covers: Record<
+      string,
+      {
+        cover_url: string;
+        kind: 'live' | 'vod' | 'offline' | '';
+        is_live: boolean;
+        avatar_url: string;
+        login: string;
+        display_name: string;
+      }
+    >;
+  }> {
+    return this.request('POST', '/api/v1/twitch/covers', { items });
   }
 
   public getTwitchCategories(query = '', limit = 60): Promise<{
@@ -1408,6 +1431,14 @@ class ScenaApiClient {
     return this.request('POST', '/api/v1/manga/bookmark/delete', { id });
   }
 
+  public getMangaPageStatus(url: string, title = ''): Promise<IMangaPageStatus> {
+    return this.request('GET', `/api/v1/manga/page-status?url=${encodeURIComponent(url)}&title=${encodeURIComponent(title)}`);
+  }
+
+  public removeMangaChapterBookmarkByUrl(url: string): Promise<{ ok: true; removed: boolean; id: string }> {
+    return this.request('POST', '/api/v1/manga/bookmark/delete', { url });
+  }
+
   public searchMangaCanonicalMetadata(query: string): Promise<{ ok: true; query: string; results: IMangaMetadataMatch[] }> {
     return this.request('GET', `/api/v1/manga/metadata/search?q=${encodeURIComponent(query)}`);
   }
@@ -1426,6 +1457,10 @@ class ScenaApiClient {
 
   public checkMangaNewChapters(seriesId = '', scope: 'all' | 'it' | 'global' = 'all'): Promise<{ ok: true; busy?: boolean; checked: number; updated: number; new_chapters_count: number; overview: IMangaOverviewResponse }> {
     return this.request('POST', '/api/v1/manga/check-releases', { series_id: seriesId, scope });
+  }
+
+  public setMangaSeriesProgress(seriesId: string, chapter: string | number): Promise<{ ok: true; series_id: string; chapter_text: string; overview: IMangaOverviewResponse }> {
+    return this.request('POST', '/api/v1/manga/series/progress', { series_id: seriesId, chapter: String(chapter) });
   }
 
   public markMangaSeriesRead(seriesId: string): Promise<{ ok: true; series_id: string; overview: IMangaOverviewResponse }> {

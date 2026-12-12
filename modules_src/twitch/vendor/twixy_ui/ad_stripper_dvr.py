@@ -3,7 +3,10 @@
 import threading as _dvr_pf_th
 import urllib.parse as _dvr_pf_up
 
-from . import _state
+try:
+    from . import _state
+except ImportError:
+    _state = getattr(_scena_load_local_rel('__init__'), '_state')
 def _parse_quality_height(q_name):
     import re
     s = str(q_name or "").strip().lower()
