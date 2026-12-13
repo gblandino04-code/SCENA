@@ -685,8 +685,9 @@ def choose_firestick_launch_plan(installed_packages, stream_url, player_page_url
     pkgs = set(installed_packages or ())
     mime = content_type or "application/x-mpegurl"
 
+    # La pagina player HTML (YouTube split/embed) va aperta in un browser, non in VLC
     for pkg, label in FIRESTICK_NATIVE_PLAYERS:
-        if pkg in pkgs:
+        if pkg in pkgs and stream_url != player_page_url:
             q_url = shlex.quote(stream_url)
             q_mime = shlex.quote(mime)
             cmd = f"am start -a android.intent.action.VIEW -d {q_url} -t {q_mime} -p {pkg}"

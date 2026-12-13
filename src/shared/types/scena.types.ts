@@ -1010,9 +1010,11 @@ export interface ICastState {
   volume?: number | null;
   mode?: string;
   mime?: string;
+  muted?: boolean;
 }
 
 export interface ICastMediaPayload {
+  media_id?: string;
   source: ScenaSource;
   title: string;
   stream_type: 'hls' | 'mp4' | 'split' | 'embed';
@@ -1042,6 +1044,7 @@ export interface ICastSession {
   rendering_control_url?: string;
   location?: string;
   udn?: string;
+  started_at?: number;
 }
 
 export interface ICastPreparedUrls {

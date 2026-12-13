@@ -52,12 +52,14 @@ def _rewrite_m3u8_lan(
         return mk_proxy_fn(abs_u, is_pl)
 
     out_lines: List[str] = []
+    variant_next = False
     for line in (m3u8_text or "").splitlines():
         st = line.strip()
         if not st:
             out_lines.append(line)
             continue
         if st.startswith("#"):
+            variant_next = variant_next or st.startswith("#EXT-X-STREAM-INF")
             is_media_pl = st.startswith(("#EXT-X-MEDIA:", "#EXT-X-I-FRAME-STREAM-INF:"))
             rewritten = re.sub(
                 r'URI="([^"]+)"',
@@ -66,7 +68,8 @@ def _rewrite_m3u8_lan(
             )
             out_lines.append(rewritten)
         else:
-            out_lines.append(_wrap(st))
+            out_lines.append(_wrap(st, force_playlist=variant_next or "/playlist/" in st.split("?", 1)[0]))
+            variant_next = False
     return "\n".join(out_lines) + "\n"
 
 _BROWSER_UA = (
@@ -99,6 +102,10 @@ def cast_log(msg: str) -> None:
             _CAST_LOG.append(line[:1500])
             if len(_CAST_LOG) > _CAST_LOG_MAX:
                 del _CAST_LOG[: len(_CAST_LOG) - _CAST_LOG_MAX]
+            path = DATA_DIR / "cast_log.txt"
+            fresh = not path.exists() or path.stat().st_size > 500_000
+            with open(path, "w" if fresh else "a", encoding="utf-8") as fh:
+                fh.write(line[:1500] + "\n")
     except Exception:
         pass
 
@@ -562,6 +569,7 @@ def _chromecast_cast(
     title: str,
     mime_type: str,
     is_live: bool = False,
+    fmp4: bool = False,
 ) -> Dict[str, str]:
     """Lancia il Default Media Receiver (CC1AD845) sul Chromecast e carica lo stream LAN."""
     sender_id = "sender-scena-0"
@@ -627,6 +635,8 @@ def _chromecast_cast(
                 },
             },
         }
+        if fmp4:
+            load_payload["media"].update({"hlsSegmentFormat": "fmp4", "hlsVideoSegmentFormat": "fmp4"})
         sock.sendall(_castv2_encode_msg(sender_id, transport_id, _CAST_NS_MEDIA, load_payload))
 
         load_deadline = time.time() + 8.0
@@ -917,6 +927,18 @@ def stop_active_cast() -> bool:
         return False
 
 
+def _hls_is_fmp4(url: str) -> bool:
+    """Il Default Media Receiver presume segmenti TS: per fMP4 va dichiarato nel LOAD."""
+    try:
+        text = requests.get(url, timeout=8).text
+        if "#EXT-X-STREAM-INF" in text:
+            first = text.split("#EXT-X-STREAM-INF", 1)[1].splitlines()[1].strip()
+            text = requests.get(urllib.parse.urljoin(url, first), timeout=8).text
+        return "#EXT-X-MAP" in text
+    except Exception:
+        return False
+
+
 class CastManager:
     """Gestore trasmissione globale SCENA (LAN relay + SSDP/DLNA + Fire TV Stick / Kodi)."""
 
@@ -924,6 +946,9 @@ class CastManager:
         global _ACTIVE_MANAGER
         _ACTIVE_MANAGER = self
         self._registry: Any = None
+        self._streams: Dict[str, Dict[str, Any]] = {}
+        self._relay_hits: Dict[str, float] = {}
+        self._relay_last_error = ""
         self._local_backend_base_fn = local_backend_base_fn
         self._local_backend_token = local_backend_token
         self._lock = threading.Lock()
@@ -975,7 +1000,7 @@ class CastManager:
 
                 def _cors(self) -> None:
                     self.send_header("Access-Control-Allow-Origin", "*")
-                    self.send_header("Access-Control-Allow-Headers", "Range, Origin, Accept")
+                    self.send_header("Access-Control-Allow-Headers", "Range, Origin, Accept, Content-Type, Accept-Encoding")
                     self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
                     self.send_header("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges")
 
@@ -987,10 +1012,7 @@ class CastManager:
 
                 def _get_stream_if_valid(self, sid: str) -> Optional[Dict[str, Any]]:
                     with mgr._lock:
-                        st = mgr._active_stream
-                    if not st or st.get("sid") != sid:
-                        return None
-                    return st
+                        return mgr._streams.get(sid)
 
                 def _resolve_upstream(self, raw_url: str, st: Dict[str, Any]) -> tuple[str, Dict[str, str]]:
                     u = str(raw_url or "").strip()
@@ -1017,6 +1039,7 @@ class CastManager:
 
                 def _proxy_binary(self, target_url: str, hdrs: Dict[str, str], head_only: bool = False) -> None:
                     req_hdrs = dict(hdrs)
+                    req_hdrs["Accept-Encoding"] = "identity"
                     rng = self.headers.get("Range")
                     if rng:
                         req_hdrs["Range"] = rng
@@ -1026,9 +1049,20 @@ class CastManager:
                         self.send_response(r.status_code)
                         self._cors()
                         ct = r.headers.get("Content-Type", "application/octet-stream")
+                        ext = urllib.parse.urlsplit(target_url).path.lower().rsplit(".", 1)[-1]
+                        if r.status_code < 300:
+                            ct = {"ts": "video/mp2t", "m4s": "video/mp4", "mp4": "video/mp4",
+                                  "aac": "audio/aac", "vtt": "text/vtt"}.get(ext, ct)
+                        else:
+                            mgr._relay_last_error = f"il sito di origine risponde HTTP {r.status_code}"
                         self.send_header("Content-Type", ct)
-                        if r.headers.get("Content-Length"):
+                        encoded = r.headers.get("Content-Encoding", "identity") != "identity"
+                        if r.headers.get("Content-Length") and not encoded:
                             self.send_header("Content-Length", r.headers["Content-Length"])
+                        else:
+                            # senza lunghezza la TV capisce la fine solo dalla chiusura
+                            self.send_header("Connection", "close")
+                            self.close_connection = True
                         if r.headers.get("Content-Range"):
                             self.send_header("Content-Range", r.headers["Content-Range"])
                         self.send_header("Accept-Ranges", r.headers.get("Accept-Ranges", "bytes"))
@@ -1050,6 +1084,7 @@ class CastManager:
                         )
                     except Exception:
                         pass
+                    mgr._relay_hits[self.client_address[0]] = time.time()
                     parsed = urllib.parse.urlsplit(self.path)
                     parts = [p for p in parsed.path.split("/") if p]
                     qs = urllib.parse.parse_qs(parsed.query)
@@ -1105,6 +1140,10 @@ class CastManager:
                         if action in ("stream.m3u8", "hls"):
                             raw_u = (qs.get("url") or [st.get("playback_url") or ""])[0]
                             upstream_u, hdrs = self._resolve_upstream(raw_u, st)
+                            if qs.get("referer"):
+                                hdrs["Referer"] = qs["referer"][0]
+                            if qs.get("origin"):
+                                hdrs["Origin"] = qs["origin"][0]
                             r = requests.get(upstream_u, headers=hdrs, timeout=18)
                             r.raise_for_status()
                             ct = r.headers.get("Content-Type", "")
@@ -1178,6 +1217,7 @@ class CastManager:
                         cast_log(f"RELAY connessione chiusa dal client ({self.client_address[0]}) su {parsed.path}")
                     except Exception as exc:
                         cast_log(f"RELAY errore 502 su {parsed.path}: {exc}")
+                        mgr._relay_last_error = f"il PC non scarica il flusso ({exc.__class__.__name__})"
                         try:
                             self.send_response(502)
                             self._cors()
@@ -1493,8 +1533,12 @@ class CastManager:
 
         port = self._ensure_relay()
         lan_ip = _detect_lan_ip(target_ip)
-        sid = secrets.token_urlsafe(8)
+        key = (playback_url, str(media.get("audio_url") or ""), embed_url, stream_type,
+               str(media.get("referer") or ""), str(media.get("origin") or ""))
+        with self._lock:
+            sid = next((k for k, v in self._streams.items() if v.get("key") == key), "") or secrets.token_urlsafe(8)
         st_obj = {
+            "key": key,
             "sid": sid,
             "source": str(media.get("source") or "scena"),
             "title": str(media.get("title") or "SCENA"),
@@ -1509,6 +1553,12 @@ class CastManager:
         }
         with self._lock:
             self._active_stream = st_obj
+            self._streams.pop(sid, None)
+            self._streams[sid] = st_obj
+            in_use = str((self._active_session or {}).get("stream_url") or "")
+            for old in list(self._streams)[:-8]:
+                if f"/cast/{old}/" not in in_use:
+                    del self._streams[old]
 
         base = f"http://{lan_ip}:{port}/cast/{sid}"
         stream_lan_url = f"{base}/stream.m3u8" if stream_type == "hls" else f"{base}/media"
@@ -1541,6 +1591,32 @@ class CastManager:
         if isinstance(prev, dict) and prev.get("kind") == "dlna":
             self.stop_cast()
 
+        from .cast import youtube_cc
+
+        vid = youtube_cc.video_id(media)
+        if kind == "chromecast" and vid:
+            if not ip:
+                raise ValueError("Indirizzo IP Chromecast mancante.")
+            cast_log(f"START youtube su Chromecast video={vid} ip={ip}")
+            try:
+                res = youtube_cc.launch(ip, port, vid)
+            except Exception as exc:
+                cast_log(f"YouTube su Chromecast fallito: {exc}")
+                _chromecast_stop(ip, port)
+                raise
+            session = {
+                "active": True, "kind": "chromecast", "provider": "chromecast", "mode": "youtube",
+                "device_name": name, "ip": ip, "port": port, **res, "started_at": time.time(),
+                "player_label": "Chromecast (app YouTube)", "title": str(media.get("title") or "YouTube"),
+                "source": "youtube", "stream_url": "", "player_page_url": "",
+                "capabilities": self.providers.chromecast.capabilities.to_dict(),
+            }
+            with self._lock:
+                self._active_session = session
+            self._remember_last_provider("chromecast")
+            _notify_android("castStarted", name)
+            return {"ok": True, "session": session}
+
         prep = self.prepare_stream(media, target_ip=ip)
         stream_url = prep["stream_url"]
         player_page_url = prep["player_page_url"]
@@ -1560,14 +1636,24 @@ class CastManager:
                 raise ValueError(
                     "Questo video YouTube è in modalità Embed iframe e non può essere inviato via CastV2 diretto."
                 )
-            cc_res = _chromecast_cast(
+            local = f"http://127.0.0.1:{prep['relay_port']}/cast/{prep['sid']}/stream.m3u8"
+            fmp4 = st_type == "hls" and _hls_is_fmp4(local)
+            self._relay_hits.pop(ip, None)
+            self._relay_last_error = ""
+            try:
+                cc_res = _chromecast_cast(
                 ip=ip,
                 port=port,
                 stream_url=stream_url,
                 title=title,
                 mime_type=mime,
                 is_live=bool(media.get("is_live", False)),
-            )
+                fmp4=fmp4,
+                )
+            except Exception as exc:
+                cast_log(f"Chromecast avvio fallito: {exc}")
+                _chromecast_stop(ip, port)  # non lasciare la TV ferma sul logo Cast
+                raise RuntimeError(f"{exc} {self.explain_failure(ip)}") from exc
             session = {
                 "active": True,
                 "kind": "chromecast",
@@ -1636,6 +1722,13 @@ class CastManager:
             }
 
         session.setdefault("provider", "chromecast" if kind == "chromecast" else "firestick")
+        session["started_at"] = time.time()
+        if kind == "chromecast":
+            session["capabilities"] = self.providers.chromecast.capabilities.to_dict()
+        else:
+            from .cast.firestick_ctl import capabilities
+
+            session["capabilities"] = capabilities(session)
         with self._lock:
             self._active_session = session
         self._remember_last_provider(session["provider"])
@@ -1668,24 +1761,32 @@ class CastManager:
                 self._active_session = None
             raise
         session = dl.session_info(media)
+        session["started_at"] = time.time()
         with self._lock:
             self._active_session = session
         self._remember_last_provider("dlna")
         return {"ok": True, "session": session, "state": dl.get_state()}
 
+    def explain_failure(self, ip: str) -> str:
+        if ip not in self._relay_hits:
+            return ("La TV non ha mai contattato il PC: consenti SCENA nel firewall di Windows (reti private) "
+                    "e controlla che PC e TV siano sulla stessa rete (senza VPN).")
+        return f"La TV raggiunge il PC ma non riesce a riprodurre: {self._relay_last_error or 'formato non supportato'}."
+
     def control_cast(self, action: str, position_sec: Optional[float] = None, value: Optional[float] = None) -> Dict[str, Any]:
-        """Controlli remoti: solo la TV DLNA. Per gli altri provider risponde come prima (handled: false)."""
+        """Controlli remoti sul provider della sessione attiva."""
         a = str(action or "").strip().lower()
         with self._lock:
             sess = self._active_session
-        if isinstance(sess, dict) and str(sess.get("kind") or "") == "dlna" and self._registry is not None:
-            from .cast.provider import NotSupported
+        prov = self.providers.get(str(sess.get("kind") or "")) if isinstance(sess, dict) else None
+        if prov is None:
+            return {"ok": True, "handled": False, "action": a}
+        from .cast.provider import NotSupported
 
-            try:
-                return self._registry.dlna.control(a, position_sec if a == "seek" else value)
-            except NotSupported as exc:
-                return {"ok": True, "handled": False, "action": a, "message": str(exc)}
-        return {"ok": True, "handled": False, "action": a}
+        try:
+            return prov.control(a, position_sec if a == "seek" else value)
+        except NotSupported as exc:
+            return {"ok": True, "handled": False, "action": a, "message": str(exc)}
 
     def stop_cast(self) -> Dict[str, Any]:
         with self._lock:
@@ -1725,14 +1826,16 @@ class CastManager:
             st = self._active_stream
         provider_state: Optional[Dict[str, Any]] = None
         reg = self._registry
-        if isinstance(sess, dict) and sess.get("kind") == "dlna" and reg is not None:
-            provider_state = reg.dlna.get_state()
+        if isinstance(sess, dict):
+            reg = self.providers
+            provider_state = reg.get(str(sess.get("kind") or "")).get_state()
             if provider_state.get("status") == "idle":
                 # la TV ha fermato la riproduzione: la sessione non e' piu' attiva
                 with self._lock:
                     if self._active_session is sess:
                         self._active_session = None
                 sess = None
+                _notify_android("castStopped")
         return {
             "ok": True,
             "lan_ip": _detect_lan_ip(),

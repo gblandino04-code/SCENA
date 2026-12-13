@@ -87,6 +87,8 @@ import type {
 import { formatDuration, getSourceLabel } from '@/shared/utils/format';
 import { isElectronDesktop, setNativeFullscreen, setNativeKeepScreenOn } from '@/shared/utils/platformBridge';
 import { CastModal } from '../../components/CastModal';
+import { CastOverlay } from '../../components/CastOverlay';
+import { useCastMirror } from '../../components/useCastMirror';
 import {
   useAnimeEpisodesForPlayer,
   usePlayerStream,
@@ -295,6 +297,9 @@ export function PlayerPage() {
   const castSessionRef = useRef<ICastSession | null>(null);
   const lastCastMediaKeyRef = useRef<string>('');
   const lastCastSyncAtRef = useRef<number>(0);
+  const castStartAtRef = useRef<number>(0);
+  const castPositionRef = useRef<number>(0);
+  const castMirrorRef = useRef<ReturnType<typeof useCastMirror> | null>(null);
 
   useEffect(() => {
     castSessionRef.current = castSession;
@@ -786,20 +791,6 @@ export function PlayerPage() {
       .catch(() => { });
   }, []);
 
-  // Sessione DLNA: se la TV interrompe la riproduzione, il pulsante Trasmetti torna allo stato normale
-  useEffect(() => {
-    if (castSession?.kind !== 'dlna') return undefined;
-    const timer = window.setInterval(() => {
-      scenaClient
-        .getCastStatus()
-        .then((res) => {
-          if (!res.session) setCastSession(null);
-        })
-        .catch(() => { });
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [castSession?.kind]);
-
   // (Reset per-target anticipato sopra gli effetti di cronologia/resume)
 
   // Se l'utente apre una Serie TV senza episodeId, seleziona l'episodio richiesto (es. da Bookmark Continua S2 E6) oppure il 1° della stagione
@@ -1094,6 +1085,7 @@ export function PlayerPage() {
     if (!effectiveUrl && !youtubeEmbedSrc) return null;
     return {
       source: target.source,
+      media_id: target.mediaId,
       title: streamQuery.data?.title || target.title,
       stream_type: useYouTubeIframe ? 'embed' : streamType,
       playback_url: effectiveUrl,
@@ -1115,12 +1107,18 @@ export function PlayerPage() {
   // Se una sessione Cast è attiva (es. ospite WatchParty in TV) e il leader cambia contenuto, aggiorna automaticamente la TV
   useEffect(() => {
     const sess = castSessionRef.current;
-    if (!sess?.active || !castMediaPayload) return;
+    if (!sess?.active) {
+      lastCastMediaKeyRef.current = '';
+      return;
+    }
+    if (!castMediaPayload) return;
     const mediaKey = `${castMediaPayload.source}|${castMediaPayload.playback_url || ''}|${castMediaPayload.embed_url || ''}|${castMediaPayload.title || ''}`;
     if (!mediaKey || lastCastMediaKeyRef.current === mediaKey) return;
     const prevKey = lastCastMediaKeyRef.current;
     lastCastMediaKeyRef.current = mediaKey;
     if (!prevKey) return;
+    castStartAtRef.current = 0;
+    castPositionRef.current = 0;
 
     const sessAny = sess as unknown as Record<string, unknown>;
     const devicePayload = {
@@ -1145,7 +1143,7 @@ export function PlayerPage() {
         })
         .catch(() => { });
     }
-  }, [castMediaPayload]);
+  }, [castMediaPayload, castSession?.active]);
 
   // Montaggio media su HTML5 <video> + hls.js (+ <audio> per YouTube split adaptive)
   useEffect(() => {
@@ -1484,14 +1482,14 @@ export function PlayerPage() {
     };
 
     const onPlay = () => {
-      setIsPlaying(true);
+      if (!castSessionRef.current?.active) setIsPlaying(true);
       if (streamType === 'split' && audioEl && audioUrl) {
         if (Math.abs(audioEl.currentTime - videoEl.currentTime) > 0.25) {
           audioEl.currentTime = videoEl.currentTime;
         }
         audioEl.play().catch(() => { });
       }
-      if (isLeaderConnected && !suppressSyncRef.current) {
+      if (isLeaderConnected && !suppressSyncRef.current && !castSessionRef.current?.active) {
         sendControlRef.current.mutate({
           action: 'play',
           pos_ms: Math.round((videoEl.currentTime || 0) * 1000),
@@ -1530,12 +1528,12 @@ export function PlayerPage() {
     };
 
     const onPause = () => {
-      setIsPlaying(false);
+      if (!castSessionRef.current?.active) setIsPlaying(false);
       if (videoEl.playbackRate !== 1) videoEl.playbackRate = 1;
       if (streamType === 'split' && audioEl) {
         audioEl.pause();
       }
-      if (isLeaderConnected && !suppressSyncRef.current) {
+      if (isLeaderConnected && !suppressSyncRef.current && !castSessionRef.current?.active) {
         sendControlRef.current.mutate({
           action: 'pause',
           pos_ms: Math.round((videoEl.currentTime || 0) * 1000),
@@ -1550,6 +1548,7 @@ export function PlayerPage() {
         loadedStreamKeyRef.current = activeTargetKeyRef.current;
         hasRealPlaybackRef.current = true;
       }
+      if (castSessionRef.current?.active) return;
       setCurrentTime(ct);
       if (Number.isFinite(videoEl.duration)) {
         setDuration(videoEl.duration);
@@ -1571,7 +1570,7 @@ export function PlayerPage() {
       if (streamType === 'split' && audioEl && audioUrl) {
         audioEl.currentTime = videoEl.currentTime;
       }
-      if (isLeaderConnected && !suppressSyncRef.current) {
+      if (isLeaderConnected && !suppressSyncRef.current && !castSessionRef.current?.active) {
         leaderSeekPendingPlayRef.current = !videoEl.paused;
         sendControlRef.current.mutate({
           action: 'seek',
@@ -1702,7 +1701,7 @@ export function PlayerPage() {
         }
         ytTimeRef.current = curTime;
         ytTimeAtRef.current = now;
-        setCurrentTime(curTime);
+        if (!castSessionRef.current?.active) setCurrentTime(curTime);
         if (jumped && isLeaderConnected && !suppressSyncRef.current) {
           sendControlRef.current.mutate({
             action: 'seek',
@@ -2085,6 +2084,10 @@ export function PlayerPage() {
   const handleTogglePlay = useCallback(() => {
     if (isWpGuest) return;
     bumpHud();
+    if (castSessionRef.current?.active) {
+      castMirrorRef.current?.toggle();
+      return;
+    }
     if (mpvEmbeddedActive) {
       const nextPaused = isPlaying;
       mpvPlayingRef.current = !nextPaused;
@@ -2152,6 +2155,10 @@ export function PlayerPage() {
     (deltaSec: number) => {
       if (isWpGuest) return;
       bumpHud();
+      if (castSessionRef.current?.active) {
+        castMirrorRef.current?.seekBy(deltaSec);
+        return;
+      }
       if (useYouTubeIframe) {
         if (streamQuery.data?.isLive) return;
         const dur = duration || Number(streamQuery.data?.durationSec || 0) || 0;
@@ -2463,6 +2470,60 @@ export function PlayerPage() {
     });
   };
 
+  const isCasting = Boolean(castSession?.active);
+  const castMirror = useCastMirror(castSession, Boolean(streamQuery.data?.isLive), castStartAtRef, setCastSession);
+  castMirrorRef.current = castMirror;
+  const castDuration = castMirror.state?.duration_sec || duration || Number(streamQuery.data?.durationSec || 0);
+  useEffect(() => {
+    if (!isCasting) return;
+    const { position, state } = castMirror;
+    if (position != null && !streamQuery.data?.isLive) {
+      castPositionRef.current = position;
+      setCurrentTime(position);
+    }
+    if (state?.duration_sec) setDuration(state.duration_sec);
+    if (state?.status === 'playing' || state?.status === 'paused') setIsPlaying(state.status === 'playing');
+  }, [isCasting, castMirror.position, castMirror.state]);
+
+  useEffect(() => {
+    if (!isCasting) return undefined;
+    const videoEl = videoRef.current;
+    const audioEl = audioRef.current;
+    const wasMuted = Boolean(videoEl?.muted);
+    if (videoEl && !castStartAtRef.current) castStartAtRef.current = videoEl.currentTime || 0;
+    if (useYouTubeIframe) castStartAtRef.current = ytTimeRef.current || 0;
+    castPositionRef.current = 0;
+    const hold = () => {
+      if (videoEl) {
+        videoEl.muted = true;
+        if (!videoEl.paused) videoEl.pause();
+      }
+      audioEl?.pause();
+      if (mpvEmbeddedActiveRef.current) {
+        mpvPlayingRef.current = false;
+        scenaClient.sendTwitchMpvCommand('pause', true).catch(() => { });
+      }
+    };
+    hold();
+    videoEl?.addEventListener('play', hold);
+    const timer = window.setInterval(hold, 1500);
+    // Allinea il player nascosto alla TV, cosi' la cronologia salva il punto giusto
+    const sync = window.setInterval(() => {
+      const pos = castPositionRef.current;
+      if (videoEl && pos > 3 && !wpState?.connected && !streamQuery.data?.isLive) videoEl.currentTime = pos;
+    }, 15_000);
+    return () => {
+      window.clearInterval(timer);
+      window.clearInterval(sync);
+      videoEl?.removeEventListener('play', hold);
+      castStartAtRef.current = 0;
+      if (!videoEl) return;
+      videoEl.muted = wasMuted;
+      if (streamQuery.data?.isLive) videoEl.play().catch(() => { });
+      else if (castPositionRef.current > 3) videoEl.currentTime = castPositionRef.current;
+    };
+  }, [isCasting, currentTargetIdentityKey, effectiveUrl, mpvEmbeddedActive]);
+
   useEffect(() => {
     const videoEl = videoRef.current;
     if (!videoEl || useYouTubeIframe) return;
@@ -2551,6 +2612,10 @@ export function PlayerPage() {
   const seekPlayerTo = useCallback(
     (targetSec: number) => {
       const sec = Math.max(0, targetSec);
+      if (castSessionRef.current?.active) {
+        castMirrorRef.current?.seek(sec);
+        return;
+      }
       if (useYouTubeIframe) {
         ytTimeRef.current = sec;
         ytTimeAtRef.current = Date.now();
@@ -2884,6 +2949,7 @@ export function PlayerPage() {
   }, [target?.source, showTwixySettings]);
 
   const mpvOverlayBlocked = Boolean(
+    castSession?.active ||
     !isPip && (
       showTwixySettings ||
       externalModalBlockingMpv ||
@@ -3418,6 +3484,10 @@ export function PlayerPage() {
 
   const handleSeekChange = (val: number) => {
     if (isWpGuest) return;
+    if (castSessionRef.current?.active) {
+      castMirrorRef.current?.seek(val);
+      return;
+    }
     const videoEl = videoRef.current;
     if (!videoEl) return;
     videoEl.currentTime = val;
@@ -3778,6 +3848,7 @@ export function PlayerPage() {
     !diagOpen &&
     resumePromptSec === null;
   const showVodOnScreenHud =
+    !castSession?.active &&
     !isMiniMode &&
     !isWpGuest &&
     !useYouTubeIframe &&
@@ -3921,7 +3992,18 @@ export function PlayerPage() {
                 if (!isMiniMode && !isFullscreen) setHudVisible(true);
               }}
             >
-              {useTwitchWebview ? (
+              {castSession?.active ? (
+                <CastOverlay
+                  session={castSession}
+                  mirror={castMirror}
+                  duration={castDuration}
+                  isLive={Boolean(streamQuery.data?.isLive)}
+                  compact={isMiniMode}
+                  onSessionChange={setCastSession}
+                  onChangeDevice={() => setShowCastModal(true)}
+                />
+              ) : null}
+              {castSession?.active && (useTwitchWebview || useYouTubeIframe) ? null : useTwitchWebview ? (
                 <webview
                   ref={twitchWebviewRef}
                   key={`tw-wv-${String(target?.mediaId || '').trim().toLowerCase()}`}
