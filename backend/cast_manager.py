@@ -74,6 +74,71 @@ _BROWSER_UA = (
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
+# ---------------------------------------------------------------------
+# Diagnostica Trasmetti (solo log: nessuna modifica al comportamento)
+# ---------------------------------------------------------------------
+_CAST_LOG: List[str] = []
+_CAST_LOG_LOCK = threading.Lock()
+_CAST_LOG_MAX = 400
+_RX_SECRET_QS = re.compile(r"(?i)([?&](?:token|access_token|key|sig|signature|auth|session|sid_token|hdnts|hdntl|policy|expires)=)[^&\s\"']+")
+_RX_BEARER = re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]+")
+
+
+def _cast_mask(text: Any) -> str:
+    s = str(text or "")
+    s = _RX_SECRET_QS.sub(r"\1<MASK>", s)
+    s = _RX_BEARER.sub(r"\1<MASK>", s)
+    s = re.sub(r"(?i)(cookie|authorization|x-scena-token)\s*[:=]\s*[^\r\n]+", r"\1: <MASK>", s)
+    return s
+
+
+def cast_log(msg: str) -> None:
+    try:
+        line = f"[{time.strftime('%H:%M:%S')}] {_cast_mask(msg)}"
+        with _CAST_LOG_LOCK:
+            _CAST_LOG.append(line[:1500])
+            if len(_CAST_LOG) > _CAST_LOG_MAX:
+                del _CAST_LOG[: len(_CAST_LOG) - _CAST_LOG_MAX]
+    except Exception:
+        pass
+
+
+def get_cast_log() -> List[str]:
+    with _CAST_LOG_LOCK:
+        return list(_CAST_LOG)
+
+
+def clear_cast_log() -> None:
+    with _CAST_LOG_LOCK:
+        _CAST_LOG.clear()
+
+
+def _list_local_ipv4() -> List[Dict[str, str]]:
+    """Elenco best-effort delle interfacce IPv4 locali (nome, IP) solo per diagnostica."""
+    out: List[Dict[str, str]] = []
+    try:
+        import fcntl  # type: ignore
+
+        for _idx, name in socket.if_nameindex():
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                packed = struct.pack("256s", name.encode("utf-8")[:15])
+                res = fcntl.ioctl(s.fileno(), 0x8915, packed)  # SIOCGIFADDR
+                out.append({"iface": name, "ip": socket.inet_ntoa(res[20:24])})
+            except Exception:
+                out.append({"iface": name, "ip": ""})
+            finally:
+                s.close()
+        return out
+    except Exception:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            out.append({"iface": "host", "ip": info[4][0]})
+    except Exception:
+        pass
+    return out
+
 
 class _DaemonLanServer(ThreadingHTTPServer):
     daemon_threads = True
@@ -273,6 +338,9 @@ def _dlna_soap_call(control_url: str, action: str, inner_xml: str, timeout: floa
         },
         timeout=timeout,
     )
+    cast_log(
+        f"SOAP {action} -> {control_url} HTTP {resp.status_code}\n  req: {inner_xml[:900]}\n  resp: {(resp.text or '')[:700]}"
+    )
     resp.raise_for_status()
 
 
@@ -307,6 +375,43 @@ def _dlna_cast(control_url: str, media_url: str, title: str, mime_type: str) -> 
         "<InstanceID>0</InstanceID><Speed>1</Speed>",
         timeout=5.0,
     )
+
+
+def _dlna_poll_transport_info(control_url: str, seconds: float = 20.0, every: float = 1.5) -> None:
+    """Solo diagnostica: logga lo stato GetTransportInfo della TV per capire se passa davvero a PLAYING."""
+    service = "urn:schemas-upnp-org:service:AVTransport:1"
+    envelope = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+        's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
+        f'<u:GetTransportInfo xmlns:u="{service}"><InstanceID>0</InstanceID></u:GetTransportInfo>'
+        "</s:Body></s:Envelope>"
+    ).encode("utf-8")
+    t_end = time.time() + seconds
+    last = ""
+    while time.time() < t_end:
+        try:
+            r = requests.post(
+                control_url,
+                data=envelope,
+                headers={
+                    "Content-Type": 'text/xml; charset="utf-8"',
+                    "SOAPAction": f'"{service}#GetTransportInfo"',
+                },
+                timeout=3.0,
+            )
+            st = re.search(r"<CurrentTransportState>([^<]*)</CurrentTransportState>", r.text or "")
+            ss = re.search(r"<CurrentTransportStatus>([^<]*)</CurrentTransportStatus>", r.text or "")
+            cur = f"{st.group(1) if st else '?'}/{ss.group(1) if ss else '?'} (HTTP {r.status_code})"
+            if cur != last:
+                cast_log(f"DLNA GetTransportInfo: {cur}")
+                last = cur
+        except Exception as exc:
+            cur = f"errore: {exc}"
+            if cur != last:
+                cast_log(f"DLNA GetTransportInfo {cur}")
+                last = cur
+        time.sleep(every)
 
 
 def _dlna_stop(control_url: str) -> None:
@@ -869,6 +974,7 @@ class CastManager:
                     if rng:
                         req_hdrs["Range"] = rng
                     r = requests.get(target_url, headers=req_hdrs, stream=True, timeout=25)
+                    cast_log(f"RELAY upstream {target_url[:200]} -> HTTP {r.status_code} CT={r.headers.get('Content-Type')} CL={r.headers.get('Content-Length')}")
                     try:
                         self.send_response(r.status_code)
                         self._cors()
@@ -889,6 +995,14 @@ class CastManager:
                         r.close()
 
                 def _handle_request(self, head_only: bool = False) -> None:
+                    try:
+                        cast_log(
+                            f"RELAY {'HEAD' if head_only else 'GET'} {self.path[:240]} da {self.client_address[0]} "
+                            f"Host={self.headers.get('Host')} Range={self.headers.get('Range')} "
+                            f"UA={self.headers.get('User-Agent')} getcontentFeatures={self.headers.get('getcontentFeatures.dlna.org')}"
+                        )
+                    except Exception:
+                        pass
                     parsed = urllib.parse.urlsplit(self.path)
                     parts = [p for p in parsed.path.split("/") if p]
                     qs = urllib.parse.parse_qs(parsed.query)
@@ -1014,8 +1128,9 @@ class CastManager:
                         self.send_header("Content-Length", "0")
                         self.end_headers()
                     except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                        pass
-                    except Exception:
+                        cast_log(f"RELAY connessione chiusa dal client ({self.client_address[0]}) su {parsed.path}")
+                    except Exception as exc:
+                        cast_log(f"RELAY errore 502 su {parsed.path}: {exc}")
                         try:
                             self.send_response(502)
                             self._cors()
@@ -1096,6 +1211,7 @@ class CastManager:
         except Exception:
             fmod = None
         lan_ip = _detect_lan_ip()
+        cast_log(f"DISCOVER avvio: lan_ip(_detect_lan_ip)={lan_ip} interfacce={_list_local_ipv4()}")
         devices_by_id: Dict[str, Dict[str, Any]] = {}
         seen_ips: set[str] = set()
         chromecast_ips: set[str] = set()
@@ -1159,11 +1275,14 @@ class CastManager:
                         break
                 if loc and loc not in locations:
                     locations[loc] = (addr[0], text)
+                    cast_log(f"SSDP risposta da {addr[0]} LOCATION={loc}")
         finally:
             try:
                 sock.close()
             except Exception:
                 pass
+        if not locations:
+            cast_log("SSDP: nessuna risposta (multicast probabilmente non uscito dall'interfaccia giusta)")
 
         for loc, (src_ip, hdrs_txt) in list(locations.items())[:24]:
             try:
@@ -1339,6 +1458,11 @@ class CastManager:
         st_type = prep["stream_type"]
         title = str(media.get("title") or "SCENA")
         mime = "application/x-mpegurl" if st_type == "hls" else "video/mp4"
+        cast_log(
+            f"START kind={kind} device={name} ip={ip} port={port} ctrl={ctrl_url} "
+            f"lan_ip_scelto={prep.get('lan_ip')} stream_url={stream_url} mime={mime} "
+            f"stream_type={st_type} is_live={media.get('is_live')} playback_url={str(media.get('playback_url') or '')[:200]}"
+        )
 
         if kind == "chromecast":
             if not ip:
@@ -1379,6 +1503,7 @@ class CastManager:
                     "Apri il link TV nel browser della Smart TV oppure usa una Firestick/Android TV."
                 )
             _dlna_cast(ctrl_url, stream_url, title, mime)
+            threading.Thread(target=_dlna_poll_transport_info, args=(ctrl_url,), daemon=True).start()
             session = {
                 "active": True,
                 "kind": "dlna",

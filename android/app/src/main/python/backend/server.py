@@ -1900,6 +1900,10 @@ class ScenaBackendServer:
                         self._send_json(200, app.cast_manager.get_status())
                         return
 
+                    if path == "/api/v1/cast/diagnostics":
+                        from .cast_manager import get_cast_log
+                        self._send_json(200, {"ok": True, "logs": get_cast_log()})
+                        return
                     if path == "/api/v1/cast/devices":
                         self._send_json(200, app.cast_manager.discover_devices())
                         return
