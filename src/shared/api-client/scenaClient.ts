@@ -14,7 +14,10 @@ import type {
   ICastDevice,
   ICastMediaPayload,
   ICastPreparedUrls,
+  ICastProvidersResponse,
   ICastSession,
+  ICastState,
+  CastProviderId,
   IMovieTvArchiveResponse,
   IMovieTvFiltersResponse,
   IMovieTvSlider,
@@ -1315,12 +1318,43 @@ class ScenaApiClient {
   }
 
   /* --- Global Cast --- */
-  public getCastStatus(): Promise<{ ok: true; lan_ip: string; relay_port: number; session: ICastSession | null; prepared: boolean }> {
+  public getCastStatus(): Promise<{ ok: true; lan_ip: string; relay_port: number; session: ICastSession | null; prepared: boolean; provider_state?: ICastState | null }> {
     return this.request('GET', '/api/v1/cast/status');
   }
 
-  public discoverCastDevices(): Promise<{ ok: true; lan_ip: string; devices: ICastDevice[]; active_session: ICastSession | null }> {
-    return this.request('GET', '/api/v1/cast/devices');
+  public discoverCastDevices(provider?: CastProviderId): Promise<{ ok: true; lan_ip: string; devices: ICastDevice[]; active_session: ICastSession | null }> {
+    return this.request('GET', provider ? `/api/v1/cast/devices?provider=${provider}` : '/api/v1/cast/devices');
+  }
+
+  public getCastProviders(): Promise<ICastProvidersResponse> {
+    return this.request('GET', '/api/v1/cast/providers');
+  }
+
+  public castControl(
+    action: 'play' | 'pause' | 'seek' | 'volume' | 'mute' | 'unmute',
+    opts: { position_sec?: number; value?: number } = {}
+  ): Promise<{ ok: true; handled: boolean; message?: string }> {
+    return this.request('POST', '/api/v1/cast/control', { action, ...opts });
+  }
+
+  public addDlnaDevice(ip: string, name = ''): Promise<{ ok: true; device: ICastDevice; devices: ICastDevice[] }> {
+    return this.request('POST', '/api/v1/cast/dlna/manual', { ip, name });
+  }
+
+  public testDlnaDevice(ip: string): Promise<{ ok: true; name: string; model: string; local_ip: string; transport_state: string; transport_error?: string }> {
+    return this.request('POST', '/api/v1/cast/dlna/test', { ip });
+  }
+
+  public removeDlnaDevice(ip: string): Promise<{ ok: true; devices: ICastDevice[] }> {
+    return this.request('DELETE', `/api/v1/cast/dlna/manual/${encodeURIComponent(ip)}`);
+  }
+
+  public getCastDiagnostics(): Promise<{ ok: true; logs: string[]; interfaces: unknown[]; network_pref: string; dlna_state: ICastState }> {
+    return this.request('GET', '/api/v1/cast/diagnostics');
+  }
+
+  public clearCastDiagnostics(): Promise<{ ok: true }> {
+    return this.request('POST', '/api/v1/cast/diagnostics/clear', {});
   }
 
   public prepareCastStream(media: ICastMediaPayload): Promise<ICastPreparedUrls> {

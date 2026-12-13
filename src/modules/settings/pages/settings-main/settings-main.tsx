@@ -4,6 +4,7 @@ import {
   Bell,
   BookOpen,
   Bookmark,
+  Cast,
   Check,
   Cloud,
   Copy,
@@ -32,12 +33,14 @@ import { applyThemeToDocument, useAppShellStore } from '@/shared/store/appShell.
 import type { ICoreUpdateStatus, PlayerExitBehavior, ScenaTheme } from '@/shared/types/scena.types';
 import { copyToClipboard, isElectronDesktop } from '@/shared/utils/platformBridge';
 import { useSettings, useSettingsMutations } from '../../hooks/useSettings';
+import { CastSettingsSection } from '../../components/CastSettingsSection';
 import styles from './settings-main.module.css';
 
 type SettingsSectionId =
   | 'account_sync'
   | 'appearance'
   | 'bookmarks'
+  | 'cast'
   | 'sport'
   | 'twitch'
   | 'youtube'
@@ -58,6 +61,7 @@ const SETTINGS_NAV: Array<{
   { id: 'account_sync', label: 'Account e Sync', desc: 'Login globale SCENA, backup e cloud', icon: Cloud },
   { id: 'appearance', label: 'Aspetto & Player', desc: 'Tema, uscita video e scorciatoie', icon: Palette },
   { id: 'bookmarks', label: 'Bookmarks', desc: 'Stato live Twitch, frequenza e ordine', icon: Bookmark },
+  { id: 'cast', label: 'Trasmissione', desc: 'Chromecast, Firestick e TV DLNA', icon: Cast },
   { id: 'sport', label: 'Sport', desc: 'Filtro Italia/Tutti, cache SWR e loghi', icon: Trophy },
   { id: 'twitch', label: 'Twitch', desc: 'Adatta/Riempi, profili MPV e blocco ad', icon: Tv },
   { id: 'youtube', label: 'YouTube', desc: 'Accesso Device Flow, test e diagnostica', icon: PlaySquare, androidOnly: true },
@@ -2313,6 +2317,8 @@ export function SettingsPage() {
               ) : null}
             </section>
           ) : null}
+
+          {activeSection === 'cast' ? <CastSettingsSection /> : null}
 
           {activeSection === 'sport' ? (
             <section className={`ft-card ${styles.section}`}>

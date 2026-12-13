@@ -1,0 +1,4 @@
+.tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.controls { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+.range { flex: 1 1 140px; min-width: 0; accent-color: currentColor; }

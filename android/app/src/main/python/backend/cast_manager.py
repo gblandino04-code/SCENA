@@ -891,10 +891,39 @@ def _discover_chromecasts_mdns(timeout: float = 1.4, lan_ip: str = "") -> List[D
     return results
 
 
+_ACTIVE_MANAGER: Optional["CastManager"] = None
+
+
+def _notify_android(method: str, *args: Any) -> None:
+    """Lock e notifica del foreground service (no-op fuori da Android)."""
+    try:
+        from java import jclass  # type: ignore
+
+        getattr(jclass("com.scena.app.ScenaBackendService"), method)(*args)
+    except Exception:
+        pass
+
+
+def stop_active_cast() -> bool:
+    """Chiamata dal Kotlin (pulsante 'Interrompi' della notifica): ferma la trasmissione in corso."""
+    mgr = _ACTIVE_MANAGER
+    if mgr is None:
+        return False
+    try:
+        mgr.stop_cast()
+        return True
+    except Exception as exc:
+        cast_log(f"stop_active_cast errore: {exc}")
+        return False
+
+
 class CastManager:
     """Gestore trasmissione globale SCENA (LAN relay + SSDP/DLNA + Fire TV Stick / Kodi)."""
 
     def __init__(self, local_backend_base_fn: Any, local_backend_token: str) -> None:
+        global _ACTIVE_MANAGER
+        _ACTIVE_MANAGER = self
+        self._registry: Any = None
         self._local_backend_base_fn = local_backend_base_fn
         self._local_backend_token = local_backend_token
         self._lock = threading.Lock()
@@ -904,6 +933,24 @@ class CastManager:
         self._active_session: Optional[Dict[str, Any]] = None
         self._adb_key_path = str(DATA_DIR / "scena_adb_key.json")
         self._firestick_mod: Any = None
+
+    @property
+    def providers(self) -> Any:
+        """Registro dei provider (Chromecast/Firestick = adapter sul motore esistente, DLNA = nuovo)."""
+        if self._registry is None:
+            from .cast.manager import ProviderRegistry
+
+            registry = ProviderRegistry(self)
+            with self._lock:
+                if self._registry is None:
+                    self._registry = registry
+        return self._registry
+
+    def _remember_last_provider(self, provider_id: str) -> None:
+        try:
+            self.providers.remember_last(provider_id)
+        except Exception:
+            pass
 
     def _ensure_firestick_mod(self) -> Any:
         if self._firestick_mod is None:
@@ -1203,7 +1250,42 @@ class CastManager:
         save_local_config(cfg)
         return {"ok": True, "devices": devs}
 
-    def discover_devices(self, timeout: float = 2.2) -> Dict[str, Any]:
+    def discover_devices(self, timeout: float = 2.2, provider: str = "") -> Dict[str, Any]:
+        """Scoperta dispositivi, opzionalmente per provider (chromecast | firestick | dlna).
+
+        Chromecast e Firestick usano la scansione di sempre (`_discover_legacy`); le TV DLNA vengono
+        dal nuovo provider (SSDP per interfaccia + IP manuali).
+        """
+        pid = str(provider or "").strip().lower()
+        reg = self.providers
+        if pid == "dlna":
+            devs = reg.dlna.discover_devices() if reg.dlna.is_enabled() else []
+            try:
+                from .cast import netutil
+
+                lan = str((netutil.choose_local_ip("") or {}).get("ip") or "")
+            except Exception:
+                lan = ""
+            return {"ok": True, "provider": "dlna", "lan_ip": lan, "devices": devs, "active_session": self._active_session}
+        res = self._discover_legacy(timeout)
+        legacy = [d for d in (res.get("devices") or []) if str(d.get("kind") or "") != "dlna"]
+        if pid in ("chromecast", "firestick"):
+            prov = reg.get(pid)
+            res["devices"] = [d for d in legacy if prov._match(d)] if prov.is_enabled() else []
+            res["provider"] = pid
+            return res
+        out: List[Dict[str, Any]] = [
+            d for d in legacy if reg.get("chromecast" if d.get("kind") == "chromecast" else "firestick").is_enabled()
+        ]
+        if reg.dlna.is_enabled():
+            try:
+                out.extend(reg.dlna.discover_devices())
+            except Exception as exc:
+                cast_log(f"DLNA discover errore: {exc}")
+        res["devices"] = out
+        return res
+
+    def _discover_legacy(self, timeout: float = 2.2) -> Dict[str, Any]:
         """Scansiona la rete LAN cercando Chromecast, Smart TV DLNA, Fire TV Stick / Android TV (ADB :5555) e Kodi (:8080)."""
         fmod = None
         try:
@@ -1452,6 +1534,13 @@ class CastManager:
         name = str(device.get("name") or ip or "TV")
         ctrl_url = str(device.get("control_url") or "").strip()
 
+        if kind == "dlna":
+            return self._start_dlna(device, media)
+        with self._lock:
+            prev = self._active_session
+        if isinstance(prev, dict) and prev.get("kind") == "dlna":
+            self.stop_cast()
+
         prep = self.prepare_stream(media, target_ip=ip)
         stream_url = prep["stream_url"]
         player_page_url = prep["player_page_url"]
@@ -1546,9 +1635,57 @@ class CastManager:
                 "player_page_url": player_page_url,
             }
 
+        session.setdefault("provider", "chromecast" if kind == "chromecast" else "firestick")
         with self._lock:
             self._active_session = session
+        self._remember_last_provider(session["provider"])
+        _notify_android("castStarted", name)
         return {"ok": True, "session": session}
+
+    def _start_dlna(self, device: Dict[str, Any], media: Dict[str, Any]) -> Dict[str, Any]:
+        """TV DLNA: SOAP + relay sull'IP della sottorete della TV + verifica PLAYING."""
+        dl = self.providers.dlna
+        if not dl.is_enabled():
+            raise ValueError("Il provider TV (DLNA) e' disattivato: abilitalo in Impostazioni > Trasmissione.")
+        if str(media.get("stream_type") or "").lower() == "embed":
+            raise ValueError(
+                "Questo video YouTube è in modalità Embed iframe e non è supportato da DLNA diretto. "
+                "Apri il link TV nel browser della Smart TV oppure usa una Firestick/Android TV."
+            )
+        with self._lock:
+            prev = self._active_session
+        if isinstance(prev, dict) and str(prev.get("kind") or "") != "dlna":
+            try:
+                self.stop_cast()
+            except Exception:
+                pass
+        cast_log(f"START dlna device={device.get('name')} ip={device.get('ip')} ctrl={device.get('control_url')}")
+        try:
+            dl.connect(device)
+            dl.load(media)
+        except Exception:
+            with self._lock:
+                self._active_session = None
+            raise
+        session = dl.session_info(media)
+        with self._lock:
+            self._active_session = session
+        self._remember_last_provider("dlna")
+        return {"ok": True, "session": session, "state": dl.get_state()}
+
+    def control_cast(self, action: str, position_sec: Optional[float] = None, value: Optional[float] = None) -> Dict[str, Any]:
+        """Controlli remoti: solo la TV DLNA. Per gli altri provider risponde come prima (handled: false)."""
+        a = str(action or "").strip().lower()
+        with self._lock:
+            sess = self._active_session
+        if isinstance(sess, dict) and str(sess.get("kind") or "") == "dlna" and self._registry is not None:
+            from .cast.provider import NotSupported
+
+            try:
+                return self._registry.dlna.control(a, position_sec if a == "seek" else value)
+            except NotSupported as exc:
+                return {"ok": True, "handled": False, "action": a, "message": str(exc)}
+        return {"ok": True, "handled": False, "action": a}
 
     def stop_cast(self) -> Dict[str, Any]:
         with self._lock:
@@ -1562,25 +1699,47 @@ class CastManager:
                     str(sess.get("session_id") or ""),
                 )
             elif sess.get("kind") == "dlna":
-                _dlna_stop(str(sess.get("control_url") or ""))
+                try:
+                    self.providers.dlna.stop()
+                except Exception as exc:
+                    cast_log(f"DLNA stop errore: {exc}")
             else:
                 try:
                     fmod = self._ensure_firestick_mod()
                     fmod.stop_firestick_cast(sess, key_path=self._adb_key_path)
                 except Exception:
                     pass
+        # TV DLNA ancora in caricamento (sessione non ancora registrata): va fermata comunque
+        reg = self._registry
+        if reg is not None and reg.dlna.get_state().get("status") not in ("idle", None):
+            try:
+                reg.dlna.stop()
+            except Exception:
+                pass
+        _notify_android("castStopped")
         return {"ok": True, "session": None}
 
     def get_status(self) -> Dict[str, Any]:
         with self._lock:
             sess = self._active_session
             st = self._active_stream
+        provider_state: Optional[Dict[str, Any]] = None
+        reg = self._registry
+        if isinstance(sess, dict) and sess.get("kind") == "dlna" and reg is not None:
+            provider_state = reg.dlna.get_state()
+            if provider_state.get("status") == "idle":
+                # la TV ha fermato la riproduzione: la sessione non e' piu' attiva
+                with self._lock:
+                    if self._active_session is sess:
+                        self._active_session = None
+                sess = None
         return {
             "ok": True,
             "lan_ip": _detect_lan_ip(),
             "relay_port": self._relay_port,
             "session": sess,
             "prepared": bool(st),
+            "provider_state": provider_state,
         }
 
     def shutdown(self) -> None:
@@ -1588,6 +1747,8 @@ class CastManager:
             self.stop_cast()
         except Exception:
             pass
+        if self._registry is not None:
+            self._registry.shutdown()
         with self._lock:
             srv = self._relay_server
             self._relay_server = None

@@ -966,6 +966,50 @@ export interface ICastDevice {
   kodi_ready?: boolean;
   video_capable?: boolean;
   manual?: boolean;
+  unreachable?: boolean;
+  rendering_control_url?: string;
+  location?: string;
+  udn?: string;
+}
+
+export type CastProviderId = 'chromecast' | 'firestick' | 'dlna';
+
+export interface ICastCapabilities {
+  supportsPlay: boolean;
+  supportsPause: boolean;
+  supportsSeek: boolean;
+  supportsVolume: boolean;
+  supportsMute: boolean;
+  supportsStop: boolean;
+  supportsState: boolean;
+}
+
+export interface ICastProviderInfo {
+  id: CastProviderId;
+  name: string;
+  subtitle: string;
+  enabled: boolean;
+  capabilities: ICastCapabilities;
+}
+
+export interface ICastProvidersResponse {
+  ok: true;
+  providers: ICastProviderInfo[];
+  quick: CastProviderId[];
+  selected: CastProviderId | '';
+  default: string;
+  last: string;
+  manual_dlna: ICastDevice[];
+}
+
+export interface ICastState {
+  status: 'idle' | 'loading' | 'playing' | 'paused' | 'error';
+  message: string;
+  position_sec?: number | null;
+  duration_sec?: number | null;
+  volume?: number | null;
+  mode?: string;
+  mime?: string;
 }
 
 export interface ICastMediaPayload {
@@ -991,6 +1035,13 @@ export interface ICastSession {
   source: string;
   stream_url: string;
   player_page_url: string;
+  provider?: CastProviderId;
+  capabilities?: ICastCapabilities;
+  device_id?: string;
+  control_url?: string;
+  rendering_control_url?: string;
+  location?: string;
+  udn?: string;
 }
 
 export interface ICastPreparedUrls {
@@ -1092,6 +1143,17 @@ export interface ISettingsData {
   sport_auto_refresh?: boolean;
   sport_live_refresh_sec?: 15 | 30 | 60;
   sport_prewarm_on_startup?: boolean;
+  cast_provider_chromecast_enabled?: boolean;
+  cast_provider_firestick_enabled?: boolean;
+  cast_provider_dlna_enabled?: boolean;
+  cast_quick_providers?: string[];
+  cast_default_provider?: 'last' | CastProviderId;
+  cast_network_iface?: 'auto' | 'wifi' | 'hotspot';
+  cast_dlna_port?: number;
+  cast_dlna_flow_mode?: 'auto' | 'direct' | 'proxy' | 'ts';
+  cast_dlna_start_timeout_sec?: number;
+  cast_search_timeout_sec?: number;
+  cast_dlna_unicast_search?: boolean;
   twitch_video_fit?: 'fit' | 'fill';
   twitch_playback_profile?: 'low_latency' | 'stable_anti_ad';
   twitch_auto_speed_catchup?: boolean;

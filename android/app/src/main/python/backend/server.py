@@ -1900,12 +1900,32 @@ class ScenaBackendServer:
                         self._send_json(200, app.cast_manager.get_status())
                         return
 
+                    if path == "/api/v1/cast/providers":
+                        self._send_json(200, app.cast_manager.providers.describe_all())
+                        return
                     if path == "/api/v1/cast/diagnostics":
                         from .cast_manager import get_cast_log
-                        self._send_json(200, {"ok": True, "logs": get_cast_log()})
+                        from .cast import netutil as _cast_net
+
+                        _reg = app.cast_manager.providers
+                        try:
+                            _ifaces = _cast_net.get_interfaces()
+                        except Exception:
+                            _ifaces = []
+                        self._send_json(
+                            200,
+                            {
+                                "ok": True,
+                                "logs": get_cast_log(),
+                                "interfaces": _ifaces,
+                                "network_pref": _cast_net.network_pref(),
+                                "dlna_state": _reg.dlna.get_state(),
+                            },
+                        )
                         return
                     if path == "/api/v1/cast/devices":
-                        self._send_json(200, app.cast_manager.discover_devices())
+                        _prov = (qs.get("provider") or [""])[0]
+                        self._send_json(200, app.cast_manager.discover_devices(provider=_prov))
                         return
 
                     if path == "/api/v1/core-update/check":
@@ -2688,7 +2708,12 @@ class ScenaBackendServer:
                         pos_val = body.get("position_sec")
                         pos_sec = float(pos_val) if pos_val is not None else None
                         if hasattr(app.cast_manager, "control_cast"):
-                            res = app.cast_manager.control_cast(action=action, position_sec=pos_sec)
+                            _val = body.get("value")
+                            res = app.cast_manager.control_cast(
+                                action=action,
+                                position_sec=pos_sec,
+                                value=float(_val) if _val is not None else None,
+                            )
                             self._send_json(200, res if isinstance(res, dict) else {"ok": True})
                             return
                         handled = False
@@ -2721,6 +2746,20 @@ class ScenaBackendServer:
                             except Exception:
                                 pass
                         self._send_json(200, {"ok": True, "handled": handled, "action": action})
+                        return
+                    if path == "/api/v1/cast/dlna/manual":
+                        _dl = app.cast_manager.providers.dlna
+                        _dev = _dl.add_manual(str(body.get("ip") or ""), str(body.get("name") or ""))
+                        self._send_json(200, {"ok": True, "device": _dev, "devices": _dl._saved_manual()})
+                        return
+                    if path == "/api/v1/cast/dlna/test":
+                        self._send_json(200, app.cast_manager.providers.dlna.test_device(str(body.get("ip") or "")))
+                        return
+                    if path == "/api/v1/cast/diagnostics/clear":
+                        from .cast_manager import clear_cast_log
+
+                        clear_cast_log()
+                        self._send_json(200, {"ok": True})
                         return
                     if path == "/api/v1/cast/manual":
                         self._send_json(
@@ -2834,6 +2873,11 @@ class ScenaBackendServer:
                     if path.startswith("/api/v1/history/"):
                         hid = urllib.parse.unquote(path[len("/api/v1/history/") :])
                         self._send_json(200, app.watch_history.remove(hid))
+                        return
+                    if path.startswith("/api/v1/cast/dlna/manual/"):
+                        _ip = urllib.parse.unquote(path[len("/api/v1/cast/dlna/manual/") :])
+                        _dl = app.cast_manager.providers.dlna
+                        self._send_json(200, {"ok": True, "devices": _dl.remove_manual(_ip)})
                         return
                     if path.startswith("/api/v1/cast/manual/"):
                         ip_val = urllib.parse.unquote(path[len("/api/v1/cast/manual/") :])

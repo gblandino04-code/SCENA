@@ -89,7 +89,9 @@ def get_interfaces() -> List[Dict[str, Any]]:
             prefix = int(d.get("prefix") or 24)
             if not (1 <= prefix <= 32):
                 prefix = 24
-            out.append({"name": str(d.get("name") or "?"), "ip": ip, "prefix": prefix})
+            out.append(
+                {"name": str(d.get("name") or "?"), "ip": ip, "prefix": prefix, "role": str(d.get("role") or "")}
+            )
         except Exception:
             continue
     return out
@@ -103,11 +105,38 @@ def is_candidate(iface: Dict[str, Any]) -> bool:
         return False
     if addr.is_loopback or addr.is_link_local or not addr.is_private:
         return False
+    if str(iface.get("role") or "") == "mobile":
+        return False
     return not _MOBILE_RX.match(str(iface.get("name") or ""))
 
 
-def candidate_interfaces(ifaces: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
-    return [i for i in (ifaces if ifaces is not None else get_interfaces()) if is_candidate(i)]
+def network_pref() -> str:
+    """Preferenza utente: auto | wifi | hotspot (impostazione cast_network_iface)."""
+    try:
+        from ..config import load_local_config
+
+        v = str(load_local_config().get("cast_network_iface") or "auto").lower()
+    except Exception:
+        v = "auto"
+    return v if v in ("auto", "wifi", "hotspot") else "auto"
+
+
+def apply_preference(ifaces: List[Dict[str, Any]], pref: str = "auto") -> List[Dict[str, Any]]:
+    """Restringe al ruolo scelto (calcolato dal bridge Kotlin); se non c'e' nessuna interfaccia, automatico."""
+    if pref not in ("wifi", "hotspot"):
+        return ifaces
+    chosen = [i for i in ifaces if str(i.get("role") or "") == pref]
+    if not chosen:
+        _log(f"Preferenza rete '{pref}' senza interfacce corrispondenti: uso la modalita' automatica")
+        return ifaces
+    return chosen
+
+
+def candidate_interfaces(
+    ifaces: Optional[List[Dict[str, Any]]] = None, pref: Optional[str] = None
+) -> List[Dict[str, Any]]:
+    base = [i for i in (ifaces if ifaces is not None else get_interfaces()) if is_candidate(i)]
+    return apply_preference(base, network_pref() if pref is None else pref)
 
 
 def choose_local_ip(tv_ip: str = "", ifaces: Optional[List[Dict[str, Any]]] = None) -> Optional[Dict[str, Any]]:

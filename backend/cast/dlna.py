@@ -121,11 +121,20 @@ class DlnaProvider(CastProvider):
             pass
 
     # ------------------------------------------------------------ discovery
+    MANUAL_KEY = "cast_dlna_manual_devices"  # separata: il motore Chromecast/Firestick non la vede
+
     def _saved_manual(self) -> List[Dict[str, Any]]:
-        raw = self._cfg().get("cast_manual_devices")
+        raw = self._cfg().get(self.MANUAL_KEY)
         if not isinstance(raw, list):
             return []
-        return [d for d in raw if isinstance(d, dict) and d.get("ip") and str(d.get("kind")) == "dlna"]
+        return [d for d in raw if isinstance(d, dict) and d.get("ip")]
+
+    def _search_timeout(self) -> float:
+        try:
+            v = float(self._cfg().get("cast_search_timeout_sec") or 3)
+        except Exception:
+            v = 3.0
+        return max(2.0, min(10.0, v))
 
     def _to_device(self, desc: Dict[str, Any], manual: bool = False, via: str = "") -> Dict[str, Any]:
         ip = str(desc.get("ip") or "")
@@ -145,7 +154,8 @@ class DlnaProvider(CastProvider):
             "via_iface": via,
         }
 
-    def discover_devices(self, timeout: float = 3.0) -> List[Dict[str, Any]]:
+    def discover_devices(self, timeout: float = 0.0) -> List[Dict[str, Any]]:
+        timeout = float(timeout or 0) or self._search_timeout()
         ifaces = netutil.get_interfaces()
         cands = netutil.candidate_interfaces(ifaces)
         _log(f"DLNA discover: interfacce={ifaces} candidate={[(c['name'], c['ip'], c['prefix']) for c in cands]}")
@@ -163,15 +173,27 @@ class DlnaProvider(CastProvider):
                             by_key[dev["udn"] or dev["location"]] = dev
         else:
             _log("DLNA discover: nessuna interfaccia IPv4 privata non mobile (solo IP manuale possibile)")
-        for m in self._saved_manual():
-            ip = str(m["ip"])
-            local = netutil.choose_local_ip(ip, ifaces)
-            desc = probe_unicast(ip, local["ip"] if local else "", str(m.get("location") or ""))
-            if desc:
-                dev = self._to_device(desc, manual=True)
-            else:
-                dev = {**m, "id": str(m.get("id") or f"dlna:{ip}"), "manual": True, "unreachable": True}
-            by_key[dev.get("udn") or dev.get("location") or f"manual:{ip}"] = dev
+        manual = self._saved_manual()
+        if manual:
+            from concurrent.futures import ThreadPoolExecutor
+
+            unicast_search = bool(self._cfg().get("cast_dlna_unicast_search", True))
+
+            def _probe(m: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+                ip = str(m["ip"])
+                local = netutil.choose_local_ip(ip, ifaces) if unicast_search else None
+                return m, probe_unicast(ip, local["ip"] if local else "", str(m.get("location") or ""))
+
+            with ThreadPoolExecutor(max_workers=min(4, len(manual))) as pool:
+                for m, desc in pool.map(_probe, manual):
+                    ip = str(m["ip"])
+                    if desc:
+                        dev = self._to_device(desc, manual=True)
+                        if str(m.get("name") or "").strip():
+                            dev["name"] = str(m["name"]).strip()
+                    else:
+                        dev = {**m, "id": str(m.get("id") or f"dlna:{ip}"), "kind": "dlna", "manual": True, "unreachable": True}
+                    by_key[dev.get("udn") or dev.get("location") or f"manual:{ip}"] = dev
         # dedup per IP+UDN (stessa TV vista via SSDP e manuale)
         seen_ip: Dict[str, Dict[str, Any]] = {}
         for dev in by_key.values():
@@ -199,11 +221,47 @@ class DlnaProvider(CastProvider):
         if name.strip():
             dev["name"] = name.strip()
         cfg = load_local_config()
-        devs = [d for d in (cfg.get("cast_manual_devices") or []) if isinstance(d, dict) and d.get("ip") != clean]
+        devs = [d for d in (cfg.get(self.MANUAL_KEY) or []) if isinstance(d, dict) and d.get("ip") != clean]
         devs.insert(0, dev)
-        cfg["cast_manual_devices"] = devs[:16]
+        cfg[self.MANUAL_KEY] = devs[:16]
         save_local_config(cfg)
         return dev
+
+    def remove_manual(self, ip: str) -> List[Dict[str, Any]]:
+        clean = str(ip or "").strip()
+        cfg = load_local_config()
+        devs = [d for d in (cfg.get(self.MANUAL_KEY) or []) if isinstance(d, dict) and d.get("ip") != clean]
+        cfg[self.MANUAL_KEY] = devs
+        save_local_config(cfg)
+        return devs
+
+    def test_device(self, ip: str) -> Dict[str, Any]:
+        """'Prova connessione' dalle impostazioni: sonda UPnP + stato del player della TV."""
+        clean = str(ip or "").strip()
+        if not clean:
+            raise CastError("Indirizzo IP mancante.", retryable=False)
+        local = netutil.choose_local_ip(clean)
+        desc = probe_unicast(clean, local["ip"] if local else "")
+        if not desc:
+            raise CastError(
+                f"Nessuna risposta UPnP/DLNA da {clean}. La TV e' accesa e sulla stessa rete (o hotspot)?",
+                code="DLNA_PROBE_FAILED",
+            )
+        info: Dict[str, Any] = {
+            "ok": True,
+            "name": desc.get("name") or clean,
+            "model": " ".join(x for x in (desc.get("manufacturer"), desc.get("model")) if x),
+            "ip": clean,
+            "local_ip": (local or {}).get("ip", ""),
+            "has_volume": bool(desc.get("rendering_control_url")),
+            "transport_state": "",
+        }
+        try:
+            r = soap_call(str(desc["control_url"]), AVT, "GetTransportInfo", {"InstanceID": 0}, timeout=3.0)
+            info["transport_state"] = r.get("CurrentTransportState", "")
+        except CastError as exc:
+            info["transport_error"] = str(exc)
+        return info
 
     # ------------------------------------------------------------ connessione
     def connect(self, device: Dict[str, Any]) -> None:
@@ -219,10 +277,37 @@ class DlnaProvider(CastProvider):
                 raise CastError("La TV non risponde: controlla che sia accesa e raggiungibile.", code="DLNA_UNREACHABLE")
             dev = {**dev, **self._to_device(desc, manual=bool(dev.get("manual")))}
         with self._lock:
+            prev, active = self._dev, bool(self._sid)
+        if active and prev and prev.get("control_url") != dev.get("control_url"):
+            self._stop_current(quiet=True)
+        with self._lock:
             self._dev = dev
 
     def current_device(self) -> Optional[Dict[str, Any]]:
         return self._dev
+
+    def session_info(self, media: Dict[str, Any]) -> Dict[str, Any]:
+        dev = self._dev or {}
+        return {
+            "active": True,
+            "kind": "dlna",
+            "mode": "dlna",
+            "provider": "dlna",
+            "device_id": str(dev.get("id") or ""),
+            "device_name": str(dev.get("name") or dev.get("ip") or "TV"),
+            "ip": str(dev.get("ip") or ""),
+            "port": int(dev.get("port") or 80),
+            "control_url": str(dev.get("control_url") or ""),
+            "rendering_control_url": str(dev.get("rendering_control_url") or ""),
+            "location": str(dev.get("location") or ""),
+            "udn": str(dev.get("udn") or ""),
+            "player_label": "Smart TV (DLNA)",
+            "title": str(media.get("title") or "SCENA"),
+            "source": str(media.get("source") or ""),
+            "stream_url": "",
+            "player_page_url": "",
+            "capabilities": self.capabilities.to_dict(),
+        }
 
     # ------------------------------------------------------------ load
     def _plan(self, is_hls: bool, upstream: str, dev: Dict[str, Any]) -> List[Tuple[str, str]]:
@@ -337,6 +422,12 @@ class DlnaProvider(CastProvider):
         if st_type == "embed":
             raise CastError(
                 "Questo video è in modalità Embed e non è supportato dalla trasmissione DLNA.", retryable=False
+            )
+        if st_type == "split" and str(media.get("audio_url") or "").strip():
+            raise CastError(
+                "Questo video ha audio e video separati: la TV via DLNA lo riprodurrebbe senza audio. "
+                "Scegli un'altra qualità oppure usa Firestick/Android TV.",
+                retryable=False,
             )
         src = str(media.get("playback_url") or "").strip()
         if not src:
@@ -501,12 +592,29 @@ class DlnaProvider(CastProvider):
 
     def control(self, action: str, value: Optional[float] = None) -> Dict[str, Any]:
         a = str(action or "").lower()
+        st = self.get_state()
+        status = st.get("status")
         if a == "play":
+            # Watch Party ripete 'play' ogni pochi secondi: su alcune TV un Play ripetuto riavvia il flusso.
+            if status in ("playing", "loading"):
+                return {"ok": True, "handled": True, "action": a, "skipped": True}
             self.play()
+            self._set_state("playing", "", position_sec=st.get("position_sec"),
+                            duration_sec=st.get("duration_sec"), volume=st.get("volume"))
         elif a == "pause":
+            if status == "paused":
+                return {"ok": True, "handled": True, "action": a, "skipped": True}
             self.pause()
+            self._set_state("paused", "", position_sec=st.get("position_sec"),
+                            duration_sec=st.get("duration_sec"), volume=st.get("volume"))
         elif a == "seek":
-            self.seek(float(value or 0))
+            if self._live:
+                return {"ok": True, "handled": False, "action": a, "reason": "live"}
+            target = float(value or 0)
+            cur = st.get("position_sec")
+            if isinstance(cur, (int, float)) and abs(float(cur) - target) < 2.5:
+                return {"ok": True, "handled": True, "action": a, "skipped": True}
+            self.seek(target)
         elif a == "volume":
             self.set_volume(int(value or 0))
         elif a in ("mute", "unmute"):

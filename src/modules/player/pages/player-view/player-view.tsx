@@ -786,6 +786,20 @@ export function PlayerPage() {
       .catch(() => { });
   }, []);
 
+  // Sessione DLNA: se la TV interrompe la riproduzione, il pulsante Trasmetti torna allo stato normale
+  useEffect(() => {
+    if (castSession?.kind !== 'dlna') return undefined;
+    const timer = window.setInterval(() => {
+      scenaClient
+        .getCastStatus()
+        .then((res) => {
+          if (!res.session) setCastSession(null);
+        })
+        .catch(() => { });
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [castSession?.kind]);
+
   // (Reset per-target anticipato sopra gli effetti di cronologia/resume)
 
   // Se l'utente apre una Serie TV senza episodeId, seleziona l'episodio richiesto (es. da Bookmark Continua S2 E6) oppure il 1° della stagione
@@ -1115,6 +1129,10 @@ export function PlayerPage() {
       kind: String(sessAny.device_kind || sessAny.kind || 'chromecast'),
       ip: String(sessAny.device_ip || sessAny.ip || ''),
       port: Number(sessAny.device_port || sessAny.port || 8009),
+      control_url: sess.control_url || '',
+      rendering_control_url: sess.rendering_control_url || '',
+      location: sess.location || '',
+      udn: sess.udn || '',
     };
     const apiAny = scenaClient as unknown as {
       startCast?: (dev: Record<string, unknown>, media: ICastMediaPayload) => Promise<{ session?: ICastSession }>;
@@ -1862,19 +1880,9 @@ export function PlayerPage() {
           const castAction = shouldPause ? 'pause' : ev === 'seek' || ev === 'media' ? 'seek' : 'play';
           if (isExplicitSeek || ev === 'play' || nowMs - lastCastSyncAtRef.current > 2500) {
             lastCastSyncAtRef.current = nowMs;
-            const base =
-              typeof window !== 'undefined' && (window as unknown as { __scenaApiBase?: string }).__scenaApiBase
-                ? String((window as unknown as { __scenaApiBase?: string }).__scenaApiBase)
-                : '';
-            const controlUrl = `${base}/api/v1/cast/control`;
-            fetch(controlUrl, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                action: castAction,
-                position_sec: !isLiveNow ? targetSec : undefined,
-              }),
-            }).catch(() => { });
+            scenaClient
+              .castControl(castAction, { position_sec: !isLiveNow ? targetSec : undefined })
+              .catch(() => { });
           }
         }
 
