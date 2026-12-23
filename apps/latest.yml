@@ -1,0 +1,8 @@
+version: 3.0.4
+files:
+  - url: https://github.com/gblandino04-code/SCENA/releases/download/v3.0.4/SCENA-Setup-3.0.4.exe
+    sha512: LogYK90tONGZqFZ5bU5lu9011bvdLOMv/rZ7eHP1mVzoXlUme/qn9Dp7iQbu5PLIqWsm2SYQdWvAoheOC6L2EQ==
+    size: 178835345
+path: https://github.com/gblandino04-code/SCENA/releases/download/v3.0.4/SCENA-Setup-3.0.4.exe
+sha512: LogYK90tONGZqFZ5bU5lu9011bvdLOMv/rZ7eHP1mVzoXlUme/qn9Dp7iQbu5PLIqWsm2SYQdWvAoheOC6L2EQ==
+releaseDate: '2026-12-23T20:41:49.364Z'
