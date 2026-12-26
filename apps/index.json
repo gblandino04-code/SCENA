@@ -41,16 +41,16 @@
       "description": "Catalogo Film e Serie TV con auto-risoluzione dominio, stagioni/episodi e flussi HLS Full HD.",
       "icon": "icon.png",
       "category": "movies_tv",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "min_core": "0.1.0",
-      "min_version": "1.0.4",
+      "min_version": "1.0.5",
       "watchparty_protocol": 1,
       "ui_page": "movies_tv",
       "channel": "stable",
-      "size": 101648,
-      "sha256": "81fb2c87817fa401559e2f6b007f2c4d5a01aa8a8d9f5b201972e65b7d4f028b",
-      "url": "https://github.com/gblandino04-code/SCENA/releases/download/v3.0.3/movies_tv-1.0.4.zip",
-      "changelog": "Pacchetto deterministico aggiornato per download affidabile su Android e compatibilita Store."
+      "size": 127516,
+      "sha256": "d32eebe8025875d890513e313718905e181052f6859e97af67fc7c9156fbd250",
+      "url": "https://raw.githubusercontent.com/gblandino04-code/SCENA/main/apps/movies_tv-1.0.5.zip",
+      "changelog": "1.0.5: Risoluzione DNS-over-HTTPS (Cloudflare/Google) integrata per aggirare i blocchi DNS ISP su Windows e Android + dominio predefinito aggiornato."
     },
     {
       "id": "sport",
@@ -104,5 +104,5 @@
       "changelog": "Nuova icona e nuovo stile. Da questa versione la pagina si aggiorna con l'app, senza aggiornare SCENA."
     }
   ],
-  "updated_at": 1798058252
+  "updated_at": 1798323568
 }
